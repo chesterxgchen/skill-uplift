@@ -22,7 +22,7 @@ tasks/<sdk>/<task>/
 | `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | NVFLARE `…/lightning-conversion/source` | same |
 | `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | NVFLARE `…/huggingface-conversion/source` (downloads a small public model; needs internet) | same |
 | `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-tabular`, data generated at image build | source and data unmodified, `job.py` created, statistics JSON written, count and mean per feature, per site and Global, match the data |
-| `nvflare/fedstats-image` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-image`, data generated at image build (110 images per site, one corrupt file) | same, with image counts per site and Global and a histogram per site and Global |
+| `nvflare/fedstats-image` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-image`, data generated at image build (110 images per site, one corrupt file) | same, with the count of readable images (corrupt files excluded) per site and Global, and a histogram per site and Global |
 
 The prompts match the `PROMPT.md` files of the NVFLARE examples. The
 `fedstats` tasks include a reference solution, so `--agent oracle` checks that

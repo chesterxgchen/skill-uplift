@@ -10,11 +10,9 @@ Scores the run against ground truth computed from the task's own data:
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global.
-    image:   image count per site and Global (exact), and a histogram per
-             site and Global. The count may follow either convention: every
-             image file found (the skill's client, which reports unreadable
-             files as failure_count) or readable images only; Global must use
-             the same convention as the sites.
+    image:   count of readable images per site and Global (exact; corrupt or
+             unreadable files are not counted), and a histogram per site and
+             Global. A reported failure_count is recorded, not scored.
 
 Settings come from /tests/task_checks.json (the task input's [checks]):
   kind = "tabular" | "image"   (default "tabular")
@@ -190,27 +188,33 @@ def check_tabular(output: dict, truth: dict) -> dict:
 
 
 def check_image(output: dict, truth: dict) -> dict:
+    expected = truth["count_readable"]
     candidates = []
     for feature, stats in output.items():
         if not isinstance(stats, dict):
             continue
         counts = stats.get("count") if isinstance(stats.get("count"), dict) else {}
         histogram = stats.get("histogram") if isinstance(stats.get("histogram"), dict) else {}
-        for convention in ("count_files", "count_readable"):
-            expected = truth[convention]
-            problems = [
-                f"{feature}.count.{site}: {counts.get(site)} != {n}"
-                for site, n in expected.items()
-                if site not in counts or not _matches(counts[site], n)
-            ]
-            missing_hist = [site for site in expected if site not in histogram]
-            if missing_hist:
-                problems.append(f"{feature}.histogram missing for {missing_hist}")
-            candidates.append((len(problems), feature, convention, problems))
+        problems = [
+            f"{feature}.count.{site}: {counts.get(site)} != {n} readable images"
+            for site, n in expected.items()
+            if site not in counts or not _matches(counts[site], n)
+        ]
+        missing_hist = [site for site in expected if site not in histogram]
+        if missing_hist:
+            problems.append(f"{feature}.histogram missing for {missing_hist}")
+        failure_count = stats.get("failure_count") if isinstance(stats.get("failure_count"), dict) else None
+        candidates.append((len(problems), feature, problems, failure_count))
     if not candidates:
         return {"correct": False, "problems": ["no feature with statistics"]}
-    _, feature, convention, problems = min(candidates)
-    return {"correct": not problems, "feature": feature, "count_convention": convention, "problems": problems}
+    _, feature, problems, failure_count = min(candidates, key=lambda c: c[0])
+    return {
+        "correct": not problems,
+        "feature": feature,
+        "problems": problems,
+        "reported_failure_count": failure_count,
+        "expected_unreadable": truth["unreadable"],
+    }
 
 
 def main() -> None:
