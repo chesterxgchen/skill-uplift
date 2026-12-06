@@ -281,7 +281,7 @@ tasks/{sdk}/{task}/
 |---|---|
 | `sdk` | SDK plugin name (default: the parent folder name) |
 | `prompt` | Prompt file name (default `prompt.md`) |
-| `source` | `"./source"` (a folder here) or `{ sdk_path = "…" }` (a path in the SDK source) |
+| `source` | `"./source"` (a folder here), `{ path = "…" }`, or `{ sdk_path = "…" }` (a path in the SDK source); the table forms take `exclude = ["pattern", …]` for files left out of the copy |
 | `template` | Template under `sdks/{sdk}/templates/` (default: the profile's `default_template`) |
 | `setup` | Shell command run in the project folder at image build, e.g. `python generate_data.py` |
 | `[checks]` | Settings for the template's verifier (train: `sites`, `rounds`; fedstats: `kind`, `data_dir`, `sites`); overridable with `--check` |

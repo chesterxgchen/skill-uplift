@@ -46,6 +46,9 @@ setup = "python generate_data.py"     # optional: run in the project folder at i
 # Starting project, one of:
 source = { sdk_path = "examples/…/source" }   # a path in the prepared SDK source (matches the SDK revision)
 # source = "./source"                          # a folder next to this file
+# Either form can leave files out of the copy, e.g. a README that tells the
+# reader to install the skills (the baseline arm must not get them):
+# source = { sdk_path = "examples/…", exclude = ["README.md"] }
 
 [checks]                              # settings for the template's verifier
 sites = 2                             # train: sites, rounds; fedstats: kind, data_dir, sites
@@ -84,6 +87,12 @@ the task image as it is, and the agent can read all of it. With a cloud
 - `.git`, `.venv`, `__pycache__`, and similar build output are skipped.
 
 Anything else in the folder ships. Remove other private data before running.
+
+A task can also leave files out with `source.exclude` (patterns, recorded in
+`task_input.json` under `source_files_excluded`). Use it for anything that
+would give the baseline arm the skills under test, such as setup instructions
+that install them: the statistics tasks exclude their example README for this
+reason.
 
 The project's `requirements.txt` is installed in the image. If it names the SDK
 (for example `nvflare`), the SDK build under test is reinstalled afterwards, and
