@@ -97,7 +97,7 @@ bin/run.sh pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job --agent cod
 ```
 
 The first run builds the SDK from its source (NVFLARE: `~/projects/NVFlare` at
-`upstream/main`) and caches it. Each run then writes `jobs/<stamp>-<task>-<agent>/report.md`.
+`upstream/main`) and caches it. Each run then writes `jobs/<stamp>-<task>-<agent>-<id>/report.md`.
 
 ## Inputs: where the prompt and the job folder go
 

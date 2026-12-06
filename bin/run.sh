@@ -20,7 +20,7 @@
 #   --sdk-repo PATH        SDK checkout (default: SDK_REPO, then the profile's source.repo)
 #
 # Nothing under sdks/ or the task folder is written. Each run gets its own folder
-# jobs/<stamp>-<task>-<agent>/ holding the generated Harbor task and both arms.
+# jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
 # Credentials are discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
 set -euo pipefail
 
@@ -112,8 +112,10 @@ case "$AGENT" in
   *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
 
-RUN_DIR="$ROOT/jobs/$(date +%Y%m%d_%H%M%S)-$NAME-$AGENT"
-mkdir -p "$RUN_DIR"
+# mktemp -d creates the folder atomically with a unique suffix, so runs started
+# in the same second (same task or job-folder name and agent) never share one.
+mkdir -p "$ROOT/jobs"
+RUN_DIR="$(mktemp -d "$ROOT/jobs/$(date +%Y%m%d_%H%M%S)-$NAME-$AGENT-XXXX")"
 
 # Generate this run's Harbor task (builds the SDK first if it is not cached).
 info="$(cd "$ROOT" && python3 -m skill_uplift materialize --run-dir "$RUN_DIR" "${mat_args[@]}" | tail -1)"
