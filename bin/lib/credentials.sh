@@ -120,7 +120,11 @@ refresh_claude_oauth_if_needed() {
   echo "Renewing the Claude subscription token through the host CLI (expires in ${left:-?} min)..." >&2
   local scratch
   scratch="$(mktemp -d)"
-  (cd "$scratch" && claude -p "Reply with the single word OK." --model haiku --max-turns 1 >/dev/null 2>&1) || true
+  # Run without the exported credentials: Claude treats CLAUDE_CODE_OAUTH_TOKEN
+  # (and an API key or auth token) as explicit credentials and would use the
+  # expired token instead of renewing the stored login.
+  (cd "$scratch" && env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
+    claude -p "Reply with the single word OK." --model haiku --max-turns 1 >/dev/null 2>&1) || true
   rmdir "$scratch" 2>/dev/null || true
   left="$(_claude_oauth_minutes_left)"
   if [[ -z "$left" || "$left" -lt "$need" ]]; then
