@@ -268,6 +268,41 @@ def _project_rel(rel: str) -> str:
     return (Path(OUTSIDE_PROJECT) / rel).as_posix()
 
 
+def _safe_rel(rel) -> bool:
+    """A relative path with no '..' parts."""
+    return isinstance(rel, str) and bool(rel) and not Path(rel).is_absolute() and ".." not in Path(rel).parts
+
+
+def _contained(root: Path, rel: str) -> Path | None:
+    """root/rel when it stays inside root after resolving links, else None."""
+    path = root / rel
+    try:
+        resolved = path.parent.resolve() / path.name
+    except OSError:
+        return None
+    return path if resolved.is_relative_to(root.resolve()) and resolved != root.resolve() else None
+
+
+def _remove(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def _clear_way(root: Path, dst: Path) -> None:
+    """Make room for a file at dst: a file or dangling link where one of its
+    folders goes, and whatever is at dst itself, is removed (the agent replaced
+    it). Links to folders stay; _contained already kept them inside root."""
+    current = root
+    for part in dst.relative_to(root).parts[:-1]:
+        current = current / part
+        if not current.is_dir() and (current.is_symlink() or current.exists()):
+            current.unlink()
+        current.mkdir(exist_ok=True)
+    _remove(dst)
+
+
 def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, record_dir: Path, scratch: Path) -> None:
     """Rebuild the workspace before and after the agent, rooted at the project folder.
 
@@ -291,19 +326,28 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
             shutil.copytree(source, folder, symlinks=True)
         else:
             folder.mkdir(parents=True)
+    # Paths come from the trial's checks.json: never touch anything outside
+    # the reconstruction folders or read outside the verifier's evidence.
+    # Deletions go first, so a file replaced by a folder (or the reverse) is
+    # gone before the new entry is written.
+    copies = evidence / "workspace"
+    for rel in delta.get("deleted", []):
+        for root in (after, input_after):
+            dst = _contained(root, _project_rel(rel)) if _safe_rel(rel) else None
+            if dst is not None:
+                _remove(dst)
     for kind in ("created", "modified"):
         for rel in delta.get(kind, []):
-            src = evidence / "workspace" / rel
-            if not src.is_file():
+            src = _contained(copies, rel) if _safe_rel(rel) else None
+            if src is None or src.is_symlink() or not src.is_file():
                 continue
             targets = [after] + ([input_after] if kind == "modified" else [])
             for root in targets:
-                dst = root / _project_rel(rel)
-                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst = _contained(root, _project_rel(rel))
+                if dst is None:
+                    continue
+                _clear_way(root, dst)
                 shutil.copy2(src, dst)
-    for rel in delta.get("deleted", []):
-        for root in (after, input_after):
-            (root / _project_rel(rel)).unlink(missing_ok=True)
 
     spec = resolve_capture_spec(sdk)
     # Template contract: a verifier puts runtime output (SDK run folders, result
