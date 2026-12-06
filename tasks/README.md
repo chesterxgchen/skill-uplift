@@ -85,6 +85,12 @@ the task image as it is, and the agent can read all of it. With a cloud
 - Symlinks are copied as links, so a link pointing outside the folder does not
   pull that content in.
 - `.git`, `.venv`, `__pycache__`, and similar build output are skipped.
+- The tool's own folders (`jobs/`, including the run being written, and
+  `.cache/`, which holds the SDK skills) are skipped, for example when the
+  job folder is the repository root.
+- Any folder holding a `SKILL.md` for one of the skills under test is removed,
+  so the baseline arm never has them (for example when the job folder is an
+  SDK checkout). Removed folders are listed under `source_files_excluded`.
 
 Anything else in the folder ships. Remove other private data before running.
 
