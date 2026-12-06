@@ -1,0 +1,107 @@
+# Task catalog
+
+Each folder here is a **task input**: what to ask the agent and what to start
+from. skill-uplift reads these folders and never writes to them. When a task
+runs, the engine combines it with one of its SDK's templates (`sdks/<sdk>/templates/<template>/`)
+and a prepared SDK build into a Harbor task inside the run folder.
+
+```text
+tasks/<sdk>/<task>/
+├── task.toml      SDK, starting project, check settings, optional Harbor overrides
+├── prompt.md      the prompt, given to both arms as written
+├── source/        optional: starting project kept next to the task
+├── tests/         optional: extra checks, run after the SDK template's checks
+└── solution/      optional: reference solution (solve.sh) that bin/run.sh --agent oracle runs
+```
+
+## Tasks
+
+| Task | Skill under test | Template | Starting project | Checks |
+|---|---|---|---|---|
+| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | NVFLARE `examples/hello-world/agent-skills/pytorch-conversion/source` | source unmodified, `job.py` created, FedAvg simulation with 2 sites and ≥ 2 rounds |
+| `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | NVFLARE `…/lightning-conversion/source` | same |
+| `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | NVFLARE `…/huggingface-conversion/source` (downloads a small public model; needs internet) | same |
+| `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-tabular`, data generated at image build | source and data unmodified, `job.py` created, statistics JSON written, count and mean per feature, per site and Global, match the data |
+| `nvflare/fedstats-image` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-image`, data generated at image build (110 images per site, one corrupt file) | same, with the count of readable images (corrupt files excluded) per site and Global, and a histogram per site and Global |
+
+The prompts match the `PROMPT.md` files of the NVFLARE examples. The
+`fedstats` tasks include a reference solution, so `--agent oracle` checks that
+their verifier passes a correct result.
+
+Every task runs with the full NVFLARE skill set in the with_skills arm, as a
+user who installs the skills would have it, including `nvflare-orient` and
+`nvflare-diagnose-job`, which support every conversion. The Auto-FL skills are
+installed too; they have no tasks yet. The run's `sdk.lock.json` lists the
+skills given to the agent.
+
+## `task.toml`
+
+```toml
+sdk = "nvflare"                       # SDK plugin under sdks/ (default: the parent folder name)
+template = "train"                    # optional: template under sdks/<sdk>/templates/ (default: profile's)
+description = "One line for people."
+prompt = "prompt.md"                  # optional; the default
+setup = "python generate_data.py"     # optional: run in the project folder at image build
+
+# Starting project, one of:
+source = { sdk_path = "examples/…/source" }   # a path in the prepared SDK source (matches the SDK revision)
+# source = "./source"                          # a folder next to this file
+# Either form can leave files out of the copy, e.g. a README that tells the
+# reader to install the skills (the baseline arm must not get them):
+# source = { sdk_path = "examples/…", exclude = ["README.md"] }
+
+[checks]                              # settings for the template's verifier
+sites = 2                             # train: sites, rounds; fedstats: kind, data_dir, sites
+rounds = 2
+
+[harbor.agent]                        # optional: overrides merged into the template's task.toml
+timeout_sec = 3600.0
+```
+
+`--check KEY=VALUE` on `bin/run.sh` overrides a `[checks]` value for one run.
+
+## Adding a task
+
+1. Create `tasks/<sdk>/<task>/` with `task.toml` and `prompt.md`.
+2. Write the prompt as a user would, without naming the skills.
+3. Point `source` at the starting project.
+4. Run it once with no agent to check the setup:
+   `bin/run.sh tasks/<sdk>/<task> --agent nop`
+5. Run it for real: `bin/run.sh tasks/<sdk>/<task> --agent claude --attempts 3`.
+
+To try a prompt without creating a task, use
+`bin/run.sh pair --sdk <sdk> --prompt FILE JOB_DIR`.
+
+## What gets copied
+
+The starting project (a task's `source` or a `pair` job folder) is copied into
+the task image as it is, and the agent can read all of it. With a cloud
+`--env`, it also leaves your machine. Before copying:
+
+- Files that commonly hold secrets are skipped: `.env`, `.env.*`, `*.pem`,
+  `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`,
+  `.netrc`, `.npmrc`, `.pypirc`, `.aws/`, `.ssh/`, `.gnupg/`. Skipped paths are
+  listed in the run's `task_input.json` under `source_files_not_copied`.
+- Symlinks are copied as links, so a link pointing outside the folder does not
+  pull that content in.
+- `.git`, `.venv`, `__pycache__`, and similar build output are skipped.
+- The tool's own folders (`jobs/`, including the run being written, and
+  `.cache/`, which holds the SDK skills) are skipped, for example when the
+  job folder is the repository root.
+- Any folder holding a `SKILL.md` for one of the skills under test is removed,
+  so the baseline arm never has them (for example when the job folder is an
+  SDK checkout). A matching `SKILL.md` at the job folder's top level, or one
+  that is a link, is removed alone. Removed paths are listed under
+  `source_files_excluded`.
+
+Anything else in the folder ships. Remove other private data before running.
+
+A task can also leave files out with `source.exclude` (patterns, recorded in
+`task_input.json` under `source_files_excluded`). Use it for anything that
+would give the baseline arm the skills under test, such as setup instructions
+that install them: the statistics tasks exclude their example README for this
+reason.
+
+The project's `requirements.txt` is installed in the image. If it names the SDK
+(for example `nvflare`), the SDK build under test is reinstalled afterwards, and
+the image build fails if the installed SDK is not that build.

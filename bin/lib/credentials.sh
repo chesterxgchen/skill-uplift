@@ -13,6 +13,10 @@
 #   5. ~/.claude/.credentials.json OAuth access token (Linux subscription login;
 #      agent-skills-bench mounts this file, Harbor takes the token instead)
 #   ANTHROPIC_BASE_URL is forwarded when set.
+#   A subscription access token from 4 or 5 lasts about 8 hours and only the
+#   host CLI can renew it (the container gets the access token, never the
+#   refresh token). refresh_claude_oauth_if_needed renews it through the host
+#   CLI before each arm when it expires within CLAUDE_TOKEN_MIN_MINUTES (90).
 # Codex:
 #   ~/.codex/auth.json (ChatGPT sign-in) when present, else OPENAI_API_KEY.
 #   ~/.codex/config.toml and the workspace policy caches are applied by
@@ -48,14 +52,14 @@ resolve_claude_credentials() {
     blob="$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null || true)"
     if [[ -n "$blob" ]]; then
       token="$(_json_field "$blob" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
-      [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token"
+      [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token" && CLAUDE_OAUTH_SOURCE="keychain"
     fi
   fi
 
   if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -f "$claude_home/.credentials.json" ]]; then
     local token
     token="$(_json_field "$(cat "$claude_home/.credentials.json")" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
-    [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token"
+    [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token" && CLAUDE_OAUTH_SOURCE="file"
   fi
 
   # A single API key is a complete credential; drop OAuth/auth-token values so a
@@ -85,6 +89,52 @@ resolve_claude_credentials() {
     echo "error: no Claude credentials found. Sign in once with: claude login" >&2
     return 1
   fi
+}
+
+_claude_oauth_blob() {
+  case "${CLAUDE_OAUTH_SOURCE:-}" in
+    keychain) security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null || true ;;
+    file) cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json" 2>/dev/null || true ;;
+  esac
+}
+
+_claude_oauth_minutes_left() {  # prints whole minutes until expiry, or nothing if unknown
+  _json_field "$(_claude_oauth_blob)" 'int(((data.get("claudeAiOauth") or {}).get("expiresAt", 0) / 1000 - __import__("time").time()) // 60) if (data.get("claudeAiOauth") or {}).get("expiresAt") else ""'
+}
+
+# Renew a subscription access token found by resolve_claude_credentials when it
+# expires within CLAUDE_TOKEN_MIN_MINUTES. Renewal is one minimal request
+# through the host CLI, which updates the Keychain or credentials file itself.
+# Does nothing for API keys or a token the user exported.
+refresh_claude_oauth_if_needed() {
+  [[ -n "${CLAUDE_OAUTH_SOURCE:-}" ]] || return 0
+  local need="${CLAUDE_TOKEN_MIN_MINUTES:-90}" left
+  left="$(_claude_oauth_minutes_left)"
+  if [[ -n "$left" && "$left" -ge "$need" ]]; then
+    return 0
+  fi
+  if ! command -v claude &>/dev/null; then
+    echo "error: the Claude subscription token expires in ${left:-?} min and the claude CLI is not on PATH to renew it." >&2
+    return 1
+  fi
+  echo "Renewing the Claude subscription token through the host CLI (expires in ${left:-?} min)..." >&2
+  local scratch
+  scratch="$(mktemp -d)"
+  # Run without the exported credentials: Claude treats CLAUDE_CODE_OAUTH_TOKEN
+  # (and an API key or auth token) as explicit credentials and would use the
+  # expired token instead of renewing the stored login.
+  (cd "$scratch" && env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
+    claude -p "Reply with the single word OK." --model haiku --max-turns 1 >/dev/null 2>&1) || true
+  rmdir "$scratch" 2>/dev/null || true
+  left="$(_claude_oauth_minutes_left)"
+  if [[ -z "$left" || "$left" -lt "$need" ]]; then
+    echo "error: could not renew the Claude subscription token (expires in ${left:-?} min). Run: claude auth login" >&2
+    return 1
+  fi
+  local token
+  token="$(_json_field "$(_claude_oauth_blob)" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
+  export CLAUDE_CODE_OAUTH_TOKEN="$token"
+  echo "Claude subscription token renewed; valid for ${left} min." >&2
 }
 
 resolve_codex_credentials() {

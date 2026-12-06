@@ -27,6 +27,10 @@ class TrialEvidence:
     model: str | None
     skills: tuple[str, ...]
     rewards: dict[str, float]
+    # Harbor's reward_valid: False when the verifier wrote no scores or an
+    # exception's policy invalidates them (e.g. a rate-limited agent). Invalid
+    # rewards are kept for inspection but never count as a pass.
+    reward_valid: bool
     agent_seconds: float | None
     total_seconds: float | None
     input_tokens: int | None
@@ -38,8 +42,12 @@ class TrialEvidence:
     trial_dir: Path | None = None
 
     @property
+    def valid_rewards(self) -> dict[str, float]:
+        return self.rewards if self.reward_valid else {}
+
+    @property
     def succeeded(self) -> bool:
-        return self.exception is None and self.rewards.get("reward", 0) >= 1
+        return self.exception is None and self.valid_rewards.get("reward", 0) >= 1
 
 
 def _seconds(span: dict | None) -> float | None:
@@ -69,6 +77,9 @@ def load_trial(arm: str, trial_dir: Path) -> TrialEvidence:
         model=model_info.get("name") or agent_cfg.get("model_name"),
         skills=tuple(agent_cfg.get("skills") or ()),
         rewards={k: float(v) for k, v in (verifier.get("rewards") or {}).items()},
+        reward_valid=(
+            bool(verifier.get("rewards")) if result.get("reward_valid") is None else bool(result["reward_valid"])
+        ),
         agent_seconds=_seconds(result.get("agent_execution")),
         total_seconds=_seconds({"started_at": result.get("started_at"), "finished_at": result.get("finished_at")}),
         input_tokens=usage.get("n_input_tokens"),
