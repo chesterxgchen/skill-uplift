@@ -205,17 +205,40 @@ agent-skills-bench, so a machine that runs one runs the other. Harbor reads
 credentials from the host environment, so secrets never appear on a command
 line.
 
+### Reports reuse agent-skills-bench's analysis through a common structure
+
+Each SDK writes different output, so reporting cannot read SDK output
+directly. agent-skills-bench solved this with a common evidence structure (a
+result root: run plan plus one record folder per run), producers that write
+it, and consumers that read it: an SDK-neutral report engine plus an SDK
+report plugin selected by the id recorded in the run. skill-uplift keeps that
+design and its code (`skill_uplift/analysis/`, copied with path changes only),
+and adds one producer: an adapter that writes a Harbor run as a result root.
+The adapter knows Harbor's layout and each agent's event format, not any
+SDK; SDK-specific capture and interpretation come from the plugin named by the
+profile's `analysis_plugin`.
+
+Alternatives considered: depending on agent-skills-bench as a library (the
+two repos would have to change together); reimplementing the analysis on
+skill-uplift's own evidence (most work, and parity is hard to prove).
+
 ## Roadmap
 
-1. **Validate paired runs.** Claude Code and Codex on the three NVFLARE conversion tasks,
-   at least 3 attempts per arm.
-2. **Port the "why" analysis** from agent-skills-bench onto `TrialEvidence`,
-   reading Harbor agent logs and verifier evidence, with agent-skills-bench's
-   report on the same task as the reference.
-3. **Ship/keep rule as code.** Pass@k, paired deltas with bootstrap confidence
-   intervals, a no-harm slice, cost bounds.
-4. **More NVFLARE tasks.** Federated
-   statistics (tabular and image) with ground-truth checks.
+1. **Repeated attempts and scenarios.** A scenario file for agents × models ×
+   tasks × attempts, in the result-root format, so pass@k, paired deltas, and
+   the ship/keep rule come from agent-skills-bench's aggregation.
+2. **Generic capture inside the container.** Run agent-skills-bench's capture
+   with the SDK's capture spec in the verifier, instead of each template
+   choosing its evidence files.
+3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
+   report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
+   id, so one folder holds everything for an SDK.
+4. **Agent-driven diagnostics.** agent-skills-bench's optional RCA and
+   code-quality evaluation (an agent reads the captured run).
 5. **A second SDK** to prove the plugin boundary.
 6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.
+
+Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
+federated statistics tasks with ground-truth checks; agent-skills-bench's full
+report from Harbor runs.
