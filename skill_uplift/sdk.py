@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -175,11 +176,21 @@ def prepare(name: str, ref: str | None = None, repo: str | None = None) -> Path:
     else:
         raise SystemExit(f"Unknown source.type {source_type!r} in {profile.folder / 'profile.toml'}")
 
-    current = CACHE_DIR / profile.name / "current"
-    if current.is_symlink() or current.exists():
-        current.unlink()
-    current.symlink_to(prepared.name)
+    publish_current(CACHE_DIR / profile.name / "current", prepared.name)
     return prepared
+
+
+def publish_current(link: Path, target: str) -> None:
+    """Point `link` at `target` atomically.
+
+    Concurrent runs may prepare the same SDK at the same time; unlinking and
+    re-creating the link races between them (FileExistsError). A uniquely named
+    staging link renamed over `link` replaces it in one step.
+    """
+    staging = link.with_name(f".{link.name}.{os.getpid()}.{threading.get_ident()}")
+    staging.unlink(missing_ok=True)
+    staging.symlink_to(target)
+    os.replace(staging, link)
 
 
 def current_dir(name: str) -> Path:
