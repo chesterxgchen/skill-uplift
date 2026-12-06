@@ -158,7 +158,8 @@ def copy_evidence(delta: dict, simulations: list[dict]) -> None:
         sim_root = Path(sim["path"])
         for path in walk_files(sim_root):
             if path.suffix in {".txt", ".json", ".log", ".yaml", ".yml", ".py"}:
-                copy(path, EVIDENCE / f"simulation-{index}" / path.relative_to(sim_root))
+                # Template contract: runtime output goes under evidence/runtime/<label>/.
+                copy(path, EVIDENCE / "runtime" / f"simulation-{index}" / path.relative_to(sim_root))
 
 
 def main() -> None:

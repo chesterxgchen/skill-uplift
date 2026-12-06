@@ -380,8 +380,11 @@ def main() -> None:
     }
 
     EVIDENCE.mkdir(parents=True, exist_ok=True)
+    # Template contract: runtime output goes under evidence/runtime/<label>/.
     for index, path in enumerate(outputs):
-        shutil.copy2(path, EVIDENCE / f"stats-output-{index}.json")
+        dst = EVIDENCE / "runtime" / "stats-output" / f"stats-output-{index}.json"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dst)
     for rel in delta["created"] + delta["modified"]:
         src = WORKSPACE / rel
         if src.is_file() and src.stat().st_size <= MAX_FILE_BYTES:
