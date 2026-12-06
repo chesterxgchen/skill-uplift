@@ -258,10 +258,12 @@ def _expected_bin_counts(bins: list, intensity_counts: list[int]) -> list[int]:
 
 def _bin_layout_problem(bins: list) -> str | None:
     """Bins must be ordered, non-empty intervals with no gaps or overlaps, and
-    each count a non-negative integer."""
+    each count a non-negative whole number. NVFLARE declares Bin.sample_count
+    as a float, so 104.0 is accepted; 104.5, "104", and booleans are not."""
     for index, (_low, _high, count) in enumerate(bins):
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            return f"bin {index} count {count!r} is not a non-negative integer"
+        whole = isinstance(count, (int, float)) and not isinstance(count, bool) and float(count).is_integer()
+        if not whole or count < 0:
+            return f"bin {index} count {count!r} is not a non-negative whole number"
     edges = [(float(low), float(high)) for low, high, _count in bins]
     for index, (low, high) in enumerate(edges):
         if not high > low:
