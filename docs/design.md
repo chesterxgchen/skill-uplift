@@ -236,9 +236,10 @@ section matches.
 
 ## Roadmap
 
-1. **Repeated attempts and scenarios.** A scenario file for agents × models ×
-   tasks × attempts, in the result-root format, so pass@k, paired deltas, and
-   the ship/keep rule come from agent-skills-bench's aggregation.
+1. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
+   the result-root format, so agent and model comparisons come from
+   agent-skills-bench's aggregation. (Repeated attempts of one pair already
+   map to repeats: pass@k and paired deltas.)
 2. **Generic capture inside the container.** Run agent-skills-bench's capture
    with the SDK's capture spec in the verifier, instead of each template
    choosing its evidence files.
@@ -257,4 +258,4 @@ section matches.
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 federated statistics tasks with ground-truth checks; agent-skills-bench's full
-report from Harbor runs.
+report from Harbor runs, with repeats (pass@k, paired deltas) from `--attempts`.

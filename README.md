@@ -220,9 +220,11 @@ jobs/                 produced: one folder per run (git-ignored)
 
 Working: NVFLARE SDK builds, task generation, credential discovery,
 verifiers (conversion and federated statistics), paired runs with Claude Code
-and Codex, and agent-skills-bench's full report from those runs. Not yet done:
+and Codex, and agent-skills-bench's full report from those runs, including
+pass@k and paired deltas over `--attempts`. Not yet done:
 
-- scenarios with repeated attempts (pass@k, paired deltas, ship/keep rule)
+- scenarios: one file for agents × models × tasks (repeated attempts of one
+  pair already give pass@k and paired deltas)
 - capture inside the container with the SDK's capture spec
 - agent-driven RCA and code-quality evaluation
 - a second SDK
