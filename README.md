@@ -24,15 +24,24 @@ jobs/                run output (git-ignored)
 - Docker
 - Harbor 0.27.0: `uv tool install "harbor==0.27.0" --python 3.12`
 - An NVFLARE checkout (default `~/projects/NVFlare`, override with `NVFLARE_REPO`)
-- Agent credentials in the environment or in `.env` (git-ignored):
-  - Claude Code: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`
-  - Codex: `OPENAI_API_KEY`
+- A signed-in Claude Code and/or Codex on the host. Credentials are found the
+  same way as in `agent-skills-bench` (`bin/lib/credentials.sh`), so no extra
+  setup is needed:
+  - Claude Code: `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` if set, else the
+    macOS Keychain (API-key or subscription login), `~/.claude.json`, or
+    `~/.claude/.credentials.json`
+  - Codex: `~/.codex/auth.json` (ChatGPT sign-in) or `OPENAI_API_KEY`, plus
+    `~/.codex/config.toml` and the workspace policy caches
+    (`skill_uplift/agents/codex.py`)
+- Model: the agent CLI default unless `--model` is given (Codex: `model` in
+  `~/.codex/config.toml`)
 
 ## Run
 
 ```bash
 bin/prepare-sdk.sh upstream/main          # or any NVFLARE ref, e.g. 2.9.1
-bin/run.sh --task nvflare-convert-pytorch --agent claude-code --attempts 3
+bin/run.sh --task nvflare-convert-pytorch --agent claude --attempts 3
+bin/run.sh --task nvflare-convert-pytorch --agent codex --attempts 3
 harbor view jobs/                          # browse trials
 ```
 
