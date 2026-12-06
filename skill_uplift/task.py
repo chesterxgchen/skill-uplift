@@ -28,7 +28,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from skill_uplift.sdk import load_profile
+from skill_uplift.sdk import CACHE_DIR, ROOT, load_profile
 
 COPY_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".venv", "*.pyc", ".DS_Store", ".ipynb_checkpoints")
 
@@ -56,25 +56,25 @@ _source_ignore_secrets = shutil.ignore_patterns(*SECRET_PATTERNS)
 
 
 def _copy_project(
-    src: Path, dst: Path, exclude: tuple[str, ...] = (), avoid: Path | None = None
+    src: Path, dst: Path, exclude: tuple[str, ...] = (), avoid: tuple[Path, ...] = ()
 ) -> tuple[list[str], list[str]]:
     """Copy a starting project; keep symlinks as links.
 
     Skips files that commonly hold secrets, the task's own `exclude` patterns,
-    and anything that is or contains `avoid` (the run folder being written, for
+    and anything that is or contains one of the `avoid` paths (the run folder being written and the tool's own state, for
     a `pair` job folder that contains it, e.g. the repository root). Returns
     (skipped secret paths, excluded paths).
     """
     skipped: list[str] = []
     excluded: list[str] = []
     task_excludes = shutil.ignore_patterns(*exclude) if exclude else None
-    avoid = avoid.resolve() if avoid else None
+    avoid = tuple(path.resolve() for path in avoid)
 
     def holds_output(path: Path) -> bool:
-        if avoid is None or path.is_symlink():
+        if not avoid:
             return False
-        resolved = path.resolve()
-        return resolved == avoid or resolved in avoid.parents
+        resolved = path.resolve()  # a link into the run folder or tool state counts too
+        return any(resolved == target or resolved in target.parents for target in avoid)
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         secrets = _source_ignore_secrets(directory, names)
@@ -90,6 +90,40 @@ def _copy_project(
     # project does not pull that content into the image.
     shutil.copytree(src, dst, ignore=ignore, symlinks=True)
     return skipped, excluded
+
+
+def _skill_name(skill_md: Path) -> str | None:
+    """The `name:` from a SKILL.md frontmatter block, if any."""
+    lines = skill_md.read_text(errors="replace").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key.strip() == "name":
+            return value.strip().strip("'\"")
+    return None
+
+
+def _remove_skills_under_test(project: Path, skills_dir: Path) -> list[str]:
+    """Remove copies of the skills under test from a copied project.
+
+    The baseline arm must not have them: a job folder that is an SDK checkout,
+    or that contains one, carries the same skills. A folder holding a SKILL.md
+    whose folder name or frontmatter name matches a skill under test is removed.
+    Returns the removed paths, relative to the project, for task_input.json.
+    """
+    names = {p.name for p in skills_dir.iterdir() if (p / "SKILL.md").is_file()} if skills_dir.is_dir() else set()
+    removed = []
+    for skill_md in sorted(project.rglob("SKILL.md")):
+        folder = skill_md.parent
+        if not folder.exists() or folder == project:
+            continue
+        if folder.name in names or _skill_name(skill_md) in names:
+            shutil.rmtree(folder)
+            removed.append(f"{folder.relative_to(project)} (a skill under test)")
+    return removed
 
 
 @dataclass(frozen=True)
@@ -251,7 +285,11 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
     skipped_secrets: list[str] = []
     excluded: list[str] = []
     if source_src is not None:
-        skipped_secrets, excluded = _copy_project(source_src, source_dst, task.source_exclude, avoid=run_dir)
+        # A pair job folder such as the repository root contains this run's
+        # folder and the tool's own state (.cache/sdk holds the skills under test).
+        avoid = (run_dir, CACHE_DIR, ROOT / "jobs")
+        skipped_secrets, excluded = _copy_project(source_src, source_dst, task.source_exclude, avoid=avoid)
+        excluded += _remove_skills_under_test(source_dst, prepared_sdk / "skills")
     else:
         source_dst.mkdir(parents=True, exist_ok=True)
 
