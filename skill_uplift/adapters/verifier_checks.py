@@ -28,6 +28,15 @@ def main() -> None:
                 "evidence": f"Harbor trial exception: {source['harbor_exception']}",
             }
         )
+    if rewards and source.get("harbor_reward_valid") is False:
+        checks.append(
+            {
+                "id": "skill_uplift.reward_valid",
+                "passed": False,
+                "severity": "critical",
+                "evidence": "Harbor marked the verifier scores invalid (e.g. after a rate limit)",
+            }
+        )
     if not rewards:
         checks.append(
             {

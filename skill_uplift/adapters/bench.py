@@ -53,6 +53,7 @@ from skill_uplift.analysis.harness.records import (
 from skill_uplift.analysis.harness.sdks.capture_spec import resolve_capture_spec
 from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_output_roots
 from skill_uplift.analysis.harness.timing import LifecycleEpochs, finalize_timing
+from skill_uplift.loaders.harbor import rewards_valid
 from skill_uplift.sdk import CACHE_DIR, load_profile
 
 VERIFIER_CHECKS_SCRIPT = Path(__file__).with_name("verifier_checks.py")
@@ -467,6 +468,7 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
         {
             "trial_dir": str(trial),
             "harbor_rewards": (result.get("verifier_result") or {}).get("rewards"),
+            "harbor_reward_valid": rewards_valid(result),
             "harbor_exception": (exception or {}).get("exception_type"),
             **event_info,
         },
