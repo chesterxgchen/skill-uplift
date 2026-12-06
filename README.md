@@ -164,7 +164,7 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 
 ```text
 jobs/20261206_153000-convert-pytorch-claude/
-├── report.md          short summary (re-create with: python3 -m skill_uplift report <folder>)
+├── report.md          short summary (re-create with: uv run python -m skill_uplift report <folder>)
 ├── bench/             full report: benchmark_insights.md, metrics_report.md/.html, reports/scenario_report.md
 ├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
 ├── task_input.json    which task input or pair produced it
@@ -207,7 +207,9 @@ jobs/                 produced: one folder per run (git-ignored)
 
 ## Requirements
 
-- Docker, Python 3.11+, and `uv`
+- Docker, Python 3.11+, and `uv` (the scripts run the tool with `uv run`, which
+  installs its one dependency, PyYAML, from `pyproject.toml`; tests:
+  `uv run --group dev python -m pytest tests`)
 - Harbor 0.27.0
 - For each SDK, its source checkout or wheels, as named in `sdks/<name>/profile.toml`
 - Claude Code and/or Codex signed in on this machine:

@@ -30,8 +30,11 @@ def _parse_checks(items: list[str]) -> dict:
 
 def _write_bench_report(run_dir: Path) -> None:
     """Full agent-skills-bench report from the run's Harbor trials (Claude and Codex runs)."""
-    from skill_uplift.adapters.bench import build_result_root, has_agent_events
-
+    try:
+        from skill_uplift.adapters.bench import build_result_root, has_agent_events
+    except ModuleNotFoundError as error:  # run outside `uv run`, without PyYAML
+        print(f"Full report: skipped ({error}; run with `uv run python -m skill_uplift report`)")
+        return
     if not has_agent_events(run_dir):
         print("Full report: skipped (no Claude or Codex agent events in this run)")
         return

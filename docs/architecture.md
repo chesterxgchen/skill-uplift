@@ -221,7 +221,7 @@ flowchart TB
 
 A run gets two reports, both written offline from the run folder (no Docker,
 Harbor, or SDK installation), re-creatable with
-`python3 -m skill_uplift report jobs/{run}`:
+`uv run python -m skill_uplift report jobs/{run}`:
 
 | Report | Where | What |
 |---|---|---|
