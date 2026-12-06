@@ -14,8 +14,8 @@ Scores the run against ground truth computed from the task's own data:
              non-numeric value is treated as non-numeric and not checked.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
-             Global whose bins hold every pixel of the readable images, with
-             Global equal to the bin-wise sum of the sites. A reported
+             Global whose bin counts match the pixels of the readable images,
+             recomputed with the bin edges the run reported. A reported
              failure_count is recorded, not scored.
 
 Settings come from /tests/task_checks.json (the task input's [checks]):
@@ -115,24 +115,36 @@ IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 def image_truth() -> dict:
     from PIL import Image
 
-    files, readable, pixels = {}, {}, {}
+    files, readable, pixels, intensity = {}, {}, {}, {}
     for site in SITES:
         paths = sorted(p for p in (DATA_DIR / site).rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
         ok = npix = 0
+        counts = [0] * 256
         for path in paths:
             try:
                 with Image.open(path) as image:
-                    image.load()
+                    gray = image.convert("L")  # 8-bit grayscale, as the skill's client histograms
+                    for value, n in enumerate(gray.histogram()):
+                        counts[value] += n
                     width, height = image.size
                 ok += 1
-                npix += width * height  # one grayscale value per pixel
+                npix += width * height
             except Exception:
                 pass
-        files[site], readable[site], pixels[site] = len(paths), ok, npix
+        files[site], readable[site], pixels[site], intensity[site] = len(paths), ok, npix, counts
     for table in (files, readable, pixels):
         table["Global"] = sum(table[s] for s in SITES)
+    intensity["Global"] = [sum(intensity[s][v] for s in SITES) for v in range(256)]
     unreadable = {s: files[s] - readable[s] for s in [*SITES, "Global"]}
-    return {"count_files": files, "count_readable": readable, "unreadable": unreadable, "pixels": pixels}
+    return {
+        "count_files": files,
+        "count_readable": readable,
+        "unreadable": unreadable,
+        "pixels": pixels,
+        # Number of pixels at each 8-bit intensity, per site and Global: the
+        # ground truth a reported histogram's bins are recomputed from.
+        "intensity_counts": intensity,
+    }
 
 
 # ---------- statistics output ----------
@@ -229,13 +241,27 @@ def _bins(entry) -> list | None:
     return None
 
 
-def _histogram_problems(feature: str, histogram: dict, pixels: dict) -> list[str]:
-    """Each histogram must hold every pixel of the readable images, and Global
-    must be the bin-wise sum of the sites. Independent of the bins and range the
-    agent chose, as long as the range covers the pixel values."""
+def _expected_bin_counts(bins: list, intensity_counts: list[int]) -> list[int]:
+    """Pixels per reported bin, recomputed from the images' intensity counts.
+
+    Same rule as numpy.histogram: [low, high) for each bin, and the last bin
+    also includes its upper edge.
+    """
+    expected = []
+    for index, (low, high, _count) in enumerate(bins):
+        last = index == len(bins) - 1
+        expected.append(
+            sum(n for value, n in enumerate(intensity_counts) if low <= value < high or (last and value == high))
+        )
+    return expected
+
+
+def _histogram_problems(feature: str, histogram: dict, truth: dict) -> list[str]:
+    """Each site's and Global's histogram must match the images: bin counts are
+    recomputed from the pixels using the bin edges the run reported, so any
+    bins and range are accepted but the counts must be right."""
     problems = []
-    bins = {}
-    for site, expected in pixels.items():
+    for site, intensity in truth["intensity_counts"].items():
         if site not in histogram:
             problems.append(f"{feature}.histogram.{site}: missing")
             continue
@@ -243,18 +269,19 @@ def _histogram_problems(feature: str, histogram: dict, pixels: dict) -> list[str
         if not site_bins:
             problems.append(f"{feature}.histogram.{site}: no bins")
             continue
-        total = sum(b[2] for b in site_bins)
-        if total != expected:
-            problems.append(f"{feature}.histogram.{site}: {total} pixels in bins != {expected}")
-        bins[site] = site_bins
-    sites = [s for s in pixels if s != "Global"]
-    if "Global" in bins and all(s in bins for s in sites):
-        if any(len(bins[s]) != len(bins["Global"]) for s in sites):
-            problems.append(f"{feature}.histogram.Global: bin count differs from the sites")
-        else:
-            summed = [sum(bins[s][i][2] for s in sites) for i in range(len(bins["Global"]))]
-            if summed != [b[2] for b in bins["Global"]]:
-                problems.append(f"{feature}.histogram.Global: bins are not the sum of the sites")
+        try:
+            expected = _expected_bin_counts(site_bins, intensity)
+        except (TypeError, ValueError):
+            problems.append(f"{feature}.histogram.{site}: bins are not numeric [low, high, count] triples")
+            continue
+        reported = [b[2] for b in site_bins]
+        wrong = [i for i, (r, e) in enumerate(zip(reported, expected)) if r != e]
+        if wrong:
+            i = wrong[0]
+            problems.append(
+                f"{feature}.histogram.{site}: {len(wrong)} of {len(site_bins)} bins differ from the images "
+                f"(bin {i} [{site_bins[i][0]}, {site_bins[i][1]}]: {reported[i]} != {expected[i]})"
+            )
     return problems
 
 
@@ -271,7 +298,7 @@ def check_image(output: dict, truth: dict) -> dict:
             for site, n in expected.items()
             if site not in counts or not _matches(counts[site], n)
         ]
-        problems += _histogram_problems(feature, histogram, truth["pixels"])
+        problems += _histogram_problems(feature, histogram, truth)
         failure_count = stats.get("failure_count") if isinstance(stats.get("failure_count"), dict) else None
         candidates.append((len(problems), feature, problems, failure_count))
     if not candidates:
