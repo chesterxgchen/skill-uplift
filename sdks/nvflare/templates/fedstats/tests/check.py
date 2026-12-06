@@ -256,10 +256,26 @@ def _expected_bin_counts(bins: list, intensity_counts: list[int]) -> list[int]:
     return expected
 
 
+def _bin_layout_problem(bins: list) -> str | None:
+    """Bins must be ordered, non-empty intervals with no gaps or overlaps."""
+    edges = [(float(low), float(high)) for low, high, _count in bins]
+    for index, (low, high) in enumerate(edges):
+        if not high > low:
+            return f"bin {index} [{low}, {high}] is empty or inverted"
+        if index and abs(low - edges[index - 1][1]) > 1e-9 * max(1.0, abs(low)):
+            gap_or_overlap = "a gap" if low > edges[index - 1][1] else "an overlap"
+            return f"{gap_or_overlap} between bin {index - 1} and bin {index}"
+    return None
+
+
 def _histogram_problems(feature: str, histogram: dict, truth: dict) -> list[str]:
-    """Each site's and Global's histogram must match the images: bin counts are
-    recomputed from the pixels using the bin edges the run reported, so any
-    bins and range are accepted but the counts must be right."""
+    """Each site's and Global's histogram must match the images.
+
+    The bins must be ordered and contiguous (no gaps or overlaps), together
+    hold every pixel of the readable images, and each bin's count must equal
+    the count recomputed from the pixels with the bin edges the run reported.
+    Any number of bins and any range covering the pixel values are accepted.
+    """
     problems = []
     for site, intensity in truth["intensity_counts"].items():
         if site not in histogram:
@@ -270,9 +286,17 @@ def _histogram_problems(feature: str, histogram: dict, truth: dict) -> list[str]
             problems.append(f"{feature}.histogram.{site}: no bins")
             continue
         try:
+            layout = _bin_layout_problem(site_bins)
             expected = _expected_bin_counts(site_bins, intensity)
         except (TypeError, ValueError):
             problems.append(f"{feature}.histogram.{site}: bins are not numeric [low, high, count] triples")
+            continue
+        if layout:
+            problems.append(f"{feature}.histogram.{site}: {layout}")
+            continue
+        total, pixels = sum(b[2] for b in site_bins), sum(intensity)
+        if total != pixels:
+            problems.append(f"{feature}.histogram.{site}: bins hold {total} pixels, the images have {pixels}")
             continue
         reported = [b[2] for b in site_bins]
         wrong = [i for i, (r, e) in enumerate(zip(reported, expected)) if r != e]
