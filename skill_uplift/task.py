@@ -26,6 +26,44 @@ from skill_uplift.sdk import load_profile
 
 COPY_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".venv", "*.pyc", ".DS_Store", ".ipynb_checkpoints")
 
+# A starting project is baked into the image and given to the agent, and with a
+# cloud --env it leaves the machine. Never copy files that commonly hold secrets.
+SECRET_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa*",
+    "id_dsa*",
+    "id_ecdsa*",
+    "id_ed25519*",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".aws",
+    ".ssh",
+    ".gnupg",
+)
+_source_ignore_secrets = shutil.ignore_patterns(*SECRET_PATTERNS)
+
+
+def _copy_project(src: Path, dst: Path) -> list[str]:
+    """Copy a starting project without secrets; keep symlinks as links. Return skipped paths."""
+    skipped: list[str] = []
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        secrets = _source_ignore_secrets(directory, names)
+        for name in sorted(secrets):
+            skipped.append(str((Path(directory) / name).relative_to(src)))
+        return set(COPY_IGNORE(directory, names)) | set(secrets)
+
+    # symlinks=True copies a link as a link, so a link pointing outside the
+    # project does not pull that content into the image.
+    shutil.copytree(src, dst, ignore=ignore, symlinks=True)
+    return skipped
+
 
 @dataclass(frozen=True)
 class TaskInput:
@@ -155,8 +193,9 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> Path:
         source_src = task.source_path
     else:
         source_src = None
+    skipped_secrets: list[str] = []
     if source_src is not None:
-        shutil.copytree(source_src, source_dst, ignore=COPY_IGNORE)
+        skipped_secrets = _copy_project(source_src, source_dst)
     else:
         source_dst.mkdir(parents=True, exist_ok=True)
 
@@ -176,6 +215,7 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> Path:
         ),
         "checks": task.checks,
         "harbor_overrides": task.harbor,
+        "source_files_not_copied": skipped_secrets,
     }
     (run_dir / "task_input.json").write_text(json.dumps(record, indent=2) + "\n")
     shutil.copy2(prepared_sdk / "lock.json", run_dir / "sdk.lock.json")
