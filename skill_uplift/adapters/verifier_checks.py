@@ -14,6 +14,13 @@ import sys
 from pathlib import Path
 
 
+def _passes(value) -> bool:
+    try:
+        return float(value) >= 1
+    except (TypeError, ValueError):
+        return False
+
+
 def main() -> None:
     record_dir = Path(sys.argv[1])
     source = json.loads((record_dir / "harbor_source.json").read_text())
@@ -46,14 +53,15 @@ def main() -> None:
                 "evidence": "the task verifier wrote no scores",
             }
         )
-    for key, value in sorted(rewards.items()):
-        if key == "reward":
-            continue  # the overall pass is the conjunction of the others
+    # The overall reward is the verdict; component scores are reported for
+    # context. Without an overall reward, every component must pass.
+    overall = "reward" in rewards
+    for key, value in sorted(rewards.items(), key=lambda item: item[0] != "reward"):
         checks.append(
             {
                 "id": f"skill_uplift.{key}",
-                "passed": bool(value and float(value) >= 1),
-                "severity": "critical",
+                "passed": _passes(value),
+                "severity": "critical" if key == "reward" or not overall else "info",
                 "evidence": f"task verifier score {key}={value}",
             }
         )
