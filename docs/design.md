@@ -220,7 +220,19 @@ profile's `analysis_plugin`.
 
 Alternatives considered: depending on agent-skills-bench as a library (the
 two repos would have to change together); reimplementing the analysis on
-skill-uplift's own evidence (most work, and parity is hard to prove).
+skill-uplift's own evidence first (most work, and parity is hard to prove
+without a reference).
+
+**The copy is transitional.** Once parity is verified, the analysis will be
+reimplemented natively on Harbor's outputs: its per-trial results, the
+verifier's evidence, and Harbor's structured agent trajectory
+(`agent/trajectory.json`, the same format for every Harbor agent, with steps,
+timestamps, tool calls, and token metrics). A native version supports every
+Harbor agent rather than only Claude Code and Codex, needs no timestamp or
+workspace reconstruction, and removes the copied code. The copied report is
+the reference: each section is reimplemented, checked against the copied
+report on the same runs (golden tests), and the copy is removed when every
+section matches.
 
 ## Roadmap
 
@@ -235,8 +247,12 @@ skill-uplift's own evidence (most work, and parity is hard to prove).
    id, so one folder holds everything for an SDK.
 4. **Agent-driven diagnostics.** agent-skills-bench's optional RCA and
    code-quality evaluation (an agent reads the captured run).
-5. **A second SDK** to prove the plugin boundary.
-6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
+5. **Native analysis (after parity).** Reimplement each report section on
+   Harbor's trial results, verifier evidence, and agent trajectories, verified
+   section by section against the copied report on the same runs; then remove
+   `skill_uplift/analysis/` and the adapter.
+6. **A second SDK** to prove the plugin boundary.
+7. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;

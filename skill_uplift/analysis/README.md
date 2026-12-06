@@ -8,6 +8,11 @@ detection, failure analysis and RCA, validation-metric extraction, quality
 signals, structure correctness, generated-code signals, activity insights, the
 "Why" analysis, cost comparison, SVG charts, pass@k, and paired deltas.
 
+This copy is transitional. After feature parity is verified, the analysis is
+reimplemented natively on Harbor's outputs (trial results, verifier evidence,
+agent trajectories), checked section by section against this copy's reports on
+the same runs, and this package is removed (see docs/design.md, Roadmap).
+
 The code reads agent-skills-bench's result-root format (`run_plan.json` and a
 `records/` tree). `skill_uplift.adapters` writes Harbor runs in that format.
 
