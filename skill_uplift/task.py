@@ -55,21 +55,33 @@ SECRET_PATTERNS = (
 _source_ignore_secrets = shutil.ignore_patterns(*SECRET_PATTERNS)
 
 
-def _copy_project(src: Path, dst: Path, exclude: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+def _copy_project(
+    src: Path, dst: Path, exclude: tuple[str, ...] = (), avoid: Path | None = None
+) -> tuple[list[str], list[str]]:
     """Copy a starting project; keep symlinks as links.
 
-    Skips files that commonly hold secrets and the task's own `exclude`
-    patterns. Returns (skipped secret paths, excluded paths).
+    Skips files that commonly hold secrets, the task's own `exclude` patterns,
+    and anything that is or contains `avoid` (the run folder being written, for
+    a `pair` job folder that contains it, e.g. the repository root). Returns
+    (skipped secret paths, excluded paths).
     """
     skipped: list[str] = []
     excluded: list[str] = []
     task_excludes = shutil.ignore_patterns(*exclude) if exclude else None
+    avoid = avoid.resolve() if avoid else None
+
+    def holds_output(path: Path) -> bool:
+        if avoid is None or path.is_symlink():
+            return False
+        resolved = path.resolve()
+        return resolved == avoid or resolved in avoid.parents
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         secrets = _source_ignore_secrets(directory, names)
         for name in sorted(secrets):
             skipped.append(str((Path(directory) / name).relative_to(src)))
         dropped = set(task_excludes(directory, names)) - set(secrets) if task_excludes else set()
+        dropped |= {name for name in names if name not in secrets and holds_output(Path(directory) / name)}
         for name in sorted(dropped):
             excluded.append(str((Path(directory) / name).relative_to(src)))
         return set(COPY_IGNORE(directory, names)) | set(secrets) | dropped
@@ -239,7 +251,7 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
     skipped_secrets: list[str] = []
     excluded: list[str] = []
     if source_src is not None:
-        skipped_secrets, excluded = _copy_project(source_src, source_dst, task.source_exclude)
+        skipped_secrets, excluded = _copy_project(source_src, source_dst, task.source_exclude, avoid=run_dir)
     else:
         source_dst.mkdir(parents=True, exist_ok=True)
 
