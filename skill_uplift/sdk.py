@@ -16,6 +16,7 @@ needs into that run's folder.
 
 from __future__ import annotations
 
+import fcntl
 import glob
 import hashlib
 import json
@@ -163,20 +164,25 @@ def _staging_dir(out: Path) -> Path:
 
 
 def _publish_dir(work: Path, out: Path) -> Path:
-    """Move a finished build into the cache in one step.
+    """Move a finished build into the cache.
 
-    If another run published the same build first, keep theirs and discard
-    ours. A leftover `out` without lock.json (an interrupted build from an
-    older version) is replaced.
+    Runs under an exclusive lock per SDK cache folder, so checking for an
+    existing build, removing a leftover one without lock.json (an interrupted
+    build from an older version), and renaming ours into place cannot
+    interleave with another run doing the same. If another run published the
+    same build first, keep theirs and discard ours.
     """
-    if out.exists() and not (out / "lock.json").is_file():
-        shutil.rmtree(out, ignore_errors=True)
-    try:
-        os.rename(work, out)
-    except OSError:
-        if not (out / "lock.json").is_file():
-            raise
-        shutil.rmtree(work, ignore_errors=True)
+    with open(out.parent / ".publish.lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            if (out / "lock.json").is_file():
+                shutil.rmtree(work, ignore_errors=True)
+                return out
+            if out.exists():
+                shutil.rmtree(out)
+            os.rename(work, out)
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
     return out
 
 
