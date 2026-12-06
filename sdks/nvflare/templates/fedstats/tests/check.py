@@ -257,7 +257,11 @@ def _expected_bin_counts(bins: list, intensity_counts: list[int]) -> list[int]:
 
 
 def _bin_layout_problem(bins: list) -> str | None:
-    """Bins must be ordered, non-empty intervals with no gaps or overlaps."""
+    """Bins must be ordered, non-empty intervals with no gaps or overlaps, and
+    each count a non-negative integer."""
+    for index, (_low, _high, count) in enumerate(bins):
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            return f"bin {index} count {count!r} is not a non-negative integer"
     edges = [(float(low), float(high)) for low, high, _count in bins]
     for index, (low, high) in enumerate(edges):
         if not high > low:
@@ -347,7 +351,10 @@ def main() -> None:
     results = []
     for path in outputs:
         output = json.loads(path.read_text())
-        result = check_tabular(output, truth) if KIND == "tabular" else check_image(output, truth)
+        try:
+            result = check_tabular(output, truth) if KIND == "tabular" else check_image(output, truth)
+        except Exception as exc:  # malformed output must fail the check, not the verifier
+            result = {"correct": False, "problems": [f"could not score this output: {type(exc).__name__}: {exc}"]}
         results.append({"path": str(path), **result})
     best = next((r for r in results if r["correct"]), results[0] if results else None)
 
