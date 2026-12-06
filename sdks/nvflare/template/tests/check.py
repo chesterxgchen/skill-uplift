@@ -1,11 +1,14 @@
-"""Verifier for NVFLARE conversion tasks.
+"""Verifier for NVFLARE tasks.
 
 Scores the run and snapshots evidence for the skill-uplift report:
 
 - source_unmodified: every file present before the agent ran is unchanged.
 - job_generated: the agent created an NVFLARE job definition (job.py).
-- simulation_completed: a simulation workspace with server, site-1 and site-2
-  finished FedAvg with at least EXPECTED_ROUNDS rounds started.
+- simulation_completed: a simulation workspace with server and site-1..site-N
+  finished FedAvg with at least the expected number of rounds started.
+
+N and the round count come from /tests/task_checks.json, written from the task
+input's [checks] table (defaults: 2 sites, 2 rounds).
 
 The skills let the agent choose any runtime directory, so the simulation is
 found by searching for its layout rather than at a fixed path. Evidence is
@@ -19,8 +22,10 @@ import re
 import shutil
 from pathlib import Path
 
-EXPECTED_SITES = ("site-1", "site-2")
-EXPECTED_ROUNDS = 2
+_CONFIG_PATH = Path("/tests/task_checks.json")
+_CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
+EXPECTED_SITES = tuple(f"site-{i}" for i in range(1, int(_CONFIG.get("sites", 2)) + 1))
+EXPECTED_ROUNDS = int(_CONFIG.get("rounds", 2))
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 OUT = Path("/logs/verifier")
@@ -98,6 +103,9 @@ def copy_evidence(delta: dict, simulations: list[dict]) -> None:
         shutil.copy2(src, dst)
         budget -= size
 
+    freeze = Path("/opt/task/pip-freeze.txt")
+    if freeze.is_file():
+        copy(freeze, EVIDENCE / "image-packages.txt")
     for rel in delta["created"] + delta["modified"]:
         copy(WORKSPACE / rel, EVIDENCE / "workspace" / rel)
     for index, sim in enumerate(simulations):

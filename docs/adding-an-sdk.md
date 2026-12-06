@@ -1,19 +1,32 @@
 # Adding an SDK
 
-An SDK plugin is one folder under `sdks/`. Nothing else in the repository
-changes. `sdks/nvflare/` is a complete example.
+An SDK plugin is one folder under `sdks/`; its tasks go in `tasks/<sdk>/`.
+Nothing else in the repository changes. `sdks/nvflare/` and `tasks/nvflare/`
+are a complete example.
 
-## 1. Profile
+```mermaid
+flowchart LR
+  subgraph PLUGIN["sdks/{sdk}/ · written once"]
+    direction TB
+    P1["profile.toml<br/>how to build the SDK"] ~~~ P2["template/<br/>Dockerfile · verifier · defaults"] ~~~ P3["plugin.py<br/>report labels (optional)"]
+  end
+  subgraph TASKS["tasks/{sdk}/ · one folder per task"]
+    direction TB
+    T1["task.toml<br/>source · checks"] ~~~ T2["prompt.md"]
+  end
+  PLUGIN --> RUN["bin/run.sh tasks/{sdk}/{task}<br/>or bin/run.sh pair --sdk {sdk} …"]
+  TASKS --> RUN
+```
+
+## 1. Profile: how to build the SDK
 
 Create `sdks/<name>/profile.toml`.
 
-Build from a git checkout (the checkout is read with `git archive` and never
-modified):
+Build from a git checkout (read with `git archive`, never modified):
 
 ```toml
 name = "mysdk"
 display_name = "My SDK"
-default_task = "first-task"
 
 [source]
 type = "repo"
@@ -38,22 +51,19 @@ wheels = ["~/dist/mysdk-1.2.0-py3-none-any.whl"]
 skills = "~/src/mysdk/skills"
 ```
 
-Then run `bin/prepare-sdk.sh --sdk mysdk` and check the printed `lock.json`.
+Check it with `bin/prepare-sdk.sh --sdk mysdk`, which prints the `lock.json`.
 
-## 2. Task
+## 2. Template: how every task of this SDK runs
 
-Create `sdks/<name>/tasks/<task>/` in Harbor's task format.
+Create `sdks/<name>/template/`, a Harbor task without a prompt or project.
+At run time the engine adds `instruction.md`, `environment/sdk/` (the SDK
+wheels and `lock.json`), `environment/source/` (the task's starting project),
+and `tests/task_checks.json` (the task's `[checks]`).
 
-`instruction.md` is the prompt, given to both arms verbatim. Write it the way a
-user would, without naming the skills.
-
-`task.toml`:
+`template/task.toml`:
 
 ```toml
 schema_version = "1.4"
-
-[metadata]
-description = "What the agent must achieve."
 
 [agent]
 timeout_sec = 1800.0
@@ -68,8 +78,8 @@ cpus = 4
 memory_mb = 8192
 ```
 
-`environment/Dockerfile` installs the staged SDK wheels and the starting
-project, and records a baseline manifest so the verifier can see what changed:
+`template/environment/Dockerfile` installs the SDK, copies the project, and
+records which files existed before the agent ran:
 
 ```dockerfile
 FROM python:3.12-slim
@@ -79,6 +89,7 @@ COPY sdk/ /opt/sdk/
 RUN pip install --no-cache-dir /opt/sdk/*.whl
 WORKDIR /workspace
 COPY source/ /workspace/source/
+RUN if [ -f source/requirements.txt ]; then pip install --no-cache-dir -r source/requirements.txt; fi
 RUN mkdir -p /opt/task && python - <<'EOF'
 import hashlib, json
 from pathlib import Path
@@ -89,19 +100,13 @@ Path("/opt/task/baseline_manifest.json").write_text(json.dumps(manifest, indent=
 EOF
 ```
 
-If the starting project lives in the SDK source, put its path in
-`source_path.txt` (for example `examples/quickstart/source`); `prepare-sdk.sh`
-copies it to `environment/source/`. Otherwise commit the project under
-`environment/` and copy it in the Dockerfile.
+Preinstall heavy dependencies when installing them is not what the skills are
+meant to help with; otherwise every trial measures a download.
 
-Preinstall heavy framework dependencies in the image when installing them is
-not what the skills are meant to help with; otherwise every trial measures a
-download.
+### Verifier
 
-## 3. Verifier
-
-`tests/test.sh` runs in the agent's container after the agent finishes. It must
-write `/logs/verifier/reward.json`:
+`template/tests/test.sh` runs in the agent's container after the agent
+finishes. It must write `/logs/verifier/reward.json`:
 
 ```json
 {"reward": 1, "output_present": 1, "result_correct": 1}
@@ -109,16 +114,18 @@ write `/logs/verifier/reward.json`:
 
 - Use 0/1 values. `reward` is the overall pass, normally all checks passing.
 - Every key becomes a report row, labelled by the plugin.
+- Read per-task settings from `/tests/task_checks.json`.
 - Check what the agent produced (files, logs, outputs), not what it said.
 - Write `/logs/verifier/checks.json` with the facts behind each score, and copy
   useful evidence (created files, SDK logs) into `/logs/verifier/evidence/`
   with a size cap. Harbor keeps both with the trial.
 - If the SDK lets the agent choose output locations, search for the output by
   its structure rather than a fixed path.
+- End by running `/tests/task/test.sh` if it exists, so a task can add checks.
 
-`sdks/nvflare/tasks/convert-pytorch/tests/check.py` is a complete example.
+`sdks/nvflare/template/tests/check.py` is a complete example.
 
-## 4. Report plugin (optional)
+## 3. Report plugin (optional)
 
 `sdks/<name>/plugin.py`:
 
@@ -130,19 +137,23 @@ SCORE_LABELS = {
 }
 
 def describe_trial(checks: dict) -> str:
-    return f"{checks.get('summary', '')}"
+    return checks.get("summary", "")
 ```
 
 Without a plugin, rows use the score keys and the per-trial summary is empty.
+
+## 4. Tasks
+
+Add task inputs under `tasks/<name>/` as described in
+[tasks/README.md](../tasks/README.md).
 
 ## 5. Check it
 
 ```bash
 bin/prepare-sdk.sh --sdk mysdk
-harbor run -p sdks/mysdk/tasks/first-task -a nop -o jobs/smoke --job-name baseline   # verifier with no agent
-bin/run.sh --sdk mysdk --task first-task --agent claude --attempts 1
-python3 -m skill_uplift report jobs/<run-folder>
+bin/run.sh tasks/mysdk/first-task --agent nop          # image build + verifier, no agent
+bin/run.sh tasks/mysdk/first-task --agent claude --attempts 1
 ```
 
-A no-op agent run should build the image, run the verifier, and score 0 on
+A no-op run should build the image, run the verifier, and score 0 on
 everything the agent must produce.

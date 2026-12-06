@@ -1,17 +1,17 @@
 """SDK profiles and preparation.
 
-An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, ``tasks/``,
-and an optional ``plugin.py``. ``prepare`` turns a profile into the inputs every
-task of that SDK needs:
+An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, a Harbor task
+``template/``, and an optional ``plugin.py``. ``prepare`` turns a profile into
+what every run of that SDK needs:
 
 - wheels: built from a git revision (``source.type = "repo"``) or copied from
   prebuilt files (``source.type = "wheels"``);
 - the skills folder the with-skills arm injects;
 - ``lock.json``: SDK id, source, revision, wheel hashes, skill names.
 
-Results are cached under ``.cache/sdk/<name>/<id>/`` with a ``current`` link,
-then staged into each task's ``environment/sdk/`` (and ``environment/source/``
-when the task names a starting project in the SDK source).
+Results are cached under ``.cache/sdk/<name>/<id>/`` with a ``current`` link.
+Nothing outside the cache is written; ``skill_uplift.task`` copies what a run
+needs into that run's folder.
 """
 
 from __future__ import annotations
@@ -38,15 +38,14 @@ CACHE_DIR = ROOT / ".cache" / "sdk"
 class Profile:
     name: str
     display_name: str
-    default_task: str | None
     source: dict
     build: dict
     skills_path: str
     folder: Path
 
     @property
-    def tasks_dir(self) -> Path:
-        return self.folder / "tasks"
+    def template_dir(self) -> Path:
+        return self.folder / "template"
 
 
 def load_profile(name: str) -> Profile:
@@ -59,7 +58,6 @@ def load_profile(name: str) -> Profile:
     return Profile(
         name=data["name"],
         display_name=data.get("display_name", data["name"]),
-        default_task=data.get("default_task"),
         source=data.get("source", {}),
         build=data.get("build", {}),
         skills_path=data.get("skills", {}).get("path", "skills"),
@@ -159,27 +157,8 @@ def _write_lock(out: Path, profile: Profile, source: dict, wheels: list[Path]) -
     (out / "lock.json").write_text(json.dumps(lock, indent=2) + "\n")
 
 
-def _stage_tasks(profile: Profile, prepared: Path) -> list[str]:
-    staged = []
-    for task in sorted(p for p in profile.tasks_dir.iterdir() if (p / "task.toml").is_file()):
-        env_dir = task / "environment"
-        sdk_dir = env_dir / "sdk"
-        shutil.rmtree(sdk_dir, ignore_errors=True)
-        sdk_dir.mkdir(parents=True)
-        for wheel in (prepared / "dist").glob("*.whl"):
-            shutil.copy2(wheel, sdk_dir / wheel.name)
-        shutil.copy2(prepared / "lock.json", sdk_dir / "lock.json")
-        source_ref = task / "source_path.txt"
-        if source_ref.is_file():
-            if not (prepared / "src").is_dir():
-                raise SystemExit(f"{task.name} copies its project from the SDK source; use source.type = 'repo'")
-            shutil.rmtree(env_dir / "source", ignore_errors=True)
-            shutil.copytree(prepared / "src" / source_ref.read_text().strip(), env_dir / "source")
-        staged.append(task.name)
-    return staged
-
-
-def prepare(name: str, ref: str | None = None, repo: str | None = None) -> dict:
+def prepare(name: str, ref: str | None = None, repo: str | None = None) -> Path:
+    """Build or collect the SDK; return its cache folder (lock.json, dist/, skills/, src/)."""
     profile = load_profile(name)
     source_type = profile.source.get("type", "repo")
     if source_type == "repo":
@@ -193,9 +172,7 @@ def prepare(name: str, ref: str | None = None, repo: str | None = None) -> dict:
     if current.is_symlink() or current.exists():
         current.unlink()
     current.symlink_to(prepared.name)
-    lock = json.loads((prepared / "lock.json").read_text())
-    lock["tasks"] = _stage_tasks(profile, prepared)
-    return lock
+    return prepared
 
 
 def current_dir(name: str) -> Path:

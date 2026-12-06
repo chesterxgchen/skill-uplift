@@ -10,12 +10,22 @@ RUN apt-get update \
 # framework download. The agent still checks requirements as the skill directs.
 RUN pip install --no-cache-dir "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
 
-# SDK wheel staged by bin/prepare-sdk.sh --sdk nvflare (see sdk/lock.json).
+# Placed here when the run's task is generated: sdk/ holds the SDK wheels and
+# lock.json; source/ is the task's starting project (the user's job folder).
 COPY sdk/ /opt/sdk/
 RUN pip install --no-cache-dir /opt/sdk/*.whl && nvflare --version
 
 WORKDIR /workspace
 COPY source/ /workspace/source/
+
+# The project's own declared dependencies (e.g. pytorch-lightning, transformers)
+# are preinstalled for the same reason; CPU torch above already satisfies torch.
+# The exact package set is recorded for the report's evidence.
+RUN if [ -f /workspace/source/requirements.txt ]; then \
+      pip install --no-cache-dir -r /workspace/source/requirements.txt \
+        --extra-index-url https://download.pytorch.org/whl/cpu; \
+    fi \
+    && mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt
 
 # Baseline manifest for the verifier: which files existed before the agent ran.
 RUN mkdir -p /opt/task && python - <<'EOF'
