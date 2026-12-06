@@ -8,7 +8,13 @@ Harbor task inside the run folder:
     ├── task.toml            template task.toml + the input's [harbor.*] overrides
     ├── instruction.md       the prompt, verbatim
     ├── environment/         template environment/ + sdk/ (wheels, lock.json) + source/
-    └── tests/               template tests/ + task_checks.json (+ the input's tests/ as tests/task/)
+    │                        + task_setup.sh (the input's setup command, run at image build)
+    ├── tests/               template tests/ + task_checks.json (+ the input's tests/ as tests/task/)
+    └── solution/            the input's reference solution, if any (run by --agent oracle)
+    <run>/skills/            the skills given to the with_skills arm (profile exclusions applied)
+
+The template is ``sdks/<sdk>/templates/<template>/``: the input's ``template``,
+or the profile's ``default_template``.
 
 A task input is either a folder (tasks/<sdk>/<name>/ with task.toml and
 prompt.md) or an ad hoc pair: an SDK, a prompt file, and a job folder.
@@ -75,6 +81,9 @@ class TaskInput:
     checks: dict = field(default_factory=dict)
     harbor: dict = field(default_factory=dict)  # overrides for the template's task.toml
     tests_dir: Path | None = None
+    solution_dir: Path | None = None  # reference solution (solve.sh) for --agent oracle
+    template: str | None = None  # template under sdks/<sdk>/templates/ (default: profile's)
+    setup: str | None = None  # shell command run in the project folder at image build
     origin: str = ""
 
 
@@ -100,6 +109,7 @@ def load_task_input(task_dir: Path) -> TaskInput:
         raise SystemExit(f"{config_path}: source must be a path or {{ sdk_path = ... }}")
 
     tests_dir = task_dir / "tests"
+    solution_dir = task_dir / "solution"
     return TaskInput(
         name=task_dir.name,
         sdk=config.get("sdk") or task_dir.parent.name,
@@ -109,11 +119,16 @@ def load_task_input(task_dir: Path) -> TaskInput:
         checks=config.get("checks", {}),
         harbor=config.get("harbor", {}),
         tests_dir=tests_dir if tests_dir.is_dir() else None,
+        solution_dir=solution_dir if (solution_dir / "solve.sh").is_file() else None,
+        template=config.get("template"),
+        setup=config.get("setup"),
         origin=str(task_dir),
     )
 
 
-def adhoc_task_input(sdk: str, prompt_file: Path, job_dir: Path, checks: dict | None = None) -> TaskInput:
+def adhoc_task_input(
+    sdk: str, prompt_file: Path, job_dir: Path, checks: dict | None = None, template: str | None = None
+) -> TaskInput:
     if not prompt_file.is_file():
         raise SystemExit(f"Prompt file not found: {prompt_file}")
     if not job_dir.is_dir():
@@ -124,6 +139,7 @@ def adhoc_task_input(sdk: str, prompt_file: Path, job_dir: Path, checks: dict | 
         prompt=prompt_file.read_text(),
         source_path=job_dir.resolve(),
         checks=checks or {},
+        template=template,
         origin=f"pair: prompt={prompt_file.resolve()} job={job_dir.resolve()}",
     )
 
@@ -159,13 +175,26 @@ def _dump_toml(data: dict, prefix: str = "") -> str:
     return "\n".join(lines).strip("\n")
 
 
-def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> Path:
-    """Write the Harbor task for one run; return its folder."""
+def _select_skills(prepared_sdk: Path, exclude: tuple[str, ...], dst: Path) -> list[str]:
+    """Copy the skills given to the with_skills arm; return their names."""
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    selected = []
+    for skill in sorted(p for p in (prepared_sdk / "skills").iterdir() if (p / "SKILL.md").is_file()):
+        if skill.name in exclude:
+            continue
+        shutil.copytree(skill, dst / skill.name, ignore=COPY_IGNORE)
+        selected.append(skill.name)
+    return selected
+
+
+def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Path, Path]:
+    """Write the Harbor task and the skills for one run; return (task folder, skills folder)."""
     run_dir = run_dir.resolve()
     profile = load_profile(task.sdk)
-    template = profile.template_dir
-    if not (template / "task.toml").is_file():
-        raise SystemExit(f"SDK {task.sdk} has no task template at {template}")
+    template_name = task.template or profile.default_template
+    template = profile.template_dir(template_name)
 
     out = run_dir / "task" / task.name
     if out.exists():
@@ -174,7 +203,7 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> Path:
 
     config = tomllib.loads((template / "task.toml").read_text())
     config = _deep_merge(config, task.harbor)
-    config.setdefault("metadata", {})["task"] = task.name
+    config.setdefault("metadata", {}).update({"task": task.name, "template": template_name})
     (out / "task.toml").write_text(_dump_toml(config) + "\n")
     (out / "instruction.md").write_text(task.prompt)
 
@@ -199,24 +228,39 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> Path:
     else:
         source_dst.mkdir(parents=True, exist_ok=True)
 
+    # Run by the template Dockerfile in the project folder before the baseline
+    # manifest is recorded, so generated inputs count as the starting state.
+    setup = "#!/bin/bash\nset -euo pipefail\n" + (task.setup.strip() + "\n" if task.setup else "")
+    (out / "environment" / "task_setup.sh").write_text(setup)
+
     (out / "tests").mkdir(exist_ok=True)
     (out / "tests" / "task_checks.json").write_text(json.dumps(task.checks, indent=2) + "\n")
     if task.tests_dir:
         shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=COPY_IGNORE)
+    if task.solution_dir:
+        shutil.copytree(task.solution_dir, out / "solution", ignore=COPY_IGNORE)
+
+    skills_dir = run_dir / "skills"
+    selected = _select_skills(prepared_sdk, profile.skills_exclude, skills_dir)
 
     record = {
         "name": task.name,
         "sdk": task.sdk,
+        "template": template_name,
         "origin": task.origin,
         "source": (
             {"sdk_path": task.source_sdk_path}
             if task.source_sdk_path
             else str(task.source_path) if task.source_path else None
         ),
+        "setup": task.setup,
         "checks": task.checks,
         "harbor_overrides": task.harbor,
         "source_files_not_copied": skipped_secrets,
     }
     (run_dir / "task_input.json").write_text(json.dumps(record, indent=2) + "\n")
-    shutil.copy2(prepared_sdk / "lock.json", run_dir / "sdk.lock.json")
-    return out
+    lock = json.loads((prepared_sdk / "lock.json").read_text())
+    lock["skills_injected"] = selected
+    lock["skills_excluded"] = [name for name in lock.get("skills", []) if name not in selected]
+    (run_dir / "sdk.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
+    return out, skills_dir

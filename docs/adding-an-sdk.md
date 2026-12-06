@@ -8,7 +8,7 @@ are a complete example.
 flowchart LR
   subgraph PLUGIN["sdks/{sdk}/ · written once"]
     direction TB
-    P1["profile.toml<br/>how to build the SDK"] ~~~ P2["template/<br/>Dockerfile · verifier · defaults"] ~~~ P3["plugin.py<br/>report labels (optional)"]
+    P1["profile.toml<br/>how to build the SDK"] ~~~ P2["templates/{name}/<br/>Dockerfile · verifier · defaults"] ~~~ P3["plugin.py<br/>report labels (optional)"]
   end
   subgraph TASKS["tasks/{sdk}/ · one folder per task"]
     direction TB
@@ -55,12 +55,15 @@ Check it with `bin/prepare-sdk.sh --sdk mysdk`, which prints the `lock.json`.
 
 ## 2. Template: how every task of this SDK runs
 
-Create `sdks/<name>/template/`, a Harbor task without a prompt or project.
+Create `sdks/<name>/templates/<template>/`, a Harbor task without a prompt or
+project, and name the default in `profile.toml` (`default_template = "<template>"`).
+Add more templates when tasks need different checks; a task picks one with
+`template = "…"`. NVFLARE has `train` (conversions) and `fedstats` (statistics).
 At run time the engine adds `instruction.md`, `environment/sdk/` (the SDK
 wheels and `lock.json`), `environment/source/` (the task's starting project),
 and `tests/task_checks.json` (the task's `[checks]`).
 
-`template/task.toml`:
+`templates/<template>/task.toml`:
 
 ```toml
 schema_version = "1.4"
@@ -78,8 +81,9 @@ cpus = 4
 memory_mb = 8192
 ```
 
-`template/environment/Dockerfile` installs the SDK, copies the project, and
-records which files existed before the agent ran:
+`templates/<template>/environment/Dockerfile` installs the SDK, copies the
+project, runs the task's setup command (`task_setup.sh`, written by the engine),
+and records which files existed before the agent ran:
 
 ```dockerfile
 FROM python:3.12-slim
@@ -90,6 +94,8 @@ RUN pip install --no-cache-dir /opt/sdk/*.whl
 WORKDIR /workspace
 COPY source/ /workspace/source/
 RUN if [ -f source/requirements.txt ]; then pip install --no-cache-dir -r source/requirements.txt; fi
+COPY task_setup.sh /opt/task/setup.sh
+RUN cd /workspace/source && bash /opt/task/setup.sh
 RUN mkdir -p /opt/task && python - <<'EOF'
 import hashlib, json
 from pathlib import Path
@@ -105,7 +111,7 @@ meant to help with; otherwise every trial measures a download.
 
 ### Verifier
 
-`template/tests/test.sh` runs in the agent's container after the agent
+`templates/<template>/tests/test.sh` runs in the agent's container after the agent
 finishes. It must write `/logs/verifier/reward.json`:
 
 ```json
@@ -123,7 +129,9 @@ finishes. It must write `/logs/verifier/reward.json`:
   its structure rather than a fixed path.
 - End by running `/tests/task/test.sh` if it exists, so a task can add checks.
 
-`sdks/nvflare/template/tests/check.py` is a complete example.
+`sdks/nvflare/templates/train/tests/check.py` (training jobs) and
+`sdks/nvflare/templates/fedstats/tests/check.py` (statistics against ground truth
+computed from the task's data) are complete examples.
 
 ## 3. Report plugin (optional)
 

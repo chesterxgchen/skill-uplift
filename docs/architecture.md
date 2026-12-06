@@ -37,7 +37,7 @@ flowchart LR
 | 1. Prepare SDK | `skill_uplift/sdk.py` | `.cache/sdk/{sdk}/{commit}/`: wheels, skills, `lock.json`, source |
 | 2. Generate task | `skill_uplift/task.py` | `jobs/{run}/task/{name}/`: a complete Harbor task |
 | 3. Run both arms | `bin/run.sh` → `harbor run` (twice) | `jobs/{run}/baseline/`, `jobs/{run}/with_skills/` |
-| 4. Verify | `sdks/{sdk}/template/tests/` (runs in the container) | `reward.json`, `checks.json`, `evidence/` per trial |
+| 4. Verify | `sdks/{sdk}/templates/{template}/tests/` (runs in the container) | `reward.json`, `checks.json`, `evidence/` per trial |
 | 5. Report | `skill_uplift/report.py` | `jobs/{run}/report.md` |
 
 ## Three layers
@@ -55,7 +55,7 @@ flowchart LR
   subgraph TOOL["Tool · versioned · unchanged by runs"]
     direction TB
     EN["skill_uplift/ engine · bin/"]
-    PL["sdks/nvflare/<br/>profile.toml · template/ · plugin.py"]
+    PL["sdks/nvflare/<br/>profile.toml · templates/ · plugin.py"]
   end
   subgraph PRODUCED["Produced · git-ignored"]
     direction TB
@@ -129,7 +129,7 @@ wheels and, optionally, the starting project.
 
 ```mermaid
 flowchart LR
-  TPL["<b>SDK template</b><br/>sdks/nvflare/template/<br/>Dockerfile · verifier · defaults"]
+  TPL["<b>SDK template</b><br/>sdks/nvflare/templates/{template}/<br/>Dockerfile · verifier · defaults"]
   INP["<b>Task input</b><br/>task folder or pair<br/>prompt · project · checks"]
   SDK["<b>SDK build</b><br/>.cache/sdk/nvflare/{commit}/<br/>wheels · lock.json · src/"]
   GEN["<b>Generated Harbor task</b><br/>jobs/{run}/task/{name}/"]
@@ -144,10 +144,13 @@ flowchart LR
 | `instruction.md` | The input's prompt, unchanged |
 | `environment/Dockerfile` | Template |
 | `environment/sdk/` | SDK build: wheels and `lock.json` |
-| `environment/source/` | The input's project: a folder (task folder or `pair` job folder), or `source.sdk_path` inside the SDK build's `src/` |
+| `environment/source/` | The input's project: a folder (task folder or `pair` job folder), or `source.sdk_path` inside the SDK build's `src/`; secret files skipped |
+| `environment/task_setup.sh` | The input's `setup` command (e.g. `python generate_data.py`), run in the project folder at image build |
 | `tests/` | Template verifier |
 | `tests/task_checks.json` | The input's `[checks]`, with `--check` overrides |
 | `tests/task/` | The input's own `tests/`, if any |
+| `solution/` | The input's reference solution, if any; run by `--agent oracle` |
+| `../../skills/` (in the run folder) | The SDK's skills (minus any `skills.exclude`); given to the with_skills arm |
 
 The run folder also keeps `task_input.json` (which input produced the task)
 and `sdk.lock.json` (which SDK build it used).
@@ -257,6 +260,8 @@ sdks/{name}/
 | `build.wheel_glob` | no | Wheels to collect (default `*.whl`) |
 | `build.version_env` | no | Variable that receives the nearest `x.y.z` release tag for untagged builds |
 | `skills.path` | no | Skills folder relative to the source root (default `skills`) |
+| `skills.exclude` | no | Skills not given to the agent (default: none; NVFLARE gives all) |
+| `default_template` | no | Template under `templates/` used when a task names none |
 
 `plugin.py` attributes, all optional: `SCORE_LABELS` (score key → label) and
 `describe_trial(checks) -> str`.
@@ -268,7 +273,8 @@ tasks/{sdk}/{task}/
 ├── task.toml
 ├── prompt.md
 ├── source/      optional: starting project kept next to the task
-└── tests/       optional: extra checks, copied to tests/task/
+├── tests/       optional: extra checks, copied to tests/task/
+└── solution/    optional: reference solution (solve.sh) for --agent oracle
 ```
 
 | `task.toml` key | Meaning |
@@ -276,11 +282,14 @@ tasks/{sdk}/{task}/
 | `sdk` | SDK plugin name (default: the parent folder name) |
 | `prompt` | Prompt file name (default `prompt.md`) |
 | `source` | `"./source"` (a folder here) or `{ sdk_path = "…" }` (a path in the SDK source) |
-| `[checks]` | Settings for the SDK verifier, e.g. `sites`, `rounds`; overridable with `--check` |
+| `template` | Template under `sdks/{sdk}/templates/` (default: the profile's `default_template`) |
+| `setup` | Shell command run in the project folder at image build, e.g. `python generate_data.py` |
+| `[checks]` | Settings for the template's verifier (train: `sites`, `rounds`; fedstats: `kind`, `data_dir`, `sites`); overridable with `--check` |
 | `[harbor.*]` | Overrides merged into the template's `task.toml`, e.g. `[harbor.agent] timeout_sec` |
 
 An ad hoc `pair` is the same input without a folder: the SDK from `--sdk`, the
-prompt from `--prompt`, the job folder as `source`, and checks from `--check`.
+prompt from `--prompt`, the job folder as `source`, the template from
+`--template`, and checks from `--check`.
 
 ### Run folder: `jobs/{run}/`
 
@@ -288,7 +297,8 @@ prompt from `--prompt`, the job folder as `source`, and checks from `--check`.
 jobs/{stamp}-{task}-{agent}/
 ├── report.md                     the comparison
 ├── task_input.json               which task input or pair produced this run
-├── sdk.lock.json                 which SDK build it used
+├── sdk.lock.json                 which SDK build it used, and which skills were injected or excluded
+├── skills/                       the skills given to the with_skills arm
 ├── task/{name}/                  the generated Harbor task, exactly as run
 ├── baseline/                     Harbor job
 │   ├── config.json · result.json · job.log

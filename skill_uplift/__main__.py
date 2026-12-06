@@ -1,7 +1,7 @@
 """Command line (bin/run.sh and bin/prepare-sdk.sh wrap these).
 
   python3 -m skill_uplift prepare --sdk NAME [--ref REF] [--sdk-repo PATH]
-  python3 -m skill_uplift materialize --run-dir DIR (--task TASK_DIR | --sdk NAME --prompt FILE --job DIR)
+  python3 -m skill_uplift materialize --run-dir DIR (--task TASK_DIR | --sdk NAME --prompt FILE --job DIR [--template T])
                                       [--check KEY=VALUE ...] [--ref REF] [--sdk-repo PATH]
   python3 -m skill_uplift report RUN_DIR [--out report.md]
 """
@@ -43,6 +43,7 @@ def main() -> None:
     m.add_argument("--sdk", help="Ad hoc pair: SDK plugin name")
     m.add_argument("--prompt", type=Path, help="Ad hoc pair: prompt file")
     m.add_argument("--job", type=Path, help="Ad hoc pair: starting job folder")
+    m.add_argument("--template", help="Ad hoc pair: SDK template (default: the profile's default_template)")
     m.add_argument("--check", action="append", help="Override a check setting, e.g. --check sites=3")
     m.add_argument("--ref")
     m.add_argument("--sdk-repo")
@@ -60,15 +61,15 @@ def main() -> None:
         if args.task:
             task = load_task_input(args.task)
         elif args.sdk and args.prompt and args.job:
-            task = adhoc_task_input(args.sdk, args.prompt, args.job)
+            task = adhoc_task_input(args.sdk, args.prompt, args.job, template=args.template)
         else:
             raise SystemExit("Give --task TASK_DIR, or --sdk, --prompt, and --job for an ad hoc pair")
         overrides = _parse_checks(args.check)
         if overrides:
             task = type(task)(**{**task.__dict__, "checks": {**task.checks, **overrides}})
         prepared = prepare(task.sdk, ref=args.ref, repo=args.sdk_repo)
-        task_dir = materialize(task, prepared, args.run_dir)
-        print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(prepared / "skills")}))
+        task_dir, skills_dir = materialize(task, prepared, args.run_dir)
+        print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir)}))
     elif args.command == "report":
         text = render(args.run_dir)
         out = args.out or args.run_dir / "report.md"

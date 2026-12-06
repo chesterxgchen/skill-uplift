@@ -8,12 +8,14 @@
 #   bin/run.sh pair --sdk NAME --prompt FILE JOB_DIR [options]
 #
 # Options:
-#   --agent claude|codex   agent CLI (default: claude); nop = smoke test without an agent (baseline arm only)
+#   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
+#                          nop = run nothing; oracle = run the task's solution/solve.sh
 #   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
 #   --attempts N           attempts per arm (default: 1)
 #   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
 #   --concurrent N         concurrent trials per arm (default: 2)
 #   --check KEY=VALUE      override a task check setting, e.g. --check sites=3 (repeatable)
+#   --template NAME        pair only: SDK template under sdks/<sdk>/templates/ (default: the profile's)
 #   --ref REF              SDK git ref (default: the SDK profile's default_ref)
 #   --sdk-repo PATH        SDK checkout (default: SDK_REPO, then the profile's source.repo)
 #
@@ -53,6 +55,7 @@ while [[ $# -gt 0 ]]; do
     --env) ENV_TYPE="$2"; shift 2 ;;
     --concurrent) CONCURRENT="$2"; shift 2 ;;
     --check) mat_args+=(--check "$2"); shift 2 ;;
+    --template) mat_args+=(--template "$2"); shift 2 ;;
     --ref) mat_args+=(--ref "$2"); shift 2 ;;
     --sdk-repo) mat_args+=(--sdk-repo "$2"); shift 2 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -102,7 +105,11 @@ case "$AGENT" in
   nop)
     # Harbor's no-op agent: checks the image build and verifier without an agent.
     agent_args+=(-a nop) ;;
-  *) echo "unknown agent: $AGENT (claude|codex|nop)" >&2; exit 2 ;;
+  oracle)
+    # Harbor's oracle agent runs the task's solution/solve.sh: checks that the
+    # verifier passes a correct result.
+    agent_args+=(-a oracle) ;;
+  *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
 
 RUN_DIR="$ROOT/jobs/$(date +%Y%m%d_%H%M%S)-$NAME-$AGENT"
@@ -118,10 +125,10 @@ common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" 
 
 echo "== baseline (no skills)"
 harbor "${common[@]}" --job-name baseline
-if [[ "$AGENT" == "nop" ]]; then
-  # Harbor's no-op agent cannot take skills; the baseline arm already checks
-  # the image build and the verifier.
-  echo "== with skills: skipped for --agent nop"
+if [[ "$AGENT" == "nop" || "$AGENT" == "oracle" ]]; then
+  # Harbor's nop and oracle agents cannot take skills; the baseline arm already
+  # checks the image build and the verifier.
+  echo "== with skills: skipped for --agent $AGENT"
 else
   echo "== with skills"
   harbor "${common[@]}" --job-name with_skills --skill "$SKILLS"

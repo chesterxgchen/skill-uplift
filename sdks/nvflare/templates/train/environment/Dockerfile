@@ -33,16 +33,23 @@ RUN pip install --no-cache-dir --no-deps --force-reinstall /opt/sdk/*.whl \
 import json, re, sys
 from importlib import metadata
 from pathlib import Path
+from urllib.parse import unquote
 
 for wheel in sorted(Path("/opt/sdk").glob("*.whl")):
     name = re.sub(r"[-_.]+", "-", wheel.name.split("-")[0]).lower()
     dist = metadata.distribution(name)
-    url = json.loads(dist.read_text("direct_url.json") or "{}").get("url", "")
+    # pip percent-encodes the recorded file URL (a local version "+" becomes "%2B").
+    url = unquote(json.loads(dist.read_text("direct_url.json") or "{}").get("url", ""))
     if not url.endswith("/" + wheel.name):
         sys.exit(f"{name} {dist.version} is installed from {url or 'an index'}, not the SDK wheel {wheel.name}")
     print(f"verified {name} {dist.version} from {wheel.name}")
 EOF
 RUN mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt
+
+# The task's setup command (e.g. a data generator), run in the project folder
+# before the baseline manifest so its output counts as the starting state.
+COPY task_setup.sh /opt/task/setup.sh
+RUN cd /workspace/source && bash /opt/task/setup.sh
 
 # Baseline manifest for the verifier: which files existed before the agent ran.
 RUN mkdir -p /opt/task && python - <<'EOF'

@@ -1,0 +1,14 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-fed-stats
+sdk = "nvflare"
+template = "fedstats"
+description = "Compute federated statistics over per-site CSV data and validate them locally."
+
+# Starting project inside the prepared SDK source; its generator creates data/ at image build.
+source = { sdk_path = "examples/hello-world/agent-skills/fedstats-tabular" }
+setup = "python generate_data.py"
+
+[checks]
+kind = "tabular"
+data_dir = "data"
+sites = 2
