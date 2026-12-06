@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # Run one task with and without the NVFLARE skills, as two Harbor jobs.
 #
-# Usage: bin/run.sh [--task NAME] [--agent claude-code|codex] [--model MODEL] [--attempts N] [--env docker|daytona|...]
-# Credentials: Claude Code needs CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`)
-#              or ANTHROPIC_API_KEY; Codex needs OPENAI_API_KEY.
+# Usage: bin/run.sh [--task NAME] [--agent claude|codex] [--model MODEL] [--attempts N]
+#                   [--env docker|daytona|...] [--concurrent N]
+#
+# Credentials: discovered exactly as agent-skills-bench does (see
+# bin/lib/credentials.sh). If that bench runs on this host, this does too.
+# Model: as in agent-skills-bench, the agent CLI default unless --model is given
+# (Codex reads its default from ~/.codex/config.toml).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Optional, git-ignored: export CLAUDE_CODE_OAUTH_TOKEN=... / OPENAI_API_KEY=...
-[[ -f "$ROOT/.env" ]] && set -a && source "$ROOT/.env" && set +a
+# shellcheck source=lib/credentials.sh
+source "$ROOT/bin/lib/credentials.sh"
+
 TASK="nvflare-convert-pytorch"
-AGENT="claude-code"
+AGENT="claude"
 MODEL=""
 ATTEMPTS=1
 ENV_TYPE="docker"
@@ -31,15 +36,29 @@ done
 SKILLS="$ROOT/.cache/sdk/current/skills"
 [[ -d "$SKILLS" ]] || { echo "Run bin/prepare-sdk.sh first." >&2; exit 1; }
 
+agent_args=()
 case "$AGENT" in
-  claude-code)
-    [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ]] || {
-      echo "Set CLAUDE_CODE_OAUTH_TOKEN (run: claude setup-token) or ANTHROPIC_API_KEY." >&2; exit 1; }
-    AUTH_ENV=(CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY) ;;
+  claude|claude-code)
+    AGENT="claude"
+    resolve_claude_credentials
+    agent_args+=(-a claude-code)
+    [[ -n "$MODEL" ]] && agent_args+=(-m "$MODEL") ;;
   codex)
-    [[ -n "${OPENAI_API_KEY:-}" ]] || { echo "Set OPENAI_API_KEY." >&2; exit 1; }
-    AUTH_ENV=(OPENAI_API_KEY) ;;
-  *) AUTH_ENV=() ;;
+    resolve_codex_credentials
+    codex_home="${CODEX_HOME:-$HOME/.codex}"
+    export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+    agent_args+=(-a skill_uplift.agents.codex:Codex)
+    if [[ -f "$codex_home/config.toml" ]]; then
+      agent_args+=(--ak "config=$codex_home/config.toml")
+      # Harbor requires a model name; use the CLI default from config.toml.
+      if [[ -z "$MODEL" ]]; then
+        MODEL="$(python3 -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb")).get("model",""))' "$codex_home/config.toml" 2>/dev/null || true)"
+      fi
+    fi
+    [[ -n "$MODEL" ]] || { echo "error: no Codex model; pass --model or set model in config.toml" >&2; exit 1; }
+    [[ "$MODEL" == */* ]] || MODEL="openai/$MODEL"
+    agent_args+=(-m "$MODEL") ;;
+  *) echo "unknown agent: $AGENT (claude|codex)" >&2; exit 2 ;;
 esac
 
 STAMP="$(date +%Y%m%d_%H%M%S)"
@@ -47,11 +66,7 @@ RUN_DIR="$ROOT/jobs/$STAMP-$TASK-$AGENT"
 mkdir -p "$RUN_DIR"
 cp "$ROOT/.cache/sdk/current/lock.json" "$RUN_DIR/sdk.lock.json"
 
-common=(run -p "$ROOT/tasks/$TASK" -a "$AGENT" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR")
-[[ -n "$MODEL" ]] && common+=(-m "$MODEL")
-for var in "${AUTH_ENV[@]}"; do
-  [[ -n "${!var:-}" ]] && common+=(--ae "$var=${!var}")
-done
+common=(run -p "$ROOT/tasks/$TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 
 echo "== baseline (no skills)"
 harbor "${common[@]}" --job-name baseline
