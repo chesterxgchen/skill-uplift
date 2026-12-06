@@ -55,20 +55,29 @@ SECRET_PATTERNS = (
 _source_ignore_secrets = shutil.ignore_patterns(*SECRET_PATTERNS)
 
 
-def _copy_project(src: Path, dst: Path) -> list[str]:
-    """Copy a starting project without secrets; keep symlinks as links. Return skipped paths."""
+def _copy_project(src: Path, dst: Path, exclude: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+    """Copy a starting project; keep symlinks as links.
+
+    Skips files that commonly hold secrets and the task's own `exclude`
+    patterns. Returns (skipped secret paths, excluded paths).
+    """
     skipped: list[str] = []
+    excluded: list[str] = []
+    task_excludes = shutil.ignore_patterns(*exclude) if exclude else None
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         secrets = _source_ignore_secrets(directory, names)
         for name in sorted(secrets):
             skipped.append(str((Path(directory) / name).relative_to(src)))
-        return set(COPY_IGNORE(directory, names)) | set(secrets)
+        dropped = set(task_excludes(directory, names)) - set(secrets) if task_excludes else set()
+        for name in sorted(dropped):
+            excluded.append(str((Path(directory) / name).relative_to(src)))
+        return set(COPY_IGNORE(directory, names)) | set(secrets) | dropped
 
     # symlinks=True copies a link as a link, so a link pointing outside the
     # project does not pull that content into the image.
     shutil.copytree(src, dst, ignore=ignore, symlinks=True)
-    return skipped
+    return skipped, excluded
 
 
 @dataclass(frozen=True)
@@ -78,6 +87,7 @@ class TaskInput:
     prompt: str
     source_path: Path | None = None  # a folder on disk
     source_sdk_path: str | None = None  # a path inside the prepared SDK source
+    source_exclude: tuple[str, ...] = ()  # file patterns left out of the copied project
     checks: dict = field(default_factory=dict)
     harbor: dict = field(default_factory=dict)  # overrides for the template's task.toml
     tests_dir: Path | None = None
@@ -99,6 +109,9 @@ def load_task_input(task_dir: Path) -> TaskInput:
 
     source = config.get("source")
     source_path = source_sdk_path = None
+    source_exclude: tuple[str, ...] = ()
+    if isinstance(source, dict):
+        source_exclude = tuple(source.get("exclude", ()))
     if isinstance(source, str):
         source_path = (task_dir / source).resolve()
     elif isinstance(source, dict) and "sdk_path" in source:
@@ -116,6 +129,7 @@ def load_task_input(task_dir: Path) -> TaskInput:
         prompt=prompt_path.read_text(),
         source_path=source_path,
         source_sdk_path=source_sdk_path,
+        source_exclude=source_exclude,
         checks=config.get("checks", {}),
         harbor=config.get("harbor", {}),
         tests_dir=tests_dir if tests_dir.is_dir() else None,
@@ -223,8 +237,9 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
     else:
         source_src = None
     skipped_secrets: list[str] = []
+    excluded: list[str] = []
     if source_src is not None:
-        skipped_secrets = _copy_project(source_src, source_dst)
+        skipped_secrets, excluded = _copy_project(source_src, source_dst, task.source_exclude)
     else:
         source_dst.mkdir(parents=True, exist_ok=True)
 
@@ -257,6 +272,7 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
         "checks": task.checks,
         "harbor_overrides": task.harbor,
         "source_files_not_copied": skipped_secrets,
+        "source_files_excluded": excluded,
     }
     (run_dir / "task_input.json").write_text(json.dumps(record, indent=2) + "\n")
     lock = json.loads((prepared_sdk / "lock.json").read_text())

@@ -6,7 +6,10 @@ description = "Compute federated image statistics over per-site PNG data and val
 
 # Starting project inside the prepared SDK source; its generator creates data/
 # (110 images per site, plus one corrupt file at site-1) at image build.
-source = { sdk_path = "examples/hello-world/agent-skills/fedstats-image" }
+# The example README is left out: it tells the reader to install the NVFLARE
+# skills (npx skills add ...), which would give the baseline arm the skills
+# under test.
+source = { sdk_path = "examples/hello-world/agent-skills/fedstats-image", exclude = ["README.md"] }
 setup = "python generate_data.py"
 
 [checks]
