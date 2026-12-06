@@ -1,0 +1,9 @@
+.cache/
+jobs/
+.env
+__pycache__/
+*.pyc
+.venv/
+# Staged by bin/prepare-sdk.sh from the pinned NVFLARE revision
+tasks/*/environment/sdk/
+tasks/*/environment/source/

@@ -1,0 +1,17 @@
+schema_version = "1.4"
+
+[metadata]
+description = "Convert a standalone PyTorch project to an NVFLARE FedAvg job and validate it with 2 clients x 2 rounds."
+skill_under_test = "nvflare-convert-pytorch"
+
+[agent]
+timeout_sec = 1800.0
+
+[verifier]
+timeout_sec = 300.0
+
+[environment]
+build_timeout_sec = 1200.0
+workdir = "/workspace"
+cpus = 4
+memory_mb = 8192
