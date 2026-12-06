@@ -1,6 +1,7 @@
 #!/bin/bash
 # Reference solution for --agent oracle: image-intensity statistics over data/site-*/
-# (follows the nvflare-fed-stats image client template). Not shown to agents.
+# (the nvflare-fed-stats image client template, counting readable images only).
+# Not shown to agents.
 set -euo pipefail
 cd /workspace/source
 
@@ -43,7 +44,8 @@ class ImageIntensityStatistics(Statistics):
         return {self.dataset_name: [Feature("intensity", DataType.FLOAT)]}
 
     def count(self, dataset_name: str, feature_name: str) -> int:
-        return len(self.image_paths)
+        # Readable images only; unreadable files are reported as failure_count.
+        return len(self.image_paths) - len(self.failed_paths)
 
     def failure_count(self, dataset_name: str, feature_name: str) -> int:
         return len(self.failed_paths)
