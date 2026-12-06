@@ -214,24 +214,70 @@ flowchart TB
 |---|---|
 | `reward.json` | 0/1 scores; `reward` is the overall pass |
 | `checks.json` | The facts behind each score (files, simulations found, expected settings) |
-| `evidence/` | Copies of created files and SDK logs, size-capped |
+| `evidence/workspace/` | Copies of created and modified files, size-capped |
+| `evidence/runtime/<label>/` | Runtime output: SDK run folders, logs, result files (template contract read by the report adapter) |
 
 ## Stage 5: Report
 
+A run gets two reports, both written offline from the run folder (no Docker,
+Harbor, or SDK installation), re-creatable with
+`python3 -m skill_uplift report jobs/{run}`:
+
+| Report | Where | What |
+|---|---|---|
+| Summary | `jobs/{run}/report.md` | Verifier scores per arm, time, tokens, cost, one line per trial |
+| Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (charts), `reports/scenario_report.md` (aggregates, winner policy) |
+
+The full report is produced for Claude Code and Codex runs; no-op and
+reference-solution runs have no agent events and get the summary only.
+
+### Common evidence structure and adapters
+
+The full report comes from agent-skills-bench's analysis code
+(`skill_uplift/analysis/`, copied unchanged apart from paths). It reads one
+SDK-neutral structure, a **result root**: `run_plan.json` plus a record folder
+per run (agent events, usage, activity, last message, workspace and input
+deltas, runtime artifacts, records, timing). Producers write that structure;
+the report engine and an SDK's report plugin read it.
+
 ```mermaid
 flowchart LR
-  RB["jobs/{run}/baseline/{trial}/<br/>result.json · verifier/"] --> LD["loaders/harbor.py<br/>(only Harbor-layout code)"]
-  RW["jobs/{run}/with_skills/{trial}/"] --> LD
-  LD --> EV["TrialEvidence<br/>arm · rewards · time · tokens<br/>cost · exception · checks"]
-  LK["sdk.lock.json<br/>sdk id"] --> PI["plugins.py<br/>→ sdks/{sdk}/plugin.py<br/>(generic if missing)"]
-  EV --> RP["report.py"]
-  PI --> RP
-  RP --> MD["report.md"]
+  subgraph PRODUCERS["Producers · write the common structure"]
+    direction TB
+    HA["Harbor adapter<br/>skill_uplift/adapters/bench.py"]
+    CS["SDK capture spec (data)<br/>runtime markers · globs · structure files"]
+  end
+  CORE["Result root<br/>run_plan.json · records/{run}/<br/>events · deltas · runtime artifacts · records"]
+  subgraph CONSUMERS["Consumers · read it"]
+    direction TB
+    ENG["Report engine<br/>SDK-neutral"]
+    RPL["SDK report plugin (code)<br/>NVFLARE: job status, FL algorithm,<br/>metrics, structure, code quality"]
+  end
+  HA --> CORE
+  CS -.-> HA
+  CORE --> ENG
+  CORE --> RPL
+  RPL --> ENG
+  ENG --> OUT["bench/benchmark_insights.md<br/>metrics_report · scenario_report"]
 ```
 
-The report needs only the run folder and the SDK's `plugin.py`: no Docker,
-Harbor, or SDK installation. A run can be re-reported any time with
-`python3 -m skill_uplift report jobs/{run}`.
+What the Harbor adapter maps:
+
+| Result-root record | From the Harbor run |
+|---|---|
+| `run_plan.json` | agent-skills-bench's own `pair` compilation; the job is named after the task |
+| `agent_events.jsonl` | `agent/claude-code.txt` or `agent/codex.txt`, normalized with the agent's event normalizer; timestamps from `written_at`, the Claude session log (by `uuid`), or the Codex rollout (by item order) |
+| `agent_stderr.txt`, `agent_last_message.txt` | non-JSON lines; Claude's result event or Codex's last message |
+| `workspace_delta/`, manifest | the task's starting project plus the verifier's `evidence/workspace/`, rooted at the project folder; `evidence/runtime/*` and run folders found inside the project (by the capture spec's markers) as runtime artifacts |
+| `input_delta/`, manifest | edits to or deletions of the project's original files (new files are not input changes) |
+| records, `timing.json` | agent-skills-bench's record synthesis and timing from `result.json` phases |
+| acceptance checks | `adapters/verifier_checks.py`: each verifier score as a critical check in the quality gate |
+| `benchmark_profile_metadata.json`, `evaluation_rules/` | the SDK's `analysis_plugin` id and its staged `evaluation_criteria` |
+
+SDK-specific behavior is selected by the `analysis_plugin` id recorded in the
+run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
+spec and report plugin currently live in
+`skill_uplift/analysis/harness/sdks/nvflare/`.
 
 ## Contracts
 
@@ -261,6 +307,8 @@ sdks/{name}/
 | `build.version_env` | no | Variable that receives the nearest `x.y.z` release tag for untagged builds |
 | `skills.path` | no | Skills folder relative to the source root (default `skills`) |
 | `skills.exclude` | no | Skills not given to the agent (default: none; NVFLARE gives all) |
+| `analysis_plugin` | no | SDK id for the full report's capture spec and report plugin (default: `name`) |
+| `evaluation_criteria` | no | Path in the SDK source to evaluation criteria for the full report (NVFLARE: `skills`, the skills' own evals) |
 | `default_template` | no | Template under `templates/` used when a task names none |
 
 `plugin.py` attributes, all optional: `SCORE_LABELS` (score key → label) and
@@ -297,7 +345,8 @@ prompt from `--prompt`, the job folder as `source`, the template from
 jobs/{stamp}-{task}-{agent}-{id}/
 ├── report.md                     the comparison
 ├── task_input.json               which task input or pair produced this run
-├── sdk.lock.json                 which SDK build it used, and which skills were injected or excluded
+├── sdk.lock.json                 which SDK build it used, the analysis plugin, and which skills were injected or excluded
+├── bench/                        full report (agent-skills-bench result root and reports)
 ├── skills/                       the skills given to the with_skills arm
 ├── task/{name}/                  the generated Harbor task, exactly as run
 ├── baseline/                     Harbor job
