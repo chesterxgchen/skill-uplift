@@ -1,0 +1,473 @@
+{
+  "agent_invocation": "replayed",
+  "aggregate_metrics": {
+    "by_label": {
+      "with_skills": {
+        "agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_token_count": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "infrastructure_tainted_count": 0,
+        "pass_at_k": {
+          "1": 0.0
+        },
+        "quality_fail_count": 1,
+        "quality_pass_count": 0,
+        "run_count": 1,
+        "token_count": {
+          "count": 1,
+          "max": 15000.0,
+          "mean": 15000.0,
+          "median": 15000.0,
+          "min": 15000.0,
+          "stddev": null
+        }
+      },
+      "without_skills": {
+        "agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_token_count": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "infrastructure_tainted_count": 0,
+        "pass_at_k": {
+          "1": 0.0
+        },
+        "quality_fail_count": 1,
+        "quality_pass_count": 0,
+        "run_count": 1,
+        "token_count": {
+          "count": 1,
+          "max": 12000.0,
+          "mean": 12000.0,
+          "median": 12000.0,
+          "min": 12000.0,
+          "stddev": null
+        }
+      }
+    },
+    "paired_deltas": {
+      "agent_elapsed_seconds": {
+        "ci95": null,
+        "count": 0,
+        "mean_delta": null
+      },
+      "pair_count": 1,
+      "pairing": "agent+model+workflow+job_slug+repeat_index; delta = with_skills - without_skills",
+      "success_delta_ci95": null,
+      "success_delta_mean": 0.0,
+      "token_count": {
+        "ci95": null,
+        "count": 1,
+        "mean_delta": 3000.0
+      }
+    },
+    "winner": null,
+    "winner_policy": "no_quality_qualified_winner"
+  },
+  "aggregate_results": {
+    "by_label": {
+      "with_skills": {
+        "agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_token_count": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "infrastructure_tainted_count": 0,
+        "pass_at_k": {
+          "1": 0.0
+        },
+        "quality_fail_count": 1,
+        "quality_pass_count": 0,
+        "run_count": 1,
+        "token_count": {
+          "count": 1,
+          "max": 15000.0,
+          "mean": 15000.0,
+          "median": 15000.0,
+          "min": 15000.0,
+          "stddev": null
+        }
+      },
+      "without_skills": {
+        "agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_agent_elapsed_seconds": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "clean_token_count": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "median": null,
+          "min": null,
+          "stddev": null
+        },
+        "infrastructure_tainted_count": 0,
+        "pass_at_k": {
+          "1": 0.0
+        },
+        "quality_fail_count": 1,
+        "quality_pass_count": 0,
+        "run_count": 1,
+        "token_count": {
+          "count": 1,
+          "max": 12000.0,
+          "mean": 12000.0,
+          "median": 12000.0,
+          "min": 12000.0,
+          "stddev": null
+        }
+      }
+    },
+    "paired_deltas": {
+      "agent_elapsed_seconds": {
+        "ci95": null,
+        "count": 0,
+        "mean_delta": null
+      },
+      "pair_count": 1,
+      "pairing": "agent+model+workflow+job_slug+repeat_index; delta = with_skills - without_skills",
+      "success_delta_ci95": null,
+      "success_delta_mean": 0.0,
+      "token_count": {
+        "ci95": null,
+        "count": 1,
+        "mean_delta": 3000.0
+      }
+    },
+    "winner": null,
+    "winner_policy": "no_quality_qualified_winner"
+  },
+  "comparison_groups": [
+    {
+      "aggregate_results": {
+        "by_label": {},
+        "winner": null,
+        "winner_policy": "no_quality_qualified_winner"
+      },
+      "compared_records": [],
+      "compared_runs": [],
+      "comparison_group_id": null,
+      "comparison_type": null,
+      "group_axes": {},
+      "quality_gate": {
+        "agent_process_passed": true,
+        "critical_quality_checks_failed": false,
+        "final_container_exit_code": 0,
+        "required_validation_metric_status": [
+          "present",
+          "not_required"
+        ],
+        "source_input_modified": false
+      },
+      "status": "degraded",
+      "winner": null,
+      "winner_policy": "median_agent_elapsed_seconds_then_tokens_with_quality_gate"
+    }
+  ],
+  "comparison_type": "skills",
+  "completed_run_count": 2,
+  "expanded_case_count": 2,
+  "failed_run_count": 2,
+  "host_environment": {
+    "host_os": {
+      "display": "Ubuntu 24.04 LTS",
+      "distribution": {
+        "ID": "ubuntu",
+        "PRETTY_NAME": "Ubuntu 24.04 LTS"
+      },
+      "family": "ubuntu",
+      "machine": "x86_64",
+      "platform": "linux",
+      "release": "6.8.0-fixture",
+      "system": "Linux",
+      "version": "fixture"
+    },
+    "python": {
+      "implementation": "CPython",
+      "version": "3.12.0"
+    },
+    "schema_version": "1"
+  },
+  "is_replay": true,
+  "quality_gate": {
+    "agent_process_passed": true,
+    "critical_quality_checks_failed": false,
+    "final_container_exit_code": 0,
+    "required_validation_metric_status": [
+      "present",
+      "not_required"
+    ],
+    "source_input_modified": false
+  },
+  "replay": {
+    "agent_invocation": "replayed",
+    "note": "Replay regenerates parser/report artifacts from captured records and does not execute Docker.",
+    "replayed": true,
+    "replayed_at": "2026-06-13T21:00:00Z",
+    "schema_version": "1",
+    "source_result_root": "<RESULT_ROOT>"
+  },
+  "report_generation_status": {
+    "status": "pending"
+  },
+  "reproducibility": {
+    "seed": 1234
+  },
+  "runs": [
+    {
+      "agent": "codex",
+      "agent_elapsed_seconds": null,
+      "agent_exit_code": 0,
+      "agent_model": "default",
+      "agent_process_passed": null,
+      "artifact_paths": {},
+      "command_count": 2,
+      "comparison_group_id": null,
+      "comparison_type": null,
+      "cost": null,
+      "critical_quality_checks_failed": false,
+      "elapsed_seconds": 180,
+      "evaluation_selectors": null,
+      "evaluation_task": null,
+      "failure_root_cause": null,
+      "final_container_exit_code": 0,
+      "host_environment": {
+        "host_os": {
+          "display": "Ubuntu 24.04 LTS",
+          "distribution": {
+            "ID": "ubuntu",
+            "PRETTY_NAME": "Ubuntu 24.04 LTS"
+          },
+          "family": "ubuntu",
+          "machine": "x86_64",
+          "platform": "linux",
+          "release": "6.8.0-fixture",
+          "system": "Linux",
+          "version": "fixture"
+        },
+        "python": {
+          "implementation": "CPython",
+          "version": "3.12.0"
+        },
+        "schema_version": "1"
+      },
+      "host_os": "Ubuntu 24.04 LTS",
+      "host_status": 0,
+      "infrastructure_taint": {
+        "idle_gap_threshold_seconds": 300.0,
+        "max_inter_event_gap_seconds": null,
+        "reasons": [],
+        "tainted": false
+      },
+      "job_name": null,
+      "job_path": null,
+      "job_scale": null,
+      "job_slug": null,
+      "mode": "without_skills",
+      "model_source": "scenario",
+      "observed_skill_name": null,
+      "phase_seconds": null,
+      "prompt_hash": null,
+      "quality_gate": {
+        "agent_process_passed": true,
+        "critical_quality_checks_failed": false,
+        "final_container_exit_code": 0,
+        "required_validation_metric_status": [
+          "present",
+          "not_required"
+        ],
+        "source_input_modified": false
+      },
+      "quality_gate_failures": [
+        "agent_process_passed"
+      ],
+      "quality_gate_passed": false,
+      "record_dir": "records/agent=codex/model=default/workflow=default/job=ames/repeat=01/mode=without_skills",
+      "required_validation_metric_status": "present",
+      "run_id": "run_00001",
+      "scenario_name": null,
+      "sequence": null,
+      "skill_name_source": null,
+      "skills_enabled": false,
+      "status": "failed",
+      "structure_quality_signal": {
+        "reason": "structure quality was not captured for this run",
+        "status": "unavailable"
+      },
+      "token_count": 12000,
+      "validation_metric": {
+        "name": "AUROC",
+        "summary_value_label": "aggregated best validation metric",
+        "value": 0.7421,
+        "value_scope": "fl_summary_metric"
+      },
+      "validation_metric_status": "present",
+      "workflow": null
+    },
+    {
+      "agent": "codex",
+      "agent_elapsed_seconds": null,
+      "agent_exit_code": 0,
+      "agent_model": "default",
+      "agent_process_passed": null,
+      "artifact_paths": {},
+      "command_count": 2,
+      "comparison_group_id": null,
+      "comparison_type": null,
+      "cost": null,
+      "critical_quality_checks_failed": false,
+      "elapsed_seconds": 240,
+      "evaluation_selectors": null,
+      "evaluation_task": null,
+      "failure_root_cause": null,
+      "final_container_exit_code": 0,
+      "host_environment": {
+        "host_os": {
+          "display": "Ubuntu 24.04 LTS",
+          "distribution": {
+            "ID": "ubuntu",
+            "PRETTY_NAME": "Ubuntu 24.04 LTS"
+          },
+          "family": "ubuntu",
+          "machine": "x86_64",
+          "platform": "linux",
+          "release": "6.8.0-fixture",
+          "system": "Linux",
+          "version": "fixture"
+        },
+        "python": {
+          "implementation": "CPython",
+          "version": "3.12.0"
+        },
+        "schema_version": "1"
+      },
+      "host_os": "Ubuntu 24.04 LTS",
+      "host_status": 0,
+      "infrastructure_taint": {
+        "idle_gap_threshold_seconds": 300.0,
+        "max_inter_event_gap_seconds": null,
+        "reasons": [],
+        "tainted": false
+      },
+      "job_name": null,
+      "job_path": null,
+      "job_scale": null,
+      "job_slug": null,
+      "mode": "with_skills",
+      "model_source": "scenario",
+      "observed_skill_name": "nvflare-convert-pytorch",
+      "phase_seconds": null,
+      "prompt_hash": null,
+      "quality_gate": {
+        "agent_process_passed": true,
+        "critical_quality_checks_failed": false,
+        "final_container_exit_code": 0,
+        "required_validation_metric_status": [
+          "present",
+          "not_required"
+        ],
+        "source_input_modified": false
+      },
+      "quality_gate_failures": [
+        "agent_process_passed"
+      ],
+      "quality_gate_passed": false,
+      "record_dir": "records/agent=codex/model=default/workflow=default/job=ames/repeat=01/mode=with_skills",
+      "required_validation_metric_status": "present",
+      "run_id": "run_00002",
+      "scenario_name": null,
+      "sequence": null,
+      "skill_name_source": null,
+      "skills_enabled": true,
+      "status": "failed",
+      "structure_quality_signal": {
+        "reason": "structure quality was not captured for this run",
+        "status": "unavailable"
+      },
+      "token_count": 15000,
+      "validation_metric": {
+        "name": "AUROC",
+        "summary_value_label": "aggregated best validation metric",
+        "value": 0.7689,
+        "value_scope": "fl_summary_metric"
+      },
+      "validation_metric_status": "present",
+      "workflow": null
+    }
+  ],
+  "scenario_name": "ames_fedavg",
+  "schema_version": "1",
+  "status": "failed",
+  "winner_policy": "median_agent_elapsed_seconds_then_tokens_with_quality_gate"
+}

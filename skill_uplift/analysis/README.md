@@ -1,0 +1,36 @@
+# skill_uplift.analysis
+
+Evidence parsing, scoring, and report generation copied from
+[agent-skills-bench](https://github.com/chesterxgchen/agent-skills-bench)
+at commit `d8a2c98` (Apache License 2.0, same author), so skill-uplift produces
+the same reports: run identity, aggregate results, winner policy, FL workflow
+detection, failure analysis and RCA, validation-metric extraction, quality
+signals, structure correctness, generated-code signals, activity insights, the
+"Why" analysis, cost comparison, SVG charts, pass@k, and paired deltas.
+
+The code reads agent-skills-bench's result-root format (`run_plan.json` and a
+`records/` tree). `skill_uplift.adapters` writes Harbor runs in that format.
+
+## Changes from the source
+
+- Package path: `benchmark/harness` → `skill_uplift/analysis/harness`;
+  `benchmark/config/evaluation` → `skill_uplift/analysis/config/evaluation`.
+  Module strings `benchmark.harness…` were rewritten to
+  `skill_uplift.analysis.harness…`.
+- Config roots: `agents/registry.py` and `sdks/registry.py` resolve
+  `config/agents` and `config/sdks` under this package (`parents[2]`);
+  `evaluation.EVALUATION_RULES_PACKAGE` is `skill_uplift.analysis`;
+  `host/build.py` reads packaged rules from `analysis/config/evaluation`.
+- `config/agents/*.yaml` and `config/sdks/*.yaml` are copied from the source
+  repository root; the analysis code reads them to select event parsers.
+
+The runner parts (`host/`, `container/`, `hooks/`) are kept unchanged because
+the report path imports helpers from them; skill-uplift does not use them to
+run agents. Harbor runs the agents.
+
+## Tests
+
+`tests/analysis/` holds the source repository's tests with the same path
+rewrites. Removed: `skills_benchmark_build_test.py`,
+`skills_benchmark_fedstats_checks_test.py`, and three tests of files
+skill-uplift does not have (agent-skills-bench's Dockerfile and `bin/run.sh`).

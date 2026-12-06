@@ -1,0 +1,71 @@
+# NVFLARE evaluation manifest.
+#
+# Evaluation rules are composed from small documents instead of one flat file,
+# so the structure scales across independent axes:
+#   SDK        — one directory per SDK under config/evaluation/
+#   task group — conversion, federated-statistics, ... (each its own subtree;
+#                a task group does not have to be framework-based at all)
+#   overlay dimensions — each task declares its OWN dimensions under
+#                `overlays:` (this SDK uses `framework`; another SDK/task can
+#                declare algorithm, deployment, data-modality, ... — any
+#                number, any names).
+#
+# Composition order (later documents win, whole-signal replacement):
+#   1. this manifest's `scoring` / `default_verdict` defaults
+#   2. the task group's `compose` documents in order (a `shared:` prefix
+#      resolves from config/evaluation/common/ — the SDK-agnostic layer;
+#      plain paths resolve from this SDK's directory), or its single
+#      `common` document
+#   3. one overlay per declared dimension, in declaration order, when the
+#      caller's selectors carry a registered value — an overlay REPLACES each
+#      signal it names in full (label + rules), so each document stays
+#      independently readable.
+#
+# Adding a framework/dimension value = one file + one line here. Adding a
+# dimension or task group = a subtree. Nothing else changes: the scorer, the
+# CLI, and the report engine all resolve through this manifest.
+#
+# Task routing: a scenario/job declares `evaluation_task` (see
+# scenario_run_plan.resolve_jobs); the run record carries it and the report
+# plugin scores against that task's composed rules. `native_skills` glob
+# patterns map SDK-native skill_evals documents (skill_name in evals.json)
+# onto a task at build-stage time. Each native eval becomes an exact
+# `native-eval` overlay; a matching scenario opts in with
+# `evaluation_selectors: {native-eval: <eval-id>}`. Generic runs therefore do
+# not inherit unrelated criteria from the complete SDK eval suite.
+schema_version: 1
+sdk: nvflare
+default_task: conversion
+default_verdict: caution
+scoring:
+  points:
+    good: 1.0
+    caution: 0.5
+    poor: 0.0
+    bad: 0.0
+  overall_thresholds:
+    good: 0.8
+    caution: 0.5
+tasks:
+  conversion:
+    native_skills:
+      - "*-convert-*"
+    compose:
+      - shared:tasks/conversion/common.yaml   # SDK-agnostic conversion criteria
+      - tasks/conversion/common.yaml          # NVFLARE-specific criteria (may override shared)
+    overlays:
+      framework:
+        pytorch: tasks/conversion/pytorch.yaml
+        lightning: tasks/conversion/lightning.yaml
+        # xgboost: tasks/conversion/xgboost.yaml
+        # tensorflow: tasks/conversion/tensorflow.yaml
+        # huggingface: tasks/conversion/huggingface.yaml
+        # jax: tasks/conversion/jax.yaml
+  federated-statistics:
+    native_skills:
+      - "*fed-stats*"
+      - "*federated-stat*"
+    common: tasks/federated-statistics/common.yaml
+    overlays:
+      data-format:
+        no_header: tasks/federated-statistics/no-header.yaml
