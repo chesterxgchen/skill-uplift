@@ -362,17 +362,29 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
 # ---------- one run ----------
 
 
+def arm_trials(run_dir: Path, arm: str) -> list[Path]:
+    """The arm's Harbor trials in the order they started (attempt 1, 2, ...)."""
+    trials = [p for p in (run_dir / arm).glob("*__*") if (p / "result.json").is_file()]
+
+    def started(trial: Path) -> str:
+        return str((_load(trial / "result.json", {}) or {}).get("started_at") or "")
+
+    return sorted(trials, key=lambda t: (started(t), t.name))
+
+
 def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, sdk: str, identity: dict) -> dict:
     mode = entry["mode"]
     arm = ARM_FOR_MODE[mode]
-    trials = sorted(p for p in (run_dir / arm).glob("*__*") if (p / "result.json").is_file())
+    trials = arm_trials(run_dir, arm)
     record_dir = result_root / entry["record_dir"]
     record_dir.mkdir(parents=True, exist_ok=True)
-    if not trials:
+    # Repeat k (1-based) is the arm's k-th attempt; a single-attempt plan has no repeat index.
+    attempt = (entry.get("repeat_index") or 1) - 1
+    if attempt >= len(trials):
         _write(record_dir / "container_exit_code.json", {"exit_code": 1})
-        _write(record_dir / "host_case_error.json", {"error": f"no Harbor trial under {run_dir / arm}"})
+        _write(record_dir / "host_case_error.json", {"error": f"no attempt {attempt + 1} under {run_dir / arm}"})
         return {"mode": mode, "trial": None}
-    trial = trials[0]
+    trial = trials[attempt]
     result = _load(trial / "result.json", {}) or {}
     _write(record_dir / "sdk_wheel_metadata.json", identity)
     staged_rules = result_root / "_criteria" / "evaluation_rules"
@@ -544,6 +556,9 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     # The job is named after the task; its folder is the task's starting project.
     job_input = result_root / "job_input" / task_input["name"]
     shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
+    # One repeat per attempt: agent-skills-bench pairs repeat k of both arms
+    # for pass@k and paired deltas with bootstrap confidence intervals.
+    attempts = max(len(arm_trials(run_dir, arm)) for arm in ARM_FOR_MODE.values())
     options = HostCliOptions(
         job_input=job_input,
         prompt_path=task_dir / "instruction.md",
@@ -551,6 +566,7 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         agent=agent,
         model=model or None,
         workflow=task_input.get("workflow"),
+        repeats=attempts,
     )
     compilation = pair_compilation_from_options(options)
     for entry in compilation.run_plan.get("entries", []):
