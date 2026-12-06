@@ -1,0 +1,20 @@
+# Harbor task defaults for NVFLARE federated statistics tasks. A task input can
+# override any of these under [harbor.*] in its task.toml.
+schema_version = "1.4"
+
+[metadata]
+sdk = "nvflare"
+
+[agent]
+timeout_sec = 1200.0
+
+[verifier]
+timeout_sec = 300.0
+
+[environment]
+build_timeout_sec = 900.0
+# The agent starts in the project folder, as a user running the example would,
+# so a prompt's ./data refers to the project's data folder.
+workdir = "/workspace/source"
+cpus = 4
+memory_mb = 8192

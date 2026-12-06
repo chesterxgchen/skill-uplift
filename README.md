@@ -104,13 +104,15 @@ The first run builds the SDK from its source (NVFLARE: `~/projects/NVFlare` at
 There are two ways to say what to run.
 
 **1. A task in the catalog**, for tasks you run repeatedly. The catalog has
-one task per NVFLARE conversion skill:
+one task per NVFLARE workflow skill (Auto-FL tasks are not included yet):
 
 | Task | Skill under test |
 |---|---|
 | `tasks/nvflare/convert-pytorch` | `nvflare-convert-pytorch` |
 | `tasks/nvflare/convert-lightning` | `nvflare-convert-lightning` |
 | `tasks/nvflare/convert-huggingface` | `nvflare-convert-huggingface` |
+| `tasks/nvflare/fedstats-tabular` | `nvflare-fed-stats` (tabular data) |
+| `tasks/nvflare/fedstats-image` | `nvflare-fed-stats` (image data) |
 
 A task is a small folder under `tasks/<sdk>/` (see [tasks/README.md](tasks/README.md)):
 
@@ -149,7 +151,7 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs no agent and only the baseline arm, to check the setup) |
+| `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs nothing and `oracle` runs the task's reference solution; both run only the baseline arm, to check the setup) |
 | `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
 | `--attempts N` | 1 | Attempts per arm; use 3 or more for decisions |
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
@@ -183,7 +185,7 @@ what each run produces.
 skill_uplift/         tool: engine (SDK builds, task generation, report)
 sdks/<name>/          tool: one plugin per SDK
   profile.toml          how to build the SDK and where its skills are
-  template/             Harbor task template: Dockerfile, verifier, default settings
+  templates/<name>/     Harbor task templates (NVFLARE: train, fedstats): Dockerfile, verifier, defaults
   plugin.py             report labels and per-trial summaries
 bin/                  run.sh, prepare-sdk.sh, credential discovery
 

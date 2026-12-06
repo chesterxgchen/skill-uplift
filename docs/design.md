@@ -177,7 +177,8 @@ A plugin folder holds:
 
 - `profile.toml`: declarative build data (source, build command, wheel glob,
   skills path)
-- `template/`: the Harbor task template, including the SDK verifier
+- `templates/<name>/`: Harbor task templates, each with its own verifier (NVFLARE: `train` for
+  conversions, `fedstats` for federated statistics); a task picks one
 - `plugin.py` (optional): report labels and per-trial summaries
 
 The engine runs the profile's build command and copies files; it never imports

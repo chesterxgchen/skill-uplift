@@ -1,7 +1,7 @@
 """SDK profiles and preparation.
 
-An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, a Harbor task
-``template/``, and an optional ``plugin.py``. ``prepare`` turns a profile into
+An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, Harbor task
+templates under ``templates/<template>/``, and an optional ``plugin.py``. ``prepare`` turns a profile into
 what every run of that SDK needs:
 
 - wheels: built from a git revision (``source.type = "repo"``) or copied from
@@ -41,11 +41,16 @@ class Profile:
     source: dict
     build: dict
     skills_path: str
+    skills_exclude: tuple[str, ...]
+    default_template: str
     folder: Path
 
-    @property
-    def template_dir(self) -> Path:
-        return self.folder / "template"
+    def template_dir(self, name: str | None = None) -> Path:
+        template = self.folder / "templates" / (name or self.default_template)
+        if not (template / "task.toml").is_file():
+            available = sorted(p.name for p in (self.folder / "templates").glob("*") if (p / "task.toml").is_file())
+            raise SystemExit(f"SDK {self.name} has no template {name or self.default_template!r}. Available: {', '.join(available)}")
+        return template
 
 
 def load_profile(name: str) -> Profile:
@@ -61,6 +66,8 @@ def load_profile(name: str) -> Profile:
         source=data.get("source", {}),
         build=data.get("build", {}),
         skills_path=data.get("skills", {}).get("path", "skills"),
+        skills_exclude=tuple(data.get("skills", {}).get("exclude", [])),
+        default_template=data.get("default_template", "default"),
         folder=folder,
     )
 
