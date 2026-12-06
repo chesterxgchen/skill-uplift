@@ -1,0 +1,47 @@
+"""Report plugins, resolved by the SDK id recorded in a run's lock file.
+
+A plugin is ``sdks/<id>/plugin.py``. It is optional, and so is every attribute:
+
+- ``SCORE_LABELS``: verifier score key -> row label in the report
+- ``describe_trial(checks: dict) -> str``: one-line summary from checks.json
+
+Resolution never needs the SDK installed or a live adapter: the report reads
+only captured files. An absent or unknown id resolves to the generic plugin.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from dataclasses import dataclass, field
+from typing import Callable
+
+from skill_uplift.sdk import SDKS_DIR
+
+
+@dataclass(frozen=True)
+class ReportPlugin:
+    sdk: str | None
+    score_labels: dict[str, str] = field(default_factory=dict)
+    describe_trial: Callable[[dict], str] = lambda checks: ""
+
+    def label(self, score: str) -> str:
+        return self.score_labels.get(score) or score.replace("_", " ").capitalize()
+
+
+GENERIC = ReportPlugin(sdk=None, score_labels={"reward": "Success (all checks)"})
+
+
+def load_plugin(sdk: str | None) -> ReportPlugin:
+    if not sdk:
+        return GENERIC
+    path = SDKS_DIR / sdk / "plugin.py"
+    if not path.is_file():
+        return ReportPlugin(sdk=sdk, score_labels=GENERIC.score_labels)
+    spec = importlib.util.spec_from_file_location(f"skill_uplift_sdk_plugin_{sdk}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return ReportPlugin(
+        sdk=sdk,
+        score_labels={**GENERIC.score_labels, **getattr(module, "SCORE_LABELS", {})},
+        describe_trial=getattr(module, "describe_trial", GENERIC.describe_trial),
+    )

@@ -10,9 +10,9 @@ RUN apt-get update \
 # framework download. The agent still checks requirements as the skill directs.
 RUN pip install --no-cache-dir "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
 
-# NVFLARE wheel built by bin/prepare-sdk.sh from the pinned revision.
+# SDK wheel staged by bin/prepare-sdk.sh --sdk nvflare (see sdk/lock.json).
 COPY sdk/ /opt/sdk/
-RUN pip install --no-cache-dir /opt/sdk/nvflare-*.whl && nvflare --version
+RUN pip install --no-cache-dir /opt/sdk/*.whl && nvflare --version
 
 WORKDIR /workspace
 COPY source/ /workspace/source/

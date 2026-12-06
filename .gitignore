@@ -4,6 +4,6 @@ jobs/
 __pycache__/
 *.pyc
 .venv/
-# Staged by bin/prepare-sdk.sh from the pinned NVFLARE revision
-tasks/*/environment/sdk/
-tasks/*/environment/source/
+# Staged by bin/prepare-sdk.sh from the SDK profile
+sdks/*/tasks/*/environment/sdk/
+sdks/*/tasks/*/environment/source/

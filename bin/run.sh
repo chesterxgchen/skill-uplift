@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Run one task with and without the NVFLARE skills, as two Harbor jobs.
+# Run one task with and without an SDK's skills, as two Harbor jobs.
 #
-# Usage: bin/run.sh [--task NAME] [--agent claude|codex] [--model MODEL] [--attempts N]
-#                   [--env docker|daytona|...] [--concurrent N]
+# Usage: bin/run.sh [--sdk NAME] [--task NAME] [--agent claude|codex] [--model MODEL]
+#                   [--attempts N] [--env docker|daytona|...] [--concurrent N]
+#   --sdk    SDK plugin under sdks/ (default: nvflare); run bin/prepare-sdk.sh --sdk NAME first
+#   --task   task under sdks/<sdk>/tasks/ (default: the profile's default_task)
 #
-# Credentials: discovered exactly as agent-skills-bench does (see
-# bin/lib/credentials.sh). If that bench runs on this host, this does too.
-# Model: as in agent-skills-bench, the agent CLI default unless --model is given
-# (Codex reads its default from ~/.codex/config.toml).
+# Credentials: discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
+# Model: the agent CLI default unless --model is given (Codex: model in ~/.codex/config.toml).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/credentials.sh
 source "$ROOT/bin/lib/credentials.sh"
 
-TASK="nvflare-convert-pytorch"
+SDK="nvflare"
+TASK=""
 AGENT="claude"
 MODEL=""
 ATTEMPTS=1
@@ -23,6 +24,7 @@ CONCURRENT=2
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --sdk) SDK="$2"; shift 2 ;;
     --task) TASK="$2"; shift 2 ;;
     --agent) AGENT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
@@ -33,8 +35,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-SKILLS="$ROOT/.cache/sdk/current/skills"
-[[ -d "$SKILLS" ]] || { echo "Run bin/prepare-sdk.sh first." >&2; exit 1; }
+info="$(cd "$ROOT" && python3 -m skill_uplift info --sdk "$SDK")"
+json_get() { python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get(sys.argv[2]) or "")' "$info" "$1"; }
+TASKS_DIR="$(json_get tasks_dir)"
+PREPARED="$(json_get prepared)"
+[[ -n "$TASK" ]] || TASK="$(json_get default_task)"
+[[ -n "$TASK" ]] || { echo "error: pass --task (no default_task in sdks/$SDK/profile.toml)" >&2; exit 2; }
+[[ -f "$TASKS_DIR/$TASK/task.toml" ]] || { echo "error: no task $TASK under $TASKS_DIR" >&2; exit 2; }
+[[ -f "$PREPARED/lock.json" ]] || { echo "error: run bin/prepare-sdk.sh --sdk $SDK first" >&2; exit 1; }
+SKILLS="$PREPARED/skills"
 
 agent_args=()
 case "$AGENT" in
@@ -62,11 +71,11 @@ case "$AGENT" in
 esac
 
 STAMP="$(date +%Y%m%d_%H%M%S)"
-RUN_DIR="$ROOT/jobs/$STAMP-$TASK-$AGENT"
+RUN_DIR="$ROOT/jobs/$STAMP-$SDK-$TASK-$AGENT"
 mkdir -p "$RUN_DIR"
-cp "$ROOT/.cache/sdk/current/lock.json" "$RUN_DIR/sdk.lock.json"
+cp "$PREPARED/lock.json" "$RUN_DIR/sdk.lock.json"
 
-common=(run -p "$ROOT/tasks/$TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
+common=(run -p "$TASKS_DIR/$TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 
 echo "== baseline (no skills)"
 harbor "${common[@]}" --job-name baseline
@@ -74,3 +83,4 @@ echo "== with skills"
 harbor "${common[@]}" --job-name with_skills --skill "$SKILLS"
 
 echo "Results: $RUN_DIR"
+echo "Report:  (cd $ROOT && python3 -m skill_uplift report $RUN_DIR)"
