@@ -141,6 +141,10 @@ bin/run.sh pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check si
 In both cases the agent works in `/workspace`, with your project at
 `./source`. Write the prompt as a user would, without mentioning the skills.
 
+The project is copied into the container image as it is, except for files that
+commonly hold secrets (`.env`, key files, `.ssh/`, …); see
+[What gets copied](tasks/README.md#what-gets-copied).
+
 ## Options
 
 | Option | Default | Meaning |

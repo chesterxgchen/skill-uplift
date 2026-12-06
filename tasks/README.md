@@ -55,3 +55,23 @@ timeout_sec = 3600.0
 
 To try a prompt without creating a task, use
 `bin/run.sh pair --sdk <sdk> --prompt FILE JOB_DIR`.
+
+## What gets copied
+
+The starting project (a task's `source` or a `pair` job folder) is copied into
+the task image as it is, and the agent can read all of it. With a cloud
+`--env`, it also leaves your machine. Before copying:
+
+- Files that commonly hold secrets are skipped: `.env`, `.env.*`, `*.pem`,
+  `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`,
+  `.netrc`, `.npmrc`, `.pypirc`, `.aws/`, `.ssh/`, `.gnupg/`. Skipped paths are
+  listed in the run's `task_input.json` under `source_files_not_copied`.
+- Symlinks are copied as links, so a link pointing outside the folder does not
+  pull that content in.
+- `.git`, `.venv`, `__pycache__`, and similar build output are skipped.
+
+Anything else in the folder ships. Remove other private data before running.
+
+The project's `requirements.txt` is installed in the image. If it names the SDK
+(for example `nvflare`), the SDK build under test is reinstalled afterwards, and
+the image build fails if the installed SDK is not that build.
