@@ -125,6 +125,7 @@ SKILLS="$(json_get skills)"
 
 common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 
+if [[ "$AGENT" == "claude" ]]; then refresh_claude_oauth_if_needed; fi
 echo "== baseline (no skills)"
 harbor "${common[@]}" --job-name baseline
 if [[ "$AGENT" == "nop" || "$AGENT" == "oracle" ]]; then
@@ -132,6 +133,7 @@ if [[ "$AGENT" == "nop" || "$AGENT" == "oracle" ]]; then
   # checks the image build and the verifier.
   echo "== with skills: skipped for --agent $AGENT"
 else
+  if [[ "$AGENT" == "claude" ]]; then refresh_claude_oauth_if_needed; fi
   echo "== with skills"
   harbor "${common[@]}" --job-name with_skills --skill "$SKILLS"
 fi
