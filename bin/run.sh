@@ -138,6 +138,7 @@ else
   harbor "${common[@]}" --job-name with_skills --skill "$SKILLS"
 fi
 
-(cd "$ROOT" && python3 -m skill_uplift report "$RUN_DIR" >/dev/null)
 echo "Run folder: $RUN_DIR"
-echo "Report:     $RUN_DIR/report.md"
+# Short summary (report.md) and, for Claude and Codex runs, the full
+# agent-skills-bench report under bench/ (insights, metrics, scenario report).
+(cd "$ROOT" && python3 -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')

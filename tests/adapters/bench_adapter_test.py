@@ -1,0 +1,198 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The Harbor -> agent-skills-bench adapter on synthetic Harbor trials.
+
+Builds a minimal skill-uplift run folder (generated task, two Harbor trials
+with Claude stream-json output and verifier evidence) and checks that the
+full report is produced with the expected identity, activity, workspace
+changes, and quality gate.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from skill_uplift.adapters.bench import _codex_times, build_result_root, has_agent_events
+
+T0 = "2026-12-06T22:00:00.000Z"
+
+
+def _ts(seconds: int) -> str:
+    return f"2026-12-06T22:{seconds // 60:02d}:{seconds % 60:02d}.000Z"
+
+
+def _claude_stream(with_skill: bool) -> list[dict]:
+    events = [
+        {"type": "system", "subtype": "init", "session_id": "s", "uuid": "u0", "written_at": _ts(1)},
+        {
+            "type": "assistant",
+            "uuid": "u1",
+            "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls -la"}}]},
+        },
+        {"type": "user", "uuid": "u2", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "train.py"}]}},
+    ]
+    if with_skill:
+        events.append(
+            {
+                "type": "assistant",
+                "uuid": "u3",
+                "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": {"skill": "demo-skill"}}]},
+            }
+        )
+    events.append(
+        {
+            "type": "result",
+            "subtype": "success",
+            "result": "Converted and validated.",
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+            "total_cost_usd": 0.01,
+            "written_at": _ts(30),
+        }
+    )
+    return events
+
+
+def _make_trial(run_dir: Path, arm: str, *, modified: list[str], created: list[str], rewards: dict) -> None:
+    trial = run_dir / arm / "task__abc"
+    (trial / "agent" / "sessions" / "projects" / "-workspace").mkdir(parents=True)
+    stream = _claude_stream(arm == "with_skills")
+    (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in stream) + "\nnot json\n")
+    (trial / "agent" / "sessions" / "projects" / "-workspace" / "s.jsonl").write_text(
+        "\n".join(json.dumps({"uuid": f"u{i}", "timestamp": _ts(2 + i)}) for i in range(4)) + "\n"
+    )
+    (trial / "config.json").write_text(json.dumps({"agent": {"name": "claude-code", "model_name": None}}))
+    span = {"started_at": T0, "finished_at": _ts(40)}
+    (trial / "result.json").write_text(
+        json.dumps(
+            {
+                "started_at": T0,
+                "finished_at": _ts(50),
+                "environment_setup": span,
+                "agent_setup": span,
+                "agent_execution": {"started_at": _ts(1), "finished_at": _ts(31)},
+                "verifier": {"started_at": _ts(41), "finished_at": _ts(45)},
+                "agent_info": {"name": "claude-code", "model_info": None},
+                "verifier_result": {"rewards": rewards},
+                "exception_info": None,
+            }
+        )
+    )
+    evidence = trial / "verifier" / "evidence" / "workspace" / "source"
+    evidence.mkdir(parents=True)
+    for name in created + modified:
+        (evidence / name).write_text(f"# {name}\n")
+    (trial / "verifier" / "checks.json").write_text(
+        json.dumps(
+            {
+                "workspace_delta": {
+                    "created": [f"source/{n}" for n in created],
+                    "modified": [f"source/{n}" for n in modified],
+                    "deleted": [],
+                }
+            }
+        )
+    )
+
+
+@pytest.fixture
+def run_dir(tmp_path: Path) -> Path:
+    run = tmp_path / "run"
+    task = run / "task" / "demo-task"
+    (task / "environment" / "source").mkdir(parents=True)
+    (task / "environment" / "source" / "train.py").write_text("print('train')\n")
+    (task / "environment" / "source" / "README.md").write_text("Train a model.\n")
+    (task / "instruction.md").write_text("Convert ./source to a federated job.\n")
+    (run / "task_input.json").write_text(json.dumps({"name": "demo-task", "sdk": "demo"}))
+    (run / "sdk.lock.json").write_text(json.dumps({"sdk": None, "skills": ["demo-skill"]}))
+    (run / "skills" / "demo-skill").mkdir(parents=True)
+    (run / "skills" / "demo-skill" / "SKILL.md").write_text("---\nname: demo-skill\n---\n")
+    _make_trial(
+        run,
+        "baseline",
+        modified=["train.py"],
+        created=["job.py"],
+        rewards={"source_unmodified": 0, "job_generated": 1, "reward": 0},
+    )
+    _make_trial(
+        run,
+        "with_skills",
+        modified=[],
+        created=["job.py", "client.py"],
+        rewards={"source_unmodified": 1, "job_generated": 1, "reward": 1},
+    )
+    return run
+
+
+def test_has_agent_events(run_dir: Path, tmp_path: Path):
+    assert has_agent_events(run_dir)
+    assert not has_agent_events(tmp_path / "empty")
+
+
+def test_build_result_root_writes_full_report(run_dir: Path):
+    root = build_result_root(run_dir)
+
+    status = json.loads((root / "report_generator_status.json").read_text())
+    assert status["status"] == "ok", status
+    assert (root / "benchmark_insights.md").is_file()
+    assert (root / "metrics_report.md").is_file()
+    assert (root / "reports" / "scenario_report.md").is_file()
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    runs = {run["mode"]: run for run in summary["runs"]}
+    # The job is named after the task, not the project folder.
+    assert {run["job_name"] for run in runs.values()} == {"demo-task"}
+    # The baseline edited an original file and failed a verifier check; the
+    # with-skills run only added files and passed every check.
+    assert runs["without_skills"]["quality_gate_passed"] is False
+    assert "source_input_modified" in runs["without_skills"]["quality_gate_failures"]
+    assert runs["with_skills"]["quality_gate_passed"] is True
+
+    record = root / runs["with_skills"]["record_dir"]
+    activity = json.loads((record / "agent_activity.json").read_text())
+    assert activity["command_count"] == 1  # the Bash tool_use, via the Claude event normalizer
+    assert activity["tool_counts"].get("Skill") == 1
+    events = [json.loads(line) for line in (record / "agent_events.jsonl").read_text().splitlines()]
+    assert all(e.get("harness_timestamp") for e in events)
+    assert (record / "agent_last_message.txt").read_text() == "Converted and validated."
+    assert "not json" in (record / "agent_stderr.txt").read_text()
+    manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
+    added = sorted(item["path"] if isinstance(item, dict) else item for item in manifest["workspace_added_files"])
+    assert added == ["client.py", "job.py"]
+    assert json.loads((record / "skills_list.json").read_text())["available"] == ["demo-skill"]
+    # Scratch folders are removed.
+    assert not (root / "_reconstructed").exists()
+
+
+def test_codex_times_follow_rollout_order(tmp_path: Path):
+    sessions = tmp_path / "sessions" / "2026" / "12" / "06"
+    sessions.mkdir(parents=True)
+    rollout = [
+        {"timestamp": _ts(0), "type": "session_meta", "payload": {}},
+        {"timestamp": _ts(5), "type": "response_item", "payload": {"type": "custom_tool_call"}},
+        {"timestamp": _ts(7), "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution"}}},
+        {"timestamp": _ts(9), "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "AgentMessage"}}},
+        {"timestamp": _ts(10), "type": "event_msg", "payload": {"type": "task_complete"}},
+    ]
+    (sessions / "rollout-x.jsonl").write_text("\n".join(json.dumps(e) for e in rollout))
+    events = [
+        {"type": "thread.started"},
+        {"type": "item.started", "item": {"id": "item_1", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "item_1", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message"}},
+        {"type": "turn.completed"},
+    ]
+    times = [t.strftime("%M:%S") if t else None for t in _codex_times(events, tmp_path)]
+    assert times == ["00:00", "00:05", "00:07", "00:09", "00:10"]

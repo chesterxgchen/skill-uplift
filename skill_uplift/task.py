@@ -340,6 +340,7 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
     }
     (run_dir / "task_input.json").write_text(json.dumps(record, indent=2) + "\n")
     lock = json.loads((prepared_sdk / "lock.json").read_text())
+    lock["analysis_plugin"] = profile.analysis_plugin
     lock["skills_injected"] = selected
     lock["skills_excluded"] = [name for name in lock.get("skills", []) if name not in selected]
     (run_dir / "sdk.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
