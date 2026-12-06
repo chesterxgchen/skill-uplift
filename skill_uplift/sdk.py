@@ -102,8 +102,8 @@ def _prepare_from_repo(profile: Profile, ref: str | None, repo_override: str | N
     if (out / "lock.json").is_file():
         return out
 
-    shutil.rmtree(out, ignore_errors=True)
-    src, dist = out / "src", out / "dist"
+    work = _staging_dir(out)
+    src, dist = work / "src", work / "dist"
     src.mkdir(parents=True)
     dist.mkdir()
     # git archive reads the checkout without changing it and applies export-subst.
@@ -122,12 +122,13 @@ def _prepare_from_repo(profile: Profile, ref: str | None, repo_override: str | N
     command = [part.format(dist=dist, src=src) for part in profile.build["command"]]
     subprocess.run(command, cwd=src, env=env, check=True, stdout=subprocess.DEVNULL)
 
-    shutil.copytree(src / profile.skills_path, out / "skills")
+    shutil.copytree(src / profile.skills_path, work / "skills")
     wheels = sorted(dist.glob(profile.build.get("wheel_glob", "*.whl")))
     if not wheels:
+        shutil.rmtree(work, ignore_errors=True)
         raise SystemExit(f"Build produced no wheel matching {profile.build.get('wheel_glob')}")
-    _write_lock(out, profile, {"type": "repo", "repo": str(repo), "ref": ref, "commit": sha}, wheels)
-    return out
+    _write_lock(work, profile, {"type": "repo", "repo": str(repo), "ref": ref, "commit": sha}, wheels)
+    return _publish_dir(work, out)
 
 
 def _prepare_from_wheels(profile: Profile) -> Path:
@@ -144,13 +145,38 @@ def _prepare_from_wheels(profile: Profile) -> Path:
     out = CACHE_DIR / profile.name / digest.hexdigest()[:16]
     if (out / "lock.json").is_file():
         return out
-    shutil.rmtree(out, ignore_errors=True)
-    (out / "dist").mkdir(parents=True)
+    work = _staging_dir(out)
+    (work / "dist").mkdir(parents=True)
     for path in wheel_paths:
-        shutil.copy2(path, out / "dist" / path.name)
-    shutil.copytree(skills, out / "skills")
-    wheels = sorted((out / "dist").glob("*.whl"))
-    _write_lock(out, profile, {"type": "wheels", "wheels": [str(p) for p in wheel_paths]}, wheels)
+        shutil.copy2(path, work / "dist" / path.name)
+    shutil.copytree(skills, work / "skills")
+    wheels = sorted((work / "dist").glob("*.whl"))
+    _write_lock(work, profile, {"type": "wheels", "wheels": [str(p) for p in wheel_paths]}, wheels)
+    return _publish_dir(work, out)
+
+
+def _staging_dir(out: Path) -> Path:
+    """A private folder next to `out` to build in; concurrent runs never share one."""
+    work = out.with_name(f".{out.name}.{os.getpid()}.{threading.get_ident()}.building")
+    shutil.rmtree(work, ignore_errors=True)
+    return work
+
+
+def _publish_dir(work: Path, out: Path) -> Path:
+    """Move a finished build into the cache in one step.
+
+    If another run published the same build first, keep theirs and discard
+    ours. A leftover `out` without lock.json (an interrupted build from an
+    older version) is replaced.
+    """
+    if out.exists() and not (out / "lock.json").is_file():
+        shutil.rmtree(out, ignore_errors=True)
+    try:
+        os.rename(work, out)
+    except OSError:
+        if not (out / "lock.json").is_file():
+            raise
+        shutil.rmtree(work, ignore_errors=True)
     return out
 
 
