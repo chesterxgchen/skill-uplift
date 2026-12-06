@@ -1,0 +1,23 @@
+# SDK profile: everything skill-uplift needs to know about NVFLARE.
+# The engine reads only this file, tasks/, and plugin.py from this folder.
+
+name = "nvflare"
+display_name = "NVIDIA FLARE"
+default_task = "convert-pytorch"
+
+[source]
+# "repo": build from a git checkout at a ref (the checkout is only read, via git archive).
+# "wheels": use prebuilt wheel files and a skills folder (see docs/adding-an-sdk.md).
+type = "repo"
+repo = "~/projects/NVFlare"      # override with --sdk-repo or SDK_REPO
+default_ref = "upstream/main"
+
+[build]
+command = ["uv", "build", "--wheel", "--out-dir", "{dist}"]
+wheel_glob = "nvflare-*.whl"
+# An archive of an untagged commit has no version tag. Versioneer then needs a
+# base version; the engine exports the nearest x.y.z release tag under this name.
+version_env = "NVFL_BASE_VERSION"
+
+[skills]
+path = "skills"                  # relative to the source root; each child folder has SKILL.md
