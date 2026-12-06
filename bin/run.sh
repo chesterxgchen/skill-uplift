@@ -118,7 +118,7 @@ mkdir -p "$ROOT/jobs"
 RUN_DIR="$(mktemp -d "$ROOT/jobs/$(date +%Y%m%d_%H%M%S)-$NAME-$AGENT-XXXX")"
 
 # Generate this run's Harbor task (builds the SDK first if it is not cached).
-info="$(cd "$ROOT" && python3 -m skill_uplift materialize --run-dir "$RUN_DIR" "${mat_args[@]}" | tail -1)"
+info="$(cd "$ROOT" && uv run --quiet python -m skill_uplift materialize --run-dir "$RUN_DIR" "${mat_args[@]}" | tail -1)"
 json_get() { python3 -c 'import json,sys;print(json.loads(sys.argv[1])[sys.argv[2]])' "$info" "$1"; }
 HARBOR_TASK="$(json_get task_dir)"
 SKILLS="$(json_get skills)"
@@ -141,4 +141,4 @@ fi
 echo "Run folder: $RUN_DIR"
 # Short summary (report.md) and, for Claude and Codex runs, the full
 # agent-skills-bench report under bench/ (insights, metrics, scenario report).
-(cd "$ROOT" && python3 -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
+(cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')

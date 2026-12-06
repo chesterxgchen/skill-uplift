@@ -9,4 +9,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-exec python3 -m skill_uplift prepare "$@"
+exec uv run --quiet python -m skill_uplift prepare "$@"
