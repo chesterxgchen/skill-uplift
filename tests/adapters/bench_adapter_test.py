@@ -65,8 +65,10 @@ def _claude_stream(with_skill: bool) -> list[dict]:
     return events
 
 
-def _make_trial(run_dir: Path, arm: str, *, modified: list[str], created: list[str], rewards: dict) -> None:
-    trial = run_dir / arm / "task__abc"
+def _make_trial(
+    run_dir: Path, arm: str, *, modified: list[str], created: list[str], rewards: dict, name: str = "task__abc", start: int = 0
+) -> None:
+    trial = run_dir / arm / name
     (trial / "agent" / "sessions" / "projects" / "-workspace").mkdir(parents=True)
     stream = _claude_stream(arm == "with_skills")
     (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in stream) + "\nnot json\n")
@@ -78,8 +80,8 @@ def _make_trial(run_dir: Path, arm: str, *, modified: list[str], created: list[s
     (trial / "result.json").write_text(
         json.dumps(
             {
-                "started_at": T0,
-                "finished_at": _ts(50),
+                "started_at": _ts(start),
+                "finished_at": _ts(start + 50),
                 "environment_setup": span,
                 "agent_setup": span,
                 "agent_execution": {"started_at": _ts(1), "finished_at": _ts(31)},
@@ -174,6 +176,36 @@ def test_build_result_root_writes_full_report(run_dir: Path):
     assert json.loads((record / "skills_list.json").read_text())["available"] == ["demo-skill"]
     # Scratch folders are removed.
     assert not (root / "_reconstructed").exists()
+
+
+def test_repeats_map_attempts_and_give_pass_at_k(run_dir: Path):
+    # Two more attempts per arm: baseline passes only attempt 2 (1 of 3), with skills 3 of 3.
+    for k, start in ((2, 100), (3, 200)):
+        passed = int(k == 2)
+        modified = [] if passed else ["train.py"]
+        rewards = {"source_unmodified": passed, "reward": passed}
+        _make_trial(run_dir, "baseline", modified=modified, created=[], rewards=rewards, name=f"task__b{k}", start=start)
+        _make_trial(run_dir, "with_skills", modified=[], created=["job.py"], rewards={"source_unmodified": 1, "reward": 1}, name=f"task__w{k}", start=start)
+    root = build_result_root(run_dir)
+    plan = json.loads((root / "run_plan.json").read_text())
+    assert sorted(e["repeat_index"] for e in plan["entries"]) == [1, 1, 2, 2, 3, 3]
+    assert all("/repeat=0" in e["record_dir"] for e in plan["entries"])
+    # Repeat k is the arm's k-th attempt by start time.
+    sources = {
+        (e["mode"], e["repeat_index"]): Path(json.loads((root / e["record_dir"] / "harbor_source.json").read_text())["trial_dir"]).name
+        for e in plan["entries"]
+    }
+    assert sources[("without_skills", 1)] == "task__abc" and sources[("with_skills", 3)] == "task__w3"
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    by_label = summary["aggregate_results"]["by_label"]
+    assert by_label["with_skills"]["pass_at_k"]["1"] == 1.0
+    assert abs(by_label["without_skills"]["pass_at_k"]["1"] - 1 / 3) < 1e-6
+    paired = summary["aggregate_results"]["paired_deltas"]
+    # pass@3: with skills always passes; baseline passed one of three attempts.
+    assert by_label["with_skills"]["pass_at_k"]["3"] == 1.0 and by_label["without_skills"]["pass_at_k"]["3"] == 1.0
+    assert paired, "paired deltas with confidence intervals are expected for repeated attempts"
+    assert (root / "reports" / "scenario_report.md").is_file()
 
 
 def test_codex_times_follow_rollout_order(tmp_path: Path):
