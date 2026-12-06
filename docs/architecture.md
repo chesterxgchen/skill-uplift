@@ -294,7 +294,7 @@ prompt from `--prompt`, the job folder as `source`, the template from
 ### Run folder: `jobs/{run}/`
 
 ```text
-jobs/{stamp}-{task}-{agent}/
+jobs/{stamp}-{task}-{agent}-{id}/
 ├── report.md                     the comparison
 ├── task_input.json               which task input or pair produced this run
 ├── sdk.lock.json                 which SDK build it used, and which skills were injected or excluded
