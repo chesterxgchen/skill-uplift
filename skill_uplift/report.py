@@ -55,15 +55,58 @@ def score_keys(trials: list[TrialEvidence]) -> list[str]:
     return (["reward"] if "reward" in keys else []) + sorted(keys - {"reward"})
 
 
+# Harbor exception types by who caused them. A trial that ends in an exception
+# usually has no verifier score; it still counts as an attempt that did not pass.
+_AGENT_FAILURES = ("AgentTimeoutError", "AgentSetupTimeoutError", "NonZeroAgentExitCodeError")
+_INFRASTRUCTURE_HINTS = (
+    "Environment",
+    "Docker",
+    "Build",
+    "Healthcheck",
+    "Verifier",
+    "Upload",
+    "Download",
+    "RateLimit",
+    "Api",
+    "Provider",
+    "Network",
+)
+
+
+def failure_kind(exception: str | None) -> str | None:
+    """'agent', 'infrastructure', or 'other' for a Harbor exception type."""
+    if not exception:
+        return None
+    if exception in _AGENT_FAILURES or exception.startswith("Agent"):
+        return "agent"
+    if any(hint in exception for hint in _INFRASTRUCTURE_HINTS):
+        return "infrastructure"
+    return "other"
+
+
+def _pass_count(items: list[TrialEvidence], score: str) -> int:
+    """Passes among valid rewards only; Harbor-invalidated rewards never pass."""
+    return sum(1 for t in items if (t.valid_rewards.get(score) or 0) >= 1)
+
+
 def summarize(trials: list[TrialEvidence]) -> dict:
+    """Per arm. Score rates are passes out of ALL attempted trials: a trial with
+    no score (it ended in an exception) counts as not passing."""
     scores = score_keys(trials)
     summary = {}
     for arm in ARMS:
         items = [t for t in trials if t.arm == arm]
+        attempted = len(items)
+        kinds = [failure_kind(t.exception) for t in items]
         summary[arm] = {
-            "trials": len(items),
+            "trials": attempted,
+            "scored": sum(1 for t in items if t.valid_rewards),
             "exceptions": sum(1 for t in items if t.exception),
-            **{s: _avg(t.rewards.get(s) for t in items) for s in scores},
+            "agent_failures": kinds.count("agent"),
+            "infrastructure_failures": kinds.count("infrastructure"),
+            "other_failures": kinds.count("other"),
+            **{f"{s}_passes": _pass_count(items, s) for s in scores},
+            **{s: (_pass_count(items, s) / attempted if attempted else None) for s in scores},
             **{key: _avg(getattr(t, key) for t in items) for _, key, _ in COST_ROWS},
         }
     return summary
@@ -89,20 +132,32 @@ def render(run_dir: Path) -> str:
         f"- Agent: {first.agent} {first.agent_version or ''} · model: {first.model or 'agent default'}",
         f"- SDK: {wheels}{revision}",
         f"- Trials: baseline {base['trials']}, with skills {skill['trials']}",
+        "- Check rates are passes out of attempted trials; a trial without a valid score (none written, or "
+        "invalidated by Harbor, e.g. after a rate limit) counts as not passing.",
         "",
         "| Measure | Baseline | With skills | Change |",
         "|---|---:|---:|---:|",
     ]
+    def rate(arm: dict, key: str) -> str:
+        if not arm["trials"]:
+            return "n/a"
+        return f"{arm[f'{key}_passes']}/{arm['trials']} ({_fmt(arm[key], 'pct')})"
+
     for key in score_keys(trials):
-        lines.append(
-            f"| {plugin.label(key)} | {_fmt(base[key], 'pct')} | {_fmt(skill[key], 'pct')} "
-            f"| {_delta(base[key], skill[key], 'pct')} |"
-        )
+        lines.append(f"| {plugin.label(key)} | {rate(base, key)} | {rate(skill, key)} | {_delta(base[key], skill[key], 'pct')} |")
     for label, key, kind in COST_ROWS:
         lines.append(
             f"| {label} | {_fmt(base[key], kind)} | {_fmt(skill[key], kind)} | {_delta(base[key], skill[key], kind)} |"
         )
-    lines.append(f"| Exceptions | {base['exceptions']} | {skill['exceptions']} | |")
+    lines.append(
+        f"| Trials without a valid score | {base['trials'] - base['scored']} | {skill['trials'] - skill['scored']} | |"
+    )
+    lines.append(f"| Agent failures (e.g. timeout) | {base['agent_failures']} | {skill['agent_failures']} | |")
+    lines.append(
+        f"| Infrastructure failures | {base['infrastructure_failures']} | {skill['infrastructure_failures']} | |"
+    )
+    if base["other_failures"] or skill["other_failures"]:
+        lines.append(f"| Other errors | {base['other_failures']} | {skill['other_failures']} | |")
 
     lines += [
         "",
@@ -113,7 +168,8 @@ def render(run_dir: Path) -> str:
     ]
     for t in trials:
         lines.append(
-            f"| {t.arm} | {t.trial} | {_fmt(t.rewards.get('reward'))} | {_fmt(t.agent_seconds, 'sec')} "
+            f"| {t.arm} | {t.trial} | {_fmt(t.rewards.get('reward'))}{'' if t.reward_valid else ' (invalid)'} "
+            f"| {_fmt(t.agent_seconds, 'sec')} "
             f"| {plugin.describe_trial(t.checks)} | {t.exception or ''} |"
         )
     return "\n".join(lines) + "\n"

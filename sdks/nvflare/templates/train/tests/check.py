@@ -1,11 +1,15 @@
-"""Verifier for NVFLARE conversion tasks.
+"""Verifier for NVFLARE tasks.
 
 Scores the run and snapshots evidence for the skill-uplift report:
 
 - source_unmodified: every file present before the agent ran is unchanged.
 - job_generated: the agent created an NVFLARE job definition (job.py).
-- simulation_completed: a simulation workspace with server, site-1 and site-2
-  finished FedAvg with at least EXPECTED_ROUNDS rounds started.
+- simulation_completed: a simulation workspace with server and site-1..site-N
+  where one FedAvg attempt started the expected number of rounds and finished
+  (attempts appended to the same log are scored separately).
+
+N and the round count come from /tests/task_checks.json, written from the task
+input's [checks] table (defaults: 2 sites, 2 rounds).
 
 The skills let the agent choose any runtime directory, so the simulation is
 found by searching for its layout rather than at a fixed path. Evidence is
@@ -19,8 +23,10 @@ import re
 import shutil
 from pathlib import Path
 
-EXPECTED_SITES = ("site-1", "site-2")
-EXPECTED_ROUNDS = 2
+_CONFIG_PATH = Path("/tests/task_checks.json")
+_CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
+EXPECTED_SITES = tuple(f"site-{i}" for i in range(1, int(_CONFIG.get("sites", 2)) + 1))
+EXPECTED_ROUNDS = int(_CONFIG.get("rounds", 2))
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 OUT = Path("/logs/verifier")
@@ -72,17 +78,62 @@ def find_simulations() -> list[dict]:
     return found
 
 
+_ROUND_STARTED = re.compile(r"Round (\d+) started\.")
+
+
+def fedavg_attempts(text: str) -> list[dict]:
+    """Split one server log into FedAvg attempts.
+
+    A workspace reused across runs appends each attempt to the same log, so
+    rounds from one attempt and "Finished FedAvg." from another must not be
+    combined. An attempt starts at "Start FedAvg." (or, without that marker,
+    at a "Round 0 started." after rounds were already seen).
+    """
+    attempts: list[dict] = []
+    current: dict | None = None
+    for line in text.splitlines():
+        round_match = _ROUND_STARTED.search(line)
+        starts = "Start FedAvg." in line or (
+            round_match and round_match.group(1) == "0" and current is not None and current["rounds"]
+        )
+        if starts or current is None:
+            current = {"rounds": set(), "finished": False, "errors": 0}
+            attempts.append(current)
+        if round_match:
+            current["rounds"].add(int(round_match.group(1)))
+        if "Finished FedAvg." in line:
+            current["finished"] = True
+        if re.search(r"\bERROR\b|Traceback", line):
+            current["errors"] += 1
+    return [
+        {
+            "rounds_started": sorted(a["rounds"]),
+            "finished_fedavg": a["finished"],
+            "errors": a["errors"],
+            "completed": a["finished"] and len(a["rounds"]) >= EXPECTED_ROUNDS,
+        }
+        for a in attempts
+        if a["rounds"] or a["finished"]
+    ]
+
+
 def summarize_simulation(sim_root: Path) -> dict:
+    """A simulation is complete only when ONE attempt in one server log started
+    the expected rounds and finished FedAvg."""
     server_logs = sorted((sim_root / "server").rglob("log*.txt"))
-    text = "\n".join(p.read_text(errors="replace") for p in server_logs)
-    rounds = sorted({int(n) for n in re.findall(r"Round (\d+) started\.", text)})
+    attempts = []
+    for log in server_logs:
+        for attempt in fedavg_attempts(log.read_text(errors="replace")):
+            attempts.append({"log": str(log), **attempt})
+    best = next((a for a in attempts if a["completed"]), attempts[-1] if attempts else None)
     return {
         "path": str(sim_root),
         "server_logs": [str(p) for p in server_logs],
-        "rounds_started": rounds,
-        "finished_fedavg": "Finished FedAvg." in text,
-        "server_errors": len(re.findall(r"\bERROR\b|Traceback", text)),
-        "completed": "Finished FedAvg." in text and len(rounds) >= EXPECTED_ROUNDS,
+        "attempts": attempts,
+        "rounds_started": best["rounds_started"] if best else [],
+        "finished_fedavg": bool(best and best["finished_fedavg"]),
+        "server_errors": best["errors"] if best else 0,
+        "completed": bool(best and best["completed"]),
     }
 
 
@@ -98,6 +149,9 @@ def copy_evidence(delta: dict, simulations: list[dict]) -> None:
         shutil.copy2(src, dst)
         budget -= size
 
+    freeze = Path("/opt/task/pip-freeze.txt")
+    if freeze.is_file():
+        copy(freeze, EVIDENCE / "image-packages.txt")
     for rel in delta["created"] + delta["modified"]:
         copy(WORKSPACE / rel, EVIDENCE / "workspace" / rel)
     for index, sim in enumerate(simulations):

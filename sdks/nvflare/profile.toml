@@ -1,9 +1,10 @@
-# SDK profile: everything skill-uplift needs to know about NVFLARE.
-# The engine reads only this file, tasks/, and plugin.py from this folder.
+# SDK profile: everything skill-uplift needs to know to build NVFLARE.
+# The engine reads only this file, templates/, and plugin.py from this folder.
 
 name = "nvflare"
 display_name = "NVIDIA FLARE"
-default_task = "convert-pytorch"
+# Template under templates/ used when a task does not name one.
+default_template = "train"
 
 [source]
 # "repo": build from a git checkout at a ref (the checkout is only read, via git archive).
@@ -21,3 +22,5 @@ version_env = "NVFL_BASE_VERSION"
 
 [skills]
 path = "skills"                  # relative to the source root; each child folder has SKILL.md
+# All skills are given to the agent in the with_skills arm. To leave some out,
+# list them here: exclude = ["skill-name"]

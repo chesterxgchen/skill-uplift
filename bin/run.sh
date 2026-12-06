@@ -1,49 +1,84 @@
 #!/usr/bin/env bash
-# Run one task with and without an SDK's skills, as two Harbor jobs.
+# Run a task with and without the SDK's skills, as two Harbor jobs.
 #
-# Usage: bin/run.sh [--sdk NAME] [--task NAME] [--agent claude|codex] [--model MODEL]
-#                   [--attempts N] [--env docker|daytona|...] [--concurrent N]
-#   --sdk    SDK plugin under sdks/ (default: nvflare); run bin/prepare-sdk.sh --sdk NAME first
-#   --task   task under sdks/<sdk>/tasks/ (default: the profile's default_task)
+# Catalog task (a folder with task.toml + prompt.md, e.g. under tasks/):
+#   bin/run.sh TASK_DIR [options]
 #
-# Credentials: discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
-# Model: the agent CLI default unless --model is given (Codex: model in ~/.codex/config.toml).
+# Ad hoc pair (no task folder; like agent-skills-bench `run.sh pair`):
+#   bin/run.sh pair --sdk NAME --prompt FILE JOB_DIR [options]
+#
+# Options:
+#   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
+#                          nop = run nothing; oracle = run the task's solution/solve.sh
+#   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
+#   --attempts N           attempts per arm (default: 1)
+#   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
+#   --concurrent N         concurrent trials per arm (default: 2)
+#   --check KEY=VALUE      override a task check setting, e.g. --check sites=3 (repeatable)
+#   --template NAME        pair only: SDK template under sdks/<sdk>/templates/ (default: the profile's)
+#   --ref REF              SDK git ref (default: the SDK profile's default_ref)
+#   --sdk-repo PATH        SDK checkout (default: SDK_REPO, then the profile's source.repo)
+#
+# Nothing under sdks/ or the task folder is written. Each run gets its own folder
+# jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
+# Credentials are discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/credentials.sh
 source "$ROOT/bin/lib/credentials.sh"
 
-SDK="nvflare"
-TASK=""
+# Print the header comment block (line 2 up to the first non-comment line).
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
+
+MODE="task"
+TASK_DIR=""
+SDK=""
+PROMPT=""
+JOB_DIR=""
 AGENT="claude"
 MODEL=""
 ATTEMPTS=1
 ENV_TYPE="docker"
 CONCURRENT=2
+mat_args=()
 
+if [[ "${1:-}" == "pair" ]]; then MODE="pair"; shift; fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -h|--help) usage; exit 0 ;;
     --sdk) SDK="$2"; shift 2 ;;
-    --task) TASK="$2"; shift 2 ;;
+    --prompt) PROMPT="$2"; shift 2 ;;
     --agent) AGENT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --attempts) ATTEMPTS="$2"; shift 2 ;;
     --env) ENV_TYPE="$2"; shift 2 ;;
     --concurrent) CONCURRENT="$2"; shift 2 ;;
-    *) echo "unknown option: $1" >&2; exit 2 ;;
+    --check) mat_args+=(--check "$2"); shift 2 ;;
+    --template) mat_args+=(--template "$2"); shift 2 ;;
+    --ref) mat_args+=(--ref "$2"); shift 2 ;;
+    --sdk-repo) mat_args+=(--sdk-repo "$2"); shift 2 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *)
+      if [[ "$MODE" == "pair" ]]; then JOB_DIR="$1"; else TASK_DIR="$1"; fi
+      shift ;;
   esac
 done
 
-info="$(cd "$ROOT" && python3 -m skill_uplift info --sdk "$SDK")"
-json_get() { python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get(sys.argv[2]) or "")' "$info" "$1"; }
-TASKS_DIR="$(json_get tasks_dir)"
-PREPARED="$(json_get prepared)"
-[[ -n "$TASK" ]] || TASK="$(json_get default_task)"
-[[ -n "$TASK" ]] || { echo "error: pass --task (no default_task in sdks/$SDK/profile.toml)" >&2; exit 2; }
-[[ -f "$TASKS_DIR/$TASK/task.toml" ]] || { echo "error: no task $TASK under $TASKS_DIR" >&2; exit 2; }
-[[ -f "$PREPARED/lock.json" ]] || { echo "error: run bin/prepare-sdk.sh --sdk $SDK first" >&2; exit 1; }
-SKILLS="$PREPARED/skills"
+abspath() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
+
+if [[ "$MODE" == "pair" ]]; then
+  [[ -n "$SDK" && -n "$PROMPT" && -n "$JOB_DIR" ]] || { usage; echo "error: pair needs --sdk, --prompt, and JOB_DIR" >&2; exit 2; }
+  PROMPT="$(abspath "$PROMPT")"
+  JOB_DIR="$(abspath "$JOB_DIR")"
+  mat_args+=(--sdk "$SDK" --prompt "$PROMPT" --job "$JOB_DIR")
+  NAME="$(basename "$JOB_DIR")"
+else
+  [[ -n "$TASK_DIR" ]] || { usage; echo "error: give a task folder, or use: pair --sdk ... --prompt ... JOB_DIR" >&2; exit 2; }
+  TASK_DIR="$(abspath "$TASK_DIR")"
+  mat_args+=(--task "$TASK_DIR")
+  NAME="$(basename "$TASK_DIR")"
+fi
 
 agent_args=()
 case "$AGENT" in
@@ -67,20 +102,42 @@ case "$AGENT" in
     [[ -n "$MODEL" ]] || { echo "error: no Codex model; pass --model or set model in config.toml" >&2; exit 1; }
     [[ "$MODEL" == */* ]] || MODEL="openai/$MODEL"
     agent_args+=(-m "$MODEL") ;;
-  *) echo "unknown agent: $AGENT (claude|codex)" >&2; exit 2 ;;
+  nop)
+    # Harbor's no-op agent: checks the image build and verifier without an agent.
+    agent_args+=(-a nop) ;;
+  oracle)
+    # Harbor's oracle agent runs the task's solution/solve.sh: checks that the
+    # verifier passes a correct result.
+    agent_args+=(-a oracle) ;;
+  *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
 
-STAMP="$(date +%Y%m%d_%H%M%S)"
-RUN_DIR="$ROOT/jobs/$STAMP-$SDK-$TASK-$AGENT"
-mkdir -p "$RUN_DIR"
-cp "$PREPARED/lock.json" "$RUN_DIR/sdk.lock.json"
+# mktemp -d creates the folder atomically with a unique suffix, so runs started
+# in the same second (same task or job-folder name and agent) never share one.
+mkdir -p "$ROOT/jobs"
+RUN_DIR="$(mktemp -d "$ROOT/jobs/$(date +%Y%m%d_%H%M%S)-$NAME-$AGENT-XXXX")"
 
-common=(run -p "$TASKS_DIR/$TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
+# Generate this run's Harbor task (builds the SDK first if it is not cached).
+info="$(cd "$ROOT" && python3 -m skill_uplift materialize --run-dir "$RUN_DIR" "${mat_args[@]}" | tail -1)"
+json_get() { python3 -c 'import json,sys;print(json.loads(sys.argv[1])[sys.argv[2]])' "$info" "$1"; }
+HARBOR_TASK="$(json_get task_dir)"
+SKILLS="$(json_get skills)"
 
+common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
+
+if [[ "$AGENT" == "claude" ]]; then refresh_claude_oauth_if_needed; fi
 echo "== baseline (no skills)"
 harbor "${common[@]}" --job-name baseline
-echo "== with skills"
-harbor "${common[@]}" --job-name with_skills --skill "$SKILLS"
+if [[ "$AGENT" == "nop" || "$AGENT" == "oracle" ]]; then
+  # Harbor's nop and oracle agents cannot take skills; the baseline arm already
+  # checks the image build and the verifier.
+  echo "== with skills: skipped for --agent $AGENT"
+else
+  if [[ "$AGENT" == "claude" ]]; then refresh_claude_oauth_if_needed; fi
+  echo "== with skills"
+  harbor "${common[@]}" --job-name with_skills --skill "$SKILLS"
+fi
 
-echo "Results: $RUN_DIR"
-echo "Report:  (cd $ROOT && python3 -m skill_uplift report $RUN_DIR)"
+(cd "$ROOT" && python3 -m skill_uplift report "$RUN_DIR" >/dev/null)
+echo "Run folder: $RUN_DIR"
+echo "Report:     $RUN_DIR/report.md"

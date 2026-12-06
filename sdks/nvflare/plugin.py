@@ -9,7 +9,11 @@ SCORE_LABELS = {
     "reward": "Success (all checks)",
     "source_unmodified": "Source unmodified",
     "job_generated": "Job generated (job.py)",
-    "simulation_completed": "Simulation completed (2 sites, ≥2 rounds)",
+    # templates/train
+    "simulation_completed": "Simulation completed",
+    # templates/fedstats
+    "stats_output_found": "Statistics output written",
+    "stats_correct": "Statistics match the data",
 }
 
 
@@ -18,11 +22,26 @@ def describe_trial(checks: dict) -> str:
     if not checks:
         return ""
     jobs = ", ".join(checks.get("job_files") or []) or "no job.py"
+    if "kind" in checks:
+        return _describe_stats(checks, jobs)
+    expected = checks.get("expected") or {}
+    want = f"want {len(expected.get('sites', []))} sites x {expected.get('rounds')} rounds"
     simulations = checks.get("simulations") or []
     sim = next((s for s in simulations if s.get("completed")), simulations[0] if simulations else None)
     if sim is None:
-        return f"{jobs}; no simulation found"
+        return f"{jobs}; no simulation found ({want})"
     return (
-        f"{jobs}; rounds {sim.get('rounds_started')}, "
-        f"finished={sim.get('finished_fedavg')}, server errors={sim.get('server_errors')}"
+        f"{jobs}; rounds {sim.get('rounds_started')}, finished={sim.get('finished_fedavg')}, "
+        f"server errors={sim.get('server_errors')} ({want})"
     )
+
+
+def _describe_stats(checks: dict, jobs: str) -> str:
+    best = checks.get("best_output")
+    if not best:
+        return f"{jobs}; no {checks['kind']} statistics output found"
+    problems = best.get("problems") or []
+    if not problems:
+        return f"{jobs}; {checks['kind']} statistics match the data"
+    more = f" (+{len(problems) - 2} more)" if len(problems) > 2 else ""
+    return f"{jobs}; mismatches: {'; '.join(problems[:2])}{more}"

@@ -1,21 +1,22 @@
 """SDK profiles and preparation.
 
-An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, ``tasks/``,
-and an optional ``plugin.py``. ``prepare`` turns a profile into the inputs every
-task of that SDK needs:
+An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, Harbor task
+templates under ``templates/<template>/``, and an optional ``plugin.py``. ``prepare`` turns a profile into
+what every run of that SDK needs:
 
 - wheels: built from a git revision (``source.type = "repo"``) or copied from
   prebuilt files (``source.type = "wheels"``);
 - the skills folder the with-skills arm injects;
 - ``lock.json``: SDK id, source, revision, wheel hashes, skill names.
 
-Results are cached under ``.cache/sdk/<name>/<id>/`` with a ``current`` link,
-then staged into each task's ``environment/sdk/`` (and ``environment/source/``
-when the task names a starting project in the SDK source).
+Results are cached under ``.cache/sdk/<name>/<id>/`` with a ``current`` link.
+Nothing outside the cache is written; ``skill_uplift.task`` copies what a run
+needs into that run's folder.
 """
 
 from __future__ import annotations
 
+import fcntl
 import glob
 import hashlib
 import json
@@ -25,6 +26,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,15 +40,19 @@ CACHE_DIR = ROOT / ".cache" / "sdk"
 class Profile:
     name: str
     display_name: str
-    default_task: str | None
     source: dict
     build: dict
     skills_path: str
+    skills_exclude: tuple[str, ...]
+    default_template: str
     folder: Path
 
-    @property
-    def tasks_dir(self) -> Path:
-        return self.folder / "tasks"
+    def template_dir(self, name: str | None = None) -> Path:
+        template = self.folder / "templates" / (name or self.default_template)
+        if not (template / "task.toml").is_file():
+            available = sorted(p.name for p in (self.folder / "templates").glob("*") if (p / "task.toml").is_file())
+            raise SystemExit(f"SDK {self.name} has no template {name or self.default_template!r}. Available: {', '.join(available)}")
+        return template
 
 
 def load_profile(name: str) -> Profile:
@@ -59,10 +65,11 @@ def load_profile(name: str) -> Profile:
     return Profile(
         name=data["name"],
         display_name=data.get("display_name", data["name"]),
-        default_task=data.get("default_task"),
         source=data.get("source", {}),
         build=data.get("build", {}),
         skills_path=data.get("skills", {}).get("path", "skills"),
+        skills_exclude=tuple(data.get("skills", {}).get("exclude", [])),
+        default_template=data.get("default_template", "default"),
         folder=folder,
     )
 
@@ -96,8 +103,8 @@ def _prepare_from_repo(profile: Profile, ref: str | None, repo_override: str | N
     if (out / "lock.json").is_file():
         return out
 
-    shutil.rmtree(out, ignore_errors=True)
-    src, dist = out / "src", out / "dist"
+    work = _staging_dir(out)
+    src, dist = work / "src", work / "dist"
     src.mkdir(parents=True)
     dist.mkdir()
     # git archive reads the checkout without changing it and applies export-subst.
@@ -116,12 +123,13 @@ def _prepare_from_repo(profile: Profile, ref: str | None, repo_override: str | N
     command = [part.format(dist=dist, src=src) for part in profile.build["command"]]
     subprocess.run(command, cwd=src, env=env, check=True, stdout=subprocess.DEVNULL)
 
-    shutil.copytree(src / profile.skills_path, out / "skills")
+    shutil.copytree(src / profile.skills_path, work / "skills")
     wheels = sorted(dist.glob(profile.build.get("wheel_glob", "*.whl")))
     if not wheels:
+        shutil.rmtree(work, ignore_errors=True)
         raise SystemExit(f"Build produced no wheel matching {profile.build.get('wheel_glob')}")
-    _write_lock(out, profile, {"type": "repo", "repo": str(repo), "ref": ref, "commit": sha}, wheels)
-    return out
+    _write_lock(work, profile, {"type": "repo", "repo": str(repo), "ref": ref, "commit": sha}, wheels)
+    return _publish_dir(work, out)
 
 
 def _prepare_from_wheels(profile: Profile) -> Path:
@@ -138,13 +146,43 @@ def _prepare_from_wheels(profile: Profile) -> Path:
     out = CACHE_DIR / profile.name / digest.hexdigest()[:16]
     if (out / "lock.json").is_file():
         return out
-    shutil.rmtree(out, ignore_errors=True)
-    (out / "dist").mkdir(parents=True)
+    work = _staging_dir(out)
+    (work / "dist").mkdir(parents=True)
     for path in wheel_paths:
-        shutil.copy2(path, out / "dist" / path.name)
-    shutil.copytree(skills, out / "skills")
-    wheels = sorted((out / "dist").glob("*.whl"))
-    _write_lock(out, profile, {"type": "wheels", "wheels": [str(p) for p in wheel_paths]}, wheels)
+        shutil.copy2(path, work / "dist" / path.name)
+    shutil.copytree(skills, work / "skills")
+    wheels = sorted((work / "dist").glob("*.whl"))
+    _write_lock(work, profile, {"type": "wheels", "wheels": [str(p) for p in wheel_paths]}, wheels)
+    return _publish_dir(work, out)
+
+
+def _staging_dir(out: Path) -> Path:
+    """A private folder next to `out` to build in; concurrent runs never share one."""
+    work = out.with_name(f".{out.name}.{os.getpid()}.{threading.get_ident()}.building")
+    shutil.rmtree(work, ignore_errors=True)
+    return work
+
+
+def _publish_dir(work: Path, out: Path) -> Path:
+    """Move a finished build into the cache.
+
+    Runs under an exclusive lock per SDK cache folder, so checking for an
+    existing build, removing a leftover one without lock.json (an interrupted
+    build from an older version), and renaming ours into place cannot
+    interleave with another run doing the same. If another run published the
+    same build first, keep theirs and discard ours.
+    """
+    with open(out.parent / ".publish.lock", "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            if (out / "lock.json").is_file():
+                shutil.rmtree(work, ignore_errors=True)
+                return out
+            if out.exists():
+                shutil.rmtree(out)
+            os.rename(work, out)
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
     return out
 
 
@@ -159,27 +197,8 @@ def _write_lock(out: Path, profile: Profile, source: dict, wheels: list[Path]) -
     (out / "lock.json").write_text(json.dumps(lock, indent=2) + "\n")
 
 
-def _stage_tasks(profile: Profile, prepared: Path) -> list[str]:
-    staged = []
-    for task in sorted(p for p in profile.tasks_dir.iterdir() if (p / "task.toml").is_file()):
-        env_dir = task / "environment"
-        sdk_dir = env_dir / "sdk"
-        shutil.rmtree(sdk_dir, ignore_errors=True)
-        sdk_dir.mkdir(parents=True)
-        for wheel in (prepared / "dist").glob("*.whl"):
-            shutil.copy2(wheel, sdk_dir / wheel.name)
-        shutil.copy2(prepared / "lock.json", sdk_dir / "lock.json")
-        source_ref = task / "source_path.txt"
-        if source_ref.is_file():
-            if not (prepared / "src").is_dir():
-                raise SystemExit(f"{task.name} copies its project from the SDK source; use source.type = 'repo'")
-            shutil.rmtree(env_dir / "source", ignore_errors=True)
-            shutil.copytree(prepared / "src" / source_ref.read_text().strip(), env_dir / "source")
-        staged.append(task.name)
-    return staged
-
-
-def prepare(name: str, ref: str | None = None, repo: str | None = None) -> dict:
+def prepare(name: str, ref: str | None = None, repo: str | None = None) -> Path:
+    """Build or collect the SDK; return its cache folder (lock.json, dist/, skills/, src/)."""
     profile = load_profile(name)
     source_type = profile.source.get("type", "repo")
     if source_type == "repo":
@@ -189,13 +208,21 @@ def prepare(name: str, ref: str | None = None, repo: str | None = None) -> dict:
     else:
         raise SystemExit(f"Unknown source.type {source_type!r} in {profile.folder / 'profile.toml'}")
 
-    current = CACHE_DIR / profile.name / "current"
-    if current.is_symlink() or current.exists():
-        current.unlink()
-    current.symlink_to(prepared.name)
-    lock = json.loads((prepared / "lock.json").read_text())
-    lock["tasks"] = _stage_tasks(profile, prepared)
-    return lock
+    publish_current(CACHE_DIR / profile.name / "current", prepared.name)
+    return prepared
+
+
+def publish_current(link: Path, target: str) -> None:
+    """Point `link` at `target` atomically.
+
+    Concurrent runs may prepare the same SDK at the same time; unlinking and
+    re-creating the link races between them (FileExistsError). A uniquely named
+    staging link renamed over `link` replaces it in one step.
+    """
+    staging = link.with_name(f".{link.name}.{os.getpid()}.{threading.get_ident()}")
+    staging.unlink(missing_ok=True)
+    staging.symlink_to(target)
+    os.replace(staging, link)
 
 
 def current_dir(name: str) -> Path:

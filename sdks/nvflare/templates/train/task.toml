@@ -1,8 +1,9 @@
+# Harbor task defaults for NVFLARE tasks. A task input can override any of
+# these under [harbor.*] in its task.toml.
 schema_version = "1.4"
 
 [metadata]
-description = "Convert a standalone PyTorch project to an NVFLARE FedAvg job and validate it with 2 clients x 2 rounds."
-skill_under_test = "nvflare-convert-pytorch"
+sdk = "nvflare"
 
 [agent]
 timeout_sec = 1800.0

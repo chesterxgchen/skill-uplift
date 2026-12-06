@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepare an SDK's wheels and skills from its profile (sdks/<name>/profile.toml)
-# and stage them into that SDK's tasks.
+# Build or collect an SDK's wheels and skills into .cache/sdk/<name>/ from its
+# profile (sdks/<name>/profile.toml). Optional: bin/run.sh does this on demand.
 #
 # Usage: bin/prepare-sdk.sh [--sdk NAME] [--ref REF] [--sdk-repo PATH]
 #   --sdk       SDK plugin folder under sdks/ (default: nvflare)
