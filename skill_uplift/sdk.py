@@ -45,6 +45,8 @@ class Profile:
     skills_path: str
     skills_exclude: tuple[str, ...]
     default_template: str
+    analysis_plugin: str  # SDK id for the copied agent-skills-bench analysis (capture and report rules)
+    evaluation_criteria: str | None  # path in the SDK source to evaluation criteria for the report
     folder: Path
 
     def template_dir(self, name: str | None = None) -> Path:
@@ -70,6 +72,8 @@ def load_profile(name: str) -> Profile:
         skills_path=data.get("skills", {}).get("path", "skills"),
         skills_exclude=tuple(data.get("skills", {}).get("exclude", [])),
         default_template=data.get("default_template", "default"),
+        analysis_plugin=data.get("analysis_plugin", data["name"]),
+        evaluation_criteria=data.get("evaluation_criteria"),
         folder=folder,
     )
 
@@ -190,6 +194,7 @@ def _write_lock(out: Path, profile: Profile, source: dict, wheels: list[Path]) -
     lock = {
         "sdk": profile.name,
         "display_name": profile.display_name,
+        "analysis_plugin": profile.analysis_plugin,
         "source": source,
         "wheels": [{"name": w.name, "sha256": _sha256(w)} for w in wheels],
         "skills": _skill_names(out / "skills"),

@@ -1,0 +1,579 @@
+"""Write a Harbor run folder as an agent-skills-bench result root.
+
+skill_uplift.analysis (copied from agent-skills-bench) reads a result root:
+``run_plan.json`` plus one record folder per run under ``records/``. This
+module builds that root from a skill-uplift run folder so the full
+agent-skills-bench report (identity, aggregates, winner policy, FL workflow,
+RCA, metrics, quality signals, structure, activity, Why, charts) is produced
+from Harbor trials. It reuses agent-skills-bench's own code for every step it
+can: scenario compilation (``pair_compilation_from_options``), event parsers,
+workspace-delta capture, record synthesis, timing, replay, and reports.
+
+Harbor-specific inputs and how they map:
+
+| agent-skills-bench record      | Harbor source                                                    |
+|--------------------------------|------------------------------------------------------------------|
+| agent_events.jsonl             | agent/claude-code.txt or agent/codex.txt (JSON lines), with      |
+|                                | per-event timestamps rebuilt from the agent's session log        |
+| agent_stderr.txt               | the non-JSON lines of the same file                              |
+| agent_last_message.txt         | Claude's result event, or Codex's last agent_message             |
+| workspace_delta/, manifest     | the generated task's starting project + the verifier's evidence  |
+|                                | (created/modified files, simulation logs), via capture_workspace_delta |
+| timing.json                    | result.json phase timestamps                                     |
+| container_exit_code.json       | 0, or 1 when the trial recorded an exception                     |
+| skills_list.json (with_skills) | the run's skills/ folder                                         |
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
+from skill_uplift.analysis.harness.artifacts import capture_workspace_delta, write_workspace_baseline
+from types import SimpleNamespace
+
+from skill_uplift.analysis.harness.host.build import resolve_and_stage_evaluation_criteria
+from skill_uplift.analysis.harness.host.common import HostCliOptions
+from skill_uplift.analysis.harness.host_environment import write_host_environment
+from skill_uplift.analysis.harness.profile_metadata import PROFILE_METADATA_SCHEMA_VERSION, write_root_descriptor
+from skill_uplift.analysis.harness.host.runner import (
+    pair_compilation_from_options,
+    replay_result_root,
+    write_benchmark_reports,
+)
+from skill_uplift.analysis.harness.records import (
+    AgentRecordSynthesisInputs,
+    merge_record,
+    synthesize_agent_record,
+    write_run_summary,
+)
+from skill_uplift.analysis.harness.sdks.capture_spec import resolve_capture_spec
+from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_output_roots
+from skill_uplift.analysis.harness.timing import LifecycleEpochs, finalize_timing
+from skill_uplift.sdk import CACHE_DIR, load_profile
+
+VERIFIER_CHECKS_SCRIPT = Path(__file__).with_name("verifier_checks.py")
+
+ARM_FOR_MODE = {"without_skills": "baseline", "with_skills": "with_skills"}
+
+
+# ---------- small helpers ----------
+
+
+def _load(path: Path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def _parse_ts(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _fmt_ts(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _epoch(value: datetime | None) -> int:
+    return int(value.timestamp()) if value else 0
+
+
+def _bench_agent_name(trial_config: dict) -> str:
+    agent = trial_config.get("agent") or {}
+    name = (agent.get("name") or "").lower()
+    import_path = (agent.get("import_path") or "").lower()
+    if "claude" in name or "claude" in import_path:
+        return "claude"
+    if "codex" in name or "codex" in import_path:
+        return "codex"
+    raise SystemExit(f"No agent-skills-bench event parser for Harbor agent {name or import_path!r}")
+
+
+# ---------- agent events ----------
+
+
+def _split_stream(path: Path) -> tuple[list[dict], list[str]]:
+    events, stderr = [], []
+    if not path.is_file():
+        return events, stderr
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            if line.strip():
+                stderr.append(line)
+            continue
+        if isinstance(value, dict):
+            events.append(value)
+        elif line.strip():
+            stderr.append(line)
+    return events, stderr
+
+
+def _fill_timestamps(times: list[datetime | None], start: datetime | None, end: datetime | None) -> list[datetime]:
+    """Fill gaps from the previous known time (or the next, or the run start), keeping order."""
+    filled: list[datetime | None] = list(times)
+    last = start
+    for i, value in enumerate(filled):
+        if value is None:
+            filled[i] = last
+        else:
+            last = value
+    nxt = end
+    for i in range(len(filled) - 1, -1, -1):
+        if filled[i] is None:
+            filled[i] = nxt
+        else:
+            nxt = filled[i]
+    fallback = start or end or datetime.now(timezone.utc)
+    return [value or fallback for value in filled]
+
+
+def _claude_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
+    by_uuid: dict[str, datetime] = {}
+    for session in sorted((agent_dir / "sessions" / "projects").glob("*/*.jsonl")):
+        for line in session.read_text(errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            stamp = _parse_ts(entry.get("timestamp")) if isinstance(entry, dict) else None
+            if stamp and entry.get("uuid"):
+                by_uuid[entry["uuid"]] = stamp
+    return [_parse_ts(e.get("written_at")) or by_uuid.get(e.get("uuid") or "") for e in events]
+
+
+_CODEX_ROLLOUT_KINDS = {"CommandExecution": "command_execution", "FileChange": "file_change", "AgentMessage": "agent_message"}
+
+
+def _codex_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
+    """Match stream items to the rollout's item_completed entries by per-kind order.
+
+    The stream (item_N ids) and the rollout (exec-<uuid> ids) list the same
+    command, file-change, and message items in the same order. A started item
+    takes the time of the rollout tool call that launched it.
+    """
+    completed: dict[str, list[datetime]] = {kind: [] for kind in _CODEX_ROLLOUT_KINDS.values()}
+    tool_calls: list[datetime] = []
+    session_start = session_end = None
+    for rollout in sorted((agent_dir / "sessions").rglob("rollout-*.jsonl")):
+        for line in rollout.read_text(errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            stamp = _parse_ts(entry.get("timestamp"))
+            payload = entry.get("payload") or {}
+            if not stamp:
+                continue
+            if entry.get("type") == "session_meta" and session_start is None:
+                session_start = stamp
+            ptype = payload.get("type")
+            if ptype == "task_complete":
+                session_end = stamp
+            if ptype in ("custom_tool_call", "function_call"):
+                tool_calls.append(stamp)
+            if entry.get("type") == "event_msg" and ptype == "item_completed":
+                kind = _CODEX_ROLLOUT_KINDS.get((payload.get("item") or {}).get("type"))
+                if kind:
+                    completed[kind].append(stamp)
+    index = {kind: 0 for kind in completed}
+    completed_time: dict[str, datetime] = {}
+    times: list[datetime | None] = []
+    for event in events:
+        etype, item = event.get("type"), event.get("item") or {}
+        kind, item_id = item.get("type"), item.get("id")
+        stamp = None
+        if etype == "item.completed" and kind in completed and index[kind] < len(completed[kind]):
+            stamp = completed[kind][index[kind]]
+            index[kind] += 1
+            completed_time[item_id] = stamp
+        elif etype in ("thread.started", "turn.started"):
+            stamp = session_start
+        elif etype == "turn.completed":
+            stamp = session_end
+        times.append(stamp)
+    # A started item: the latest tool call at or before its completion.
+    for i, event in enumerate(events):
+        item = event.get("item") or {}
+        if event.get("type") == "item.started" and item.get("id") in completed_time:
+            done = completed_time[item["id"]]
+            launched = [t for t in tool_calls if t <= done]
+            times[i] = launched[-1] if launched else done
+    return times
+
+
+def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: datetime | None, end: datetime | None) -> dict:
+    agent_dir = trial_dir / "agent"
+    stream = agent_dir / ("claude-code.txt" if agent == "claude" else "codex.txt")
+    events, stderr = _split_stream(stream)
+    raw_times = _claude_times(events, agent_dir) if agent == "claude" else _codex_times(events, agent_dir)
+    known = sum(1 for t in raw_times if t is not None)
+    times = _fill_timestamps(raw_times, start, end)
+    # agent-skills-bench normalizes each line at capture time (event_type,
+    # tool_kind, command_text, ...); its parsers read those fields.
+    adapter = load_agent_adapter(agent)
+    with (record_dir / "agent_events.jsonl").open("w") as out:
+        for event, stamp in zip(events, times):
+            stamped = {"harness_timestamp": _fmt_ts(stamp), **event}
+            stamped.setdefault("timestamp", _fmt_ts(stamp))
+            normalized = adapter.normalize_event(json.dumps(stamped)) or stamped
+            normalized["harness_timestamp"] = _fmt_ts(stamp)
+            out.write(json.dumps(normalized, sort_keys=True) + "\n")
+    (record_dir / "agent_stderr.txt").write_text("\n".join(stderr) + ("\n" if stderr else ""))
+
+    last = ""
+    if agent == "claude":
+        for event in reversed(events):
+            if event.get("type") == "result" and isinstance(event.get("result"), str):
+                last = event["result"]
+                break
+    else:
+        for event in reversed(events):
+            item = event.get("item") or {}
+            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                last = item.get("text") or ""
+                break
+    (record_dir / "agent_last_message.txt").write_text(last)
+    return {"event_count": len(events), "timestamped_from_agent_logs": known, "stderr_lines": len(stderr)}
+
+
+# ---------- workspace delta ----------
+
+
+PROJECT_DIR = "source"  # the starting project's folder inside the trial workspace (/workspace/source)
+OUTSIDE_PROJECT = "_outside_project"  # agent files written outside the project folder
+
+
+def _project_rel(rel: str) -> str:
+    """Map a /workspace-relative path to one relative to the project folder."""
+    parts = Path(rel).parts
+    if parts and parts[0] == PROJECT_DIR:
+        return Path(*parts[1:]).as_posix()
+    return (Path(OUTSIDE_PROJECT) / rel).as_posix()
+
+
+def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, record_dir: Path, scratch: Path) -> None:
+    """Rebuild the workspace before and after the agent, rooted at the project folder.
+
+    In agent-skills-bench the agent works directly in a copy of the job folder,
+    and the job folder itself is a separate, read-only input. Here the agent
+    works in /workspace with the project at ./source, so:
+
+    - workspace: the project folder before, and after with the verifier's copies
+      of created and modified files (paths relative to the project);
+    - input: the project's original files only. Edits to or deletions of them
+      are input changes; new files next to them are not.
+    """
+    checks = _load(trial_dir / "verifier" / "checks.json", {}) or {}
+    delta = checks.get("workspace_delta") or {}
+    evidence = trial_dir / "verifier" / "evidence"
+    source = task_dir / "environment" / "source"
+    before, after, input_after = scratch / "before", scratch / "after", scratch / "input_after"
+    for folder in (before, after, input_after):
+        shutil.rmtree(folder, ignore_errors=True)
+        if source.is_dir():
+            shutil.copytree(source, folder, symlinks=True)
+        else:
+            folder.mkdir(parents=True)
+    for kind in ("created", "modified"):
+        for rel in delta.get(kind, []):
+            src = evidence / "workspace" / rel
+            if not src.is_file():
+                continue
+            targets = [after] + ([input_after] if kind == "modified" else [])
+            for root in targets:
+                dst = root / _project_rel(rel)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+    for rel in delta.get("deleted", []):
+        for root in (after, input_after):
+            (root / _project_rel(rel)).unlink(missing_ok=True)
+
+    spec = resolve_capture_spec(sdk)
+    # Template contract: a verifier puts runtime output (SDK run folders, result
+    # files) under evidence/runtime/<label>/. Older NVFLARE verifiers used
+    # evidence/simulation-*/ and evidence/stats-output-*.json; read those too.
+    runtime_dir = evidence / "runtime"
+    runtime_sources = [(path.name, path) for path in sorted(runtime_dir.iterdir()) if path.is_dir()] if runtime_dir.is_dir() else []
+    runtime_sources += [(path.name, path) for path in sorted(evidence.glob("simulation-*")) if path.is_dir()]
+    stats_files = sorted(evidence.glob("stats-output-*.json"))
+    if stats_files:
+        legacy = scratch / "legacy-stats-output"
+        legacy.mkdir(parents=True, exist_ok=True)
+        for path in stats_files:
+            shutil.copy2(path, legacy / path.name)
+        runtime_sources.append(("stats-output", legacy))
+
+    # Run/output folders the agent created INSIDE the project are runtime
+    # output, not generated source: find them by the SDK capture spec's
+    # simulate_job-scoped output markers (as agent-skills-bench does) and
+    # capture them as runtime artifacts instead of changed files.
+    run_markers = tuple(m for m in spec.runtime_output_markers if "simulate_job" in m)
+    in_project_runs = [
+        (f"workspace/{root.relative_to(after).as_posix()}", root)
+        for _label, root in resolve_runtime_output_roots(run_markers, [after], existing_sources=runtime_sources)
+        if root != after
+    ]
+    runtime_sources += in_project_runs
+
+    baseline = record_dir / "workspace_baseline_manifest.json"
+    write_workspace_baseline(before, baseline)
+    capture_workspace_delta(
+        after,
+        baseline,
+        record_dir / "workspace_delta",
+        record_dir / "workspace_delta_manifest.json",
+        scratch / "no-runtime-root",
+        delta_scope="agent_workspace",
+        extra_runtime_artifact_sources=runtime_sources,
+        structure_file_names=spec.structure_file_names,
+        exclude_source_dirs=[root for _label, root in in_project_runs],
+    )
+    input_baseline = record_dir / "input_baseline_manifest.json"
+    write_workspace_baseline(before, input_baseline)
+    capture_workspace_delta(
+        input_after,
+        input_baseline,
+        record_dir / "input_delta",
+        record_dir / "input_delta_manifest.json",
+        scratch / "no-runtime-root",
+        delta_scope="input_snapshot",
+        include_runtime_artifacts=False,
+        structure_file_names=spec.structure_file_names,
+    )
+
+
+# ---------- one run ----------
+
+
+def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, sdk: str, identity: dict) -> dict:
+    mode = entry["mode"]
+    arm = ARM_FOR_MODE[mode]
+    trials = sorted(p for p in (run_dir / arm).glob("*__*") if (p / "result.json").is_file())
+    record_dir = result_root / entry["record_dir"]
+    record_dir.mkdir(parents=True, exist_ok=True)
+    if not trials:
+        _write(record_dir / "container_exit_code.json", {"exit_code": 1})
+        _write(record_dir / "host_case_error.json", {"error": f"no Harbor trial under {run_dir / arm}"})
+        return {"mode": mode, "trial": None}
+    trial = trials[0]
+    result = _load(trial / "result.json", {}) or {}
+    _write(record_dir / "sdk_wheel_metadata.json", identity)
+    staged_rules = result_root / "_criteria" / "evaluation_rules"
+    if staged_rules.is_dir():
+        shutil.copytree(staged_rules, record_dir / "evaluation_rules", dirs_exist_ok=True)
+    agent = entry["agent"]
+    execution = result.get("agent_execution") or {}
+    start, end = _parse_ts(execution.get("started_at")), _parse_ts(execution.get("finished_at"))
+    trial_start, trial_end = _parse_ts(result.get("started_at")), _parse_ts(result.get("finished_at"))
+
+    event_info = write_agent_events(agent, trial, record_dir, start, end)
+    shutil.copy2(task_dir / "instruction.md", record_dir / "prompt.txt")
+    exception = result.get("exception_info")
+    agent_exit = 1 if exception else 0
+    _write(record_dir / "container_exit_code.json", {"exit_code": agent_exit})
+    if exception:
+        _write(
+            record_dir / "agent_exit_summary.json",
+            {
+                "classifier": "harbor",
+                "failure_category": exception.get("exception_type"),
+                "classification_excerpt": (exception.get("exception_message") or "")[:2000],
+            },
+        )
+    if mode == "with_skills":
+        skills = sorted(p.name for p in (run_dir / "skills").iterdir() if (p / "SKILL.md").is_file())
+        _write(record_dir / "skills_list.json", {"agent": agent, "available": skills})
+
+    adapter = load_agent_adapter(agent)
+    events_path = record_dir / "agent_events.jsonl"
+    _write(record_dir / "agent_usage.json", adapter.parse_usage(events_path))
+    _write(record_dir / "agent_activity.json", adapter.parse_activity(events_path))
+
+    scratch = result_root / "_reconstructed" / mode
+    write_workspace_delta(sdk, task_dir, trial, record_dir, scratch)
+
+    model = ((result.get("agent_info") or {}).get("model_info") or {}).get("name") or entry.get("agent_model")
+    records_dir = record_dir / "records"
+    records_dir.mkdir(exist_ok=True)
+    elapsed = int((end - start).total_seconds()) if start and end else 0
+    common = dict(
+        mode=mode,
+        elapsed_seconds=elapsed,
+        agent_exit=agent_exit,
+        skills_enabled=mode == "with_skills",
+        skill_run_mode=mode,
+        agent=agent,
+        agent_model=model,
+        agent_model_source="harbor_result" if model else "adapter_default",
+    )
+    synthesize_agent_record(
+        AgentRecordSynthesisInputs(
+            agent_record_path=records_dir / f"{mode}_agent_record.json",
+            records_dir=records_dir,
+            events_path=events_path,
+            usage_path=record_dir / "agent_usage.json",
+            activity_path=record_dir / "agent_activity.json",
+            last_message_path=record_dir / "agent_last_message.txt",
+            input_dir=scratch / "after",
+            run_start_time_ns=int(start.timestamp() * 1e9) if start else 0,
+            workspace_delta_manifest_path=record_dir / "workspace_delta_manifest.json",
+            input_delta_manifest_path=record_dir / "input_delta_manifest.json",
+            prompt_path=record_dir / "prompt.txt",
+            **common,
+        )
+    )
+    final_record = records_dir / f"{mode}_record.json"
+    merge_record(agent_record_path=records_dir / f"{mode}_agent_record.json", final_record_path=final_record, usage_path=record_dir / "agent_usage.json", **common)
+    write_run_summary(final_record, record_dir / "run_summary.json", print_summary=False)
+
+    env_setup = result.get("environment_setup") or {}
+    verifier = result.get("verifier") or {}
+    e = lambda span, key: _epoch(_parse_ts((span or {}).get(key)))  # noqa: E731
+    epochs = [
+        _epoch(trial_start),
+        e(env_setup, "started_at"), e(env_setup, "finished_at"),
+        e(env_setup, "finished_at"), e(env_setup, "finished_at"),
+        e(result.get("agent_setup"), "started_at"), e(result.get("agent_setup"), "finished_at"),
+        _epoch(start), _epoch(end),
+        e(verifier, "started_at"), e(verifier, "finished_at"),
+        e(verifier, "finished_at"), e(verifier, "finished_at"),
+        _epoch(trial_end),
+    ]
+    finalize_timing(
+        record_dir / "run_summary.json",
+        final_record,
+        record_dir / "timing.json",
+        record_dir / "agent_activity.json",
+        LifecycleEpochs.from_sequence(epochs),
+    )
+    _write(
+        record_dir / "harbor_source.json",
+        {
+            "trial_dir": str(trial),
+            "harbor_rewards": (result.get("verifier_result") or {}).get("rewards"),
+            "harbor_exception": (exception or {}).get("exception_type"),
+            **event_info,
+        },
+    )
+    return {"mode": mode, "trial": str(trial), **event_info}
+
+
+# ---------- whole run ----------
+
+
+def has_agent_events(run_dir: Path) -> bool:
+    """True when the run's trials come from an agent this adapter can parse (Claude, Codex)."""
+    config_path = next(iter(sorted(Path(run_dir).glob("*/*__*/config.json"))), None)
+    if config_path is None:
+        return False
+    try:
+        _bench_agent_name(_load(config_path, {}) or {})
+    except SystemExit:
+        return False
+    return True
+
+
+def _stage_evaluation_criteria(lock: dict, sdk: str | None, result_root: Path) -> dict | None:
+    """Stage the SDK's evaluation criteria (e.g. NVFLARE's skill evals) for the report.
+
+    The SDK profile names them with `evaluation_criteria` (a path in the SDK
+    source); agent-skills-bench's own staging converts and validates them.
+    """
+    profile = load_profile(lock["sdk"]) if lock.get("sdk") else None
+    relative = getattr(profile, "evaluation_criteria", None)
+    commit = (lock.get("source") or {}).get("commit")
+    if not (profile and relative and commit and sdk):
+        return None
+    candidate = CACHE_DIR / profile.name / commit / "src" / relative
+    if not candidate.exists():
+        return None
+    staging = result_root / "_criteria"
+    prepared = resolve_and_stage_evaluation_criteria(
+        sdk=SimpleNamespace(name=sdk),
+        source=SimpleNamespace(repo_path=None),
+        explicit_path=str(candidate),
+        context=staging,
+    )
+    return {
+        "entrypoint": prepared.staged_entrypoint,
+        "sha256": prepared.sha256,
+        "source_format": prepared.source_format,
+        "source_path": str(prepared.source_path),
+        "source_type": "sdk_source",
+    }
+
+
+
+def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
+    run_dir = run_dir.resolve()
+    result_root = (result_root or run_dir / "bench").resolve()
+    task_input = _load(run_dir / "task_input.json", {}) or {}
+    lock = _load(run_dir / "sdk.lock.json", {}) or {}
+    task_dir = run_dir / "task" / task_input.get("name", "")
+    if not (task_dir / "instruction.md").is_file():
+        raise SystemExit(f"{run_dir} has no generated task (task/<name>/instruction.md)")
+    first_trial = next(iter(sorted(run_dir.glob("*/*__*/config.json"))), None)
+    if first_trial is None:
+        raise SystemExit(f"{run_dir} has no Harbor trials")
+    trial_config = _load(first_trial, {}) or {}
+    agent = _bench_agent_name(trial_config)
+    model = (trial_config.get("agent") or {}).get("model_name")
+    if model and "/" in model:
+        model = model.split("/", 1)[1]
+
+    shutil.rmtree(result_root, ignore_errors=True)
+    result_root.mkdir(parents=True)
+    # The job is named after the task; its folder is the task's starting project.
+    job_input = result_root / "job_input" / task_input["name"]
+    shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
+    options = HostCliOptions(
+        job_input=job_input,
+        prompt_path=task_dir / "instruction.md",
+        result_root=result_root,
+        agent=agent,
+        model=model or None,
+        workflow=task_input.get("workflow"),
+    )
+    compilation = pair_compilation_from_options(options)
+    for entry in compilation.run_plan.get("entries", []):
+        entry["acceptance_checks"] = {"script": str(VERIFIER_CHECKS_SCRIPT), "timeout_seconds": 60}
+    _write(result_root / "scenario.json", compilation.scenario)
+    _write(result_root / "run_plan.json", compilation.run_plan)
+    _write(result_root / "skill_uplift_source.json", {"run_dir": str(run_dir), "sdk_lock": lock, "task_input": task_input})
+
+    # The copied analysis resolves SDK-specific capture and report rules by this
+    # id; an unknown or absent id gets its generic (empty) rules.
+    sdk = lock.get("analysis_plugin") or lock.get("sdk")
+    identity = {
+        "schema_version": PROFILE_METADATA_SCHEMA_VERSION,
+        "sdk_name": sdk,
+        "benchmark_profile_id": sdk,
+        "report_plugin_id": sdk,
+        "capture_spec_version": "1",
+    }
+    criteria = _stage_evaluation_criteria(lock, sdk, result_root)
+    write_root_descriptor(result_root, {**identity, **({"evaluation_criteria": criteria} if criteria else {})})
+    write_host_environment(result_root)
+    for entry in compilation.run_plan.get("entries", []):
+        write_record(entry, result_root, run_dir, task_dir, sdk, identity)
+    for scratch in ("_reconstructed", "_criteria"):
+        shutil.rmtree(result_root / scratch, ignore_errors=True)
+    replay_result_root(result_root)
+    write_benchmark_reports(result_root)
+    return result_root
