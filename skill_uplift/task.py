@@ -94,7 +94,10 @@ def _copy_project(
 
 def _skill_name(skill_md: Path) -> str | None:
     """The `name:` from a SKILL.md frontmatter block, if any."""
-    lines = skill_md.read_text(errors="replace").splitlines()
+    try:
+        lines = skill_md.read_text(errors="replace").splitlines()
+    except OSError:  # e.g. a dangling link
+        return None
     if not lines or lines[0].strip() != "---":
         return None
     for line in lines[1:]:
@@ -111,18 +114,29 @@ def _remove_skills_under_test(project: Path, skills_dir: Path) -> list[str]:
 
     The baseline arm must not have them: a job folder that is an SDK checkout,
     or that contains one, carries the same skills. A folder holding a SKILL.md
-    whose folder name or frontmatter name matches a skill under test is removed.
-    Returns the removed paths, relative to the project, for task_input.json.
+    whose folder name or frontmatter name matches a skill under test is removed;
+    at the project root, or when the SKILL.md is a link, only the file is
+    removed. All matches are found before anything is deleted, so a link to a
+    removed skill is still recognized. Returns the removed paths, relative to
+    the project, for task_input.json.
     """
     names = {p.name for p in skills_dir.iterdir() if (p / "SKILL.md").is_file()} if skills_dir.is_dir() else set()
-    removed = []
+    matches = []
     for skill_md in sorted(project.rglob("SKILL.md")):
         folder = skill_md.parent
-        if not folder.exists() or folder == project:
-            continue
-        if folder.name in names or _skill_name(skill_md) in names:
-            shutil.rmtree(folder)
-            removed.append(f"{folder.relative_to(project)} (a skill under test)")
+        if (folder != project and folder.name in names) or _skill_name(skill_md) in names:
+            whole_folder = folder != project and not skill_md.is_symlink()
+            matches.append((folder, True) if whole_folder else (skill_md, False))
+    folders = [path for path, whole in matches if whole]
+    removed = []
+    for path, whole in matches:
+        if any(path != folder and path.is_relative_to(folder) for folder in folders):
+            continue  # inside a folder removed as a whole
+        if whole:
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        removed.append(f"{path.relative_to(project)} (a skill under test)")
     return removed
 
 

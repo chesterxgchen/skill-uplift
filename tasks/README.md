@@ -90,7 +90,9 @@ the task image as it is, and the agent can read all of it. With a cloud
   job folder is the repository root.
 - Any folder holding a `SKILL.md` for one of the skills under test is removed,
   so the baseline arm never has them (for example when the job folder is an
-  SDK checkout). Removed folders are listed under `source_files_excluded`.
+  SDK checkout). A matching `SKILL.md` at the job folder's top level, or one
+  that is a link, is removed alone. Removed paths are listed under
+  `source_files_excluded`.
 
 Anything else in the folder ships. Remove other private data before running.
 
