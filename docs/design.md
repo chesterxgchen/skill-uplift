@@ -8,11 +8,24 @@ An SDK that ships agent skills needs to know three things about them:
    often, faster, or more cheaply with the skills than without?
 2. **Why or why not?** Which step got easier or harder: discovering the right
    API, installing dependencies, validating the result, recovering from errors?
-3. **Should a skill ship, stay, or be reworked?** A decision needs a rule, not
-   a single run.
+3. **Should a skill ship, stay, or be reworked?** A decision needs a rule over
+   repeated attempts, not a single run.
 
 A pass/fail score answers the first question only. The explanations are what
 make skills better between releases.
+
+The core of the answer is a controlled comparison: the same task, run twice,
+where only the skills differ.
+
+```mermaid
+flowchart LR
+  T["<b>Identical in both arms</b><br/>prompt · starting project<br/>container image · SDK wheel<br/>agent · model"] --> B
+  T --> W
+  B["baseline<br/>agent alone"] --> VB["verifier<br/>checks the real result"]
+  W["with_skills<br/>agent + SDK skills"] --> VW["verifier<br/>checks the real result"]
+  VB --> D["Difference = uplift<br/>success · time · tokens · cost<br/>+ evidence for why"]
+  VW --> D
+```
 
 ## Goals
 
@@ -20,17 +33,18 @@ make skills better between releases.
   whether the SDK's skills are in the agent's skills folder. Same image, same
   SDK build, same prompt, same agent and model.
 - **SDK-neutral engine.** Nothing in the engine names an SDK. An SDK is a plugin
-  folder: how to build it, where its skills live, its tasks, and how to label
-  its results. NVIDIA FLARE is the first plugin.
-- **Outcome checked inside the sandbox.** Each task's verifier decides success
-  from what the agent actually produced, not from what it reported.
+  folder: how to build it, a task template, and how to label its results.
+  NVIDIA FLARE is the first plugin.
+- **Outcome checked inside the sandbox.** A verifier decides success from what
+  the agent actually produced, not from what it reported.
 - **Evidence first.** Each trial leaves a self-contained record (rewards,
   checks, workspace changes, SDK logs, agent logs) that the report reads
   offline, without containers or the SDK installed.
-- **Reproducible inputs.** Every run records the SDK revision, wheel hashes,
-  skill list, agent version, and model.
-- **No extra setup.** Credentials are discovered from the agents' normal
-  sign-in, exactly as in agent-skills-bench.
+- **Reproducible.** Every run records the SDK revision, wheel hashes, skill
+  list, agent version, model, and the exact task that ran.
+- **Tool, inputs, and runs stay apart.** Running never changes the tool's files
+  or the task definitions.
+- **No extra setup.** Credentials come from the agents' normal sign-in.
 
 ## Non-goals
 
@@ -39,24 +53,113 @@ make skills better between releases.
 - Publication gating. Release evaluation (for NVFLARE, NVIDIA SkillEvaluator
   Tier 3) stays separate; skill-uplift is the diagnostic loop between releases.
 
+## Why not just use Harbor?
+
+[Harbor](https://github.com/harbor-framework/harbor) is a general framework for
+evaluating agents: it runs a task (a container image, a prompt, and a verifier)
+with an agent, any number of times, locally or on cloud sandboxes, and records
+each trial. It can also copy skills into the agent's skills folder
+(`--skill`). So two Harbor commands already give a with/without pair:
+
+```bash
+harbor run -p my-task -a claude-code --job-name baseline
+harbor run -p my-task -a claude-code --job-name with_skills --skill ./skills
+```
+
+That is exactly how skill-uplift runs. What Harbor leaves to you is everything
+around those two commands that makes the comparison trustworthy and cheap to
+repeat for an SDK:
+
+```mermaid
+flowchart LR
+  subgraph BEFORE["skill-uplift · before"]
+    direction TB
+    P1["Build SDK wheel + skills<br/>from one revision"] ~~~ P2["Generate the task<br/>template + prompt + project"] ~~~ P3["Find credentials<br/>from the agents' sign-in"]
+  end
+  subgraph HARBOR["Harbor · used as is, twice"]
+    direction TB
+    H1["Build image"] --> H2["Install agent<br/>+ skills (with_skills only)"] --> H3["Run agent"] --> H4["Run verifier<br/>(skill-uplift's SDK checks)"]
+  end
+  subgraph AFTER["skill-uplift · after"]
+    direction TB
+    A1["Pair baseline<br/>vs with_skills"] ~~~ A2["SDK-aware labels<br/>+ evidence"] ~~~ A3["Why analysis · ship rule<br/>(in progress)"]
+  end
+  BEFORE --> HARBOR --> AFTER
+```
+
+| Need | With Harbor alone | What skill-uplift adds |
+|---|---|---|
+| **Same SDK build and skills in both arms, matching the revision under test** | Build the SDK wheel yourself, copy it into each task's Docker context, copy the skills from the same revision, and keep all three in sync by hand | `prepare` builds the wheel and extracts the skills from one revision (`git archive`; the checkout is only read), caches them by commit, and records both in `lock.json` |
+| **Many prompts and projects for one SDK** | Each Harbor task is a full folder: Dockerfile, verifier, settings. Ten tasks means ten copies to maintain | One task template per SDK; a task is just a prompt, a starting project, and check settings. The Harbor task is generated per run |
+| **Try a prompt on a project right now** | Create a task folder first | `run.sh pair --prompt FILE JOB_DIR` |
+| **Know whether the SDK result is real** | Write a verifier per task | A reusable SDK verifier (for NVFLARE: source untouched, `job.py` created, simulation finished with N sites and R rounds, found wherever the agent put it), configured per task, plus evidence capture for the report |
+| **Compare the arms** | Two separate job summaries. Pairing trials, computing deltas, and comparing time, tokens, and cost is up to you | `report` pairs the arms and shows success per check, time, tokens, cost, and errors side by side, labelled for the SDK |
+| **Explain why an arm did better** | Raw agent logs per trial | Evidence captured for SDK-aware analysis (in progress: the "why" analysis) |
+| **Decide whether a skill ships** | Not covered | Ship/keep rule over repeated attempts (planned) |
+| **Run with the login you already have** | Export credentials yourself. A Claude subscription login lives in the macOS Keychain as JSON; Codex needs an explicit model and, for ChatGPT workspace accounts, policy cache files Harbor does not upload | Credential discovery from the agents' normal sign-in; Codex default model from `config.toml`; a small Codex agent subclass that adds the cache files |
+| **Reproduce or audit a run later** | Harbor records the agent and trial results, not which SDK build or skill set went in | Each run folder keeps the generated task, the task input, and the SDK lock file |
+
+In short: Harbor answers *"how did this agent do on this task?"*.
+skill-uplift answers *"did this SDK's skills help, on this SDK revision, and
+why?"*, and uses Harbor for every step that is not specific to that question.
+
+### Why not something else instead of Harbor?
+
+Building our own runner (as agent-skills-bench did) means maintaining container
+builds, agent installation, agent CLI changes, and credential mounts: the part
+of agent-skills-bench that needed the most upkeep, about a third of its code.
+Harbor maintains about 60 agent adapters, local and cloud sandboxes, repeated
+attempts, a sandboxed verifier, and a standard task format. Building on it lets
+this project stay small and focus on SDK skills.
+
+The dependency is contained: Harbor is pinned (`harbor==0.27.0`), and only
+`skill_uplift/loaders/harbor.py` reads Harbor's output, so an upgrade or a
+different runner changes one module.
+
 ## Key decisions
 
-### Build on Harbor instead of a custom runner
+### Three layers: tool, inputs, runs
 
-agent-skills-bench has its own Docker build, container runner, agent adapters,
-and credential mounts: about 12k of its 35k lines, and the part that needs the
-most upkeep as agent CLIs change. Harbor provides all of it with about 60
-maintained agent adapters, local or cloud sandboxes, repeated attempts, a
-sandboxed verifier, and a standard task format. Harbor also injects skills
-directly (`--skill`, `[environment].skills_dir`), which is exactly the
-with/without comparison.
+```mermaid
+flowchart LR
+  subgraph TOOL["Tool · versioned"]
+    EN["skill_uplift/ engine"]
+    PL["sdks/{sdk}/<br/>profile · template · plugin"]
+  end
+  subgraph INPUTS["Inputs · read only"]
+    CAT["tasks/{sdk}/{task}/"]
+    ADH["pair: prompt + job folder"]
+  end
+  subgraph PRODUCED["Produced · git-ignored"]
+    CA[".cache/sdk/"]
+    JB["jobs/{run}/"]
+  end
+  TOOL -- "reads" --> INPUTS
+  TOOL -- "writes only here" --> PRODUCED
+```
 
-What Harbor does not provide is the reason this project exists: SDK-aware
-interpretation, the "why" analysis, and the ship/keep rule. Those stay here.
+| Layer | Contents | Written by | Changes during a run |
+|---|---|---|---|
+| Tool | `skill_uplift/`, `bin/`, `sdks/<name>/` (profile, task template, report plugin) | Developers | No |
+| Inputs | `tasks/<sdk>/<task>/` (prompt, starting project, check settings), or an ad hoc prompt and job folder | Users | No (read only) |
+| Runs | `.cache/sdk/` (SDK builds), `jobs/<run>/` (generated task, results, report) | The tool | Yes (git-ignored) |
 
-Harbor is pinned (`harbor==0.27.0`) and isolated behind one loader
-(`skill_uplift/loaders/harbor.py`), so a Harbor upgrade or a different runner
-changes one module.
+Generating the Harbor task into each run folder, instead of preparing task
+folders in place, keeps the catalog and the tool clean, lets many runs with
+different SDK revisions happen side by side, and leaves an exact record of
+what each run executed.
+
+### A task is a prompt, a project, and check settings
+
+Tasks should be cheap to add and easy to review. Everything that is the same
+for all tasks of an SDK (base image, SDK installation, verifier, timeouts)
+lives once in the SDK's template. A task can still override Harbor settings
+(`[harbor.*]`) or add its own checks (`tests/`) when the template's checks are
+not enough, for example to compare results with ground truth.
+
+A task's starting project can point into the SDK source (`source = { sdk_path = … }`),
+so the project always matches the SDK revision under test, or to a folder next
+to the task.
 
 ### Two Harbor jobs per run
 
@@ -66,72 +169,52 @@ each job's own summary is a valid single-arm result.
 
 ### Same SDK build in both arms
 
-Both arms install the same SDK wheel. Only the skills differ. (agent-skills-bench
-reached the same design after the SDK stopped bundling skills in its wheel.)
+Both arms install the same SDK wheel. Only the skills differ.
 
 ### SDK plugins are data plus optional code
 
 A plugin folder holds:
 
-- `profile.toml`: declarative data (source, build command, wheel glob, skills
-  path, default task)
-- `tasks/`: Harbor tasks, including each task's verifier
+- `profile.toml`: declarative build data (source, build command, wheel glob,
+  skills path)
+- `template/`: the Harbor task template, including the SDK verifier
 - `plugin.py` (optional): report labels and per-trial summaries
 
-The engine runs the profile's build command and stages files; it never imports
-SDK code at run time. The report resolves `plugin.py` by the SDK id recorded in
-the run's `sdk.lock.json`, so an old run folder can be re-reported later. An
-absent or unknown id falls back to the generic plugin.
+The engine runs the profile's build command and copies files; it never imports
+SDK code. The report resolves `plugin.py` by the SDK id recorded in the run's
+`sdk.lock.json`, so an old run folder can be re-reported later. An absent or
+unknown id falls back to the generic plugin.
 
 ### Verifiers own success, and capture evidence
 
-A task's verifier (`tests/test.sh`) runs in the agent's container after the
-agent finishes and writes `reward.json` with one or more 0/1 scores; `reward`
-is the overall pass. It also writes `checks.json` and copies evidence such as
-created files and SDK logs into `/logs/verifier/evidence/`, which Harbor keeps.
+The verifier runs in the agent's container after the agent finishes and
+writes `reward.json` with 0/1 scores (`reward` is the overall pass),
+`checks.json` with the facts behind them, and copies of created files and SDK
+logs into `evidence/`, which Harbor keeps with the trial.
 
 Capturing evidence in the verifier rather than through fixed artifact paths
-matters when skills let the agent choose where to write. The NVFLARE skills,
-for example, put the simulation workspace in any temporary directory, so the
-verifier finds it by its folder layout.
+matters when skills let the agent choose where to write. The NVFLARE skills
+put the simulation workspace in any temporary directory, so the verifier finds
+it by its folder layout.
 
-### Credentials match agent-skills-bench
+### Credentials from the agents' own sign-in
 
-`bin/lib/credentials.sh` uses the same sources and precedence as
-agent-skills-bench. Harbor reads credentials from the host environment, so
-secrets never appear on a command line. For Codex, Harbor uploads `auth.json`
-and takes `config.toml` as its base config; a small subclass
-(`skill_uplift/agents/codex.py`) adds the ChatGPT workspace policy caches that
-agent-skills-bench also mounts. Harbor requires an explicit Codex model, so
-`run.sh` passes the default model from `config.toml`.
-
-## Relation to agent-skills-bench
-
-| Concern | agent-skills-bench | skill-uplift |
-|---|---|---|
-| Runner, containers, agent install | Own code | Harbor |
-| Input unit | Job folder + prompt + scenario YAML | Harbor task in an SDK plugin |
-| With vs without skills | Two images | One image; Harbor `--skill` |
-| Success | Host-side quality gates and acceptance scripts | Verifier inside the sandbox |
-| SDK pluggability | SDK profile + report plugin | SDK plugin folder (profile, tasks, report plugin) |
-| "Why" analysis | Mature | To be ported onto `TrialEvidence` |
-| Ship/keep rule | Document | To be ported as code |
-
-agent-skills-bench stays as is while skill-uplift catches up.
+`bin/lib/credentials.sh` looks in the same places, in the same order, as
+agent-skills-bench, so a machine that runs one runs the other. Harbor reads
+credentials from the host environment, so secrets never appear on a command
+line.
 
 ## Roadmap
 
-1. **Validate the paired run.** Claude Code and Codex on `nvflare/convert-pytorch`,
+1. **Validate paired runs.** Claude Code and Codex on the three NVFLARE conversion tasks,
    at least 3 attempts per arm.
-2. **Port the report.** Move agent-skills-bench's "why" analysis and the NVFLARE
-   interpretation (structure, recipe, FL semantics) onto `TrialEvidence`,
-   reading Harbor agent logs and verifier evidence. Use agent-skills-bench's
+2. **Port the "why" analysis** from agent-skills-bench onto `TrialEvidence`,
+   reading Harbor agent logs and verifier evidence, with agent-skills-bench's
    report on the same task as the reference.
 3. **Ship/keep rule as code.** Pass@k, paired deltas with bootstrap confidence
-   intervals, a no-harm slice, cost bounds (agent-skills-bench
-   `docs/design/ship-decision-rule.md`).
-4. **More tasks.** NVFLARE Lightning and Hugging Face conversion, federated
-   statistics (tabular and image), with ground-truth checks.
+   intervals, a no-harm slice, cost bounds.
+4. **More NVFLARE tasks.** Federated
+   statistics (tabular and image) with ground-truth checks.
 5. **A second SDK** to prove the plugin boundary.
 6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.

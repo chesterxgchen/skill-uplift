@@ -1,8 +1,9 @@
-"""Command line.
+"""Command line (bin/run.sh and bin/prepare-sdk.sh wrap these).
 
   python3 -m skill_uplift prepare --sdk NAME [--ref REF] [--sdk-repo PATH]
-  python3 -m skill_uplift report jobs/<run-folder> [--out report.md]
-  python3 -m skill_uplift info --sdk NAME        (used by bin/run.sh)
+  python3 -m skill_uplift materialize --run-dir DIR (--task TASK_DIR | --sdk NAME --prompt FILE --job DIR)
+                                      [--check KEY=VALUE ...] [--ref REF] [--sdk-repo PATH]
+  python3 -m skill_uplift report RUN_DIR [--out report.md]
 """
 
 import argparse
@@ -10,48 +11,70 @@ import json
 from pathlib import Path
 
 from skill_uplift.report import render
-from skill_uplift.sdk import current_dir, load_profile, prepare
+from skill_uplift.sdk import prepare
+from skill_uplift.task import adhoc_task_input, load_task_input, materialize
+
+
+def _parse_checks(items: list[str]) -> dict:
+    checks = {}
+    for item in items or []:
+        key, sep, value = item.partition("=")
+        if not sep:
+            raise SystemExit(f"--check expects KEY=VALUE, got {item!r}")
+        try:
+            checks[key] = json.loads(value)
+        except json.JSONDecodeError:
+            checks[key] = value
+    return checks
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="skill_uplift")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("prepare", help="Build or collect an SDK's wheels and skills; stage its tasks")
+    p = sub.add_parser("prepare", help="Build or collect an SDK's wheels and skills into the cache")
     p.add_argument("--sdk", default="nvflare")
     p.add_argument("--ref", help="Git ref for source.type = 'repo' (default: profile default_ref)")
     p.add_argument("--sdk-repo", help="SDK checkout (default: SDK_REPO or profile source.repo)")
+
+    m = sub.add_parser("materialize", help="Generate a run's Harbor task from a task input and the SDK template")
+    m.add_argument("--run-dir", type=Path, required=True)
+    m.add_argument("--task", type=Path, help="Task input folder (task.toml + prompt.md)")
+    m.add_argument("--sdk", help="Ad hoc pair: SDK plugin name")
+    m.add_argument("--prompt", type=Path, help="Ad hoc pair: prompt file")
+    m.add_argument("--job", type=Path, help="Ad hoc pair: starting job folder")
+    m.add_argument("--check", action="append", help="Override a check setting, e.g. --check sites=3")
+    m.add_argument("--ref")
+    m.add_argument("--sdk-repo")
 
     r = sub.add_parser("report", help="Compare baseline and with-skills arms of a run folder")
     r.add_argument("run_dir", type=Path)
     r.add_argument("--out", type=Path, help="Write markdown here (default: <run_dir>/report.md)")
 
-    i = sub.add_parser("info", help="Print an SDK's prepared paths and default task as JSON")
-    i.add_argument("--sdk", default="nvflare")
-
     args = parser.parse_args()
     if args.command == "prepare":
-        lock = prepare(args.sdk, ref=args.ref, repo=args.sdk_repo)
-        print(json.dumps(lock, indent=2))
-        print(f"Skills: {current_dir(args.sdk) / 'skills'}")
+        prepared = prepare(args.sdk, ref=args.ref, repo=args.sdk_repo)
+        print((prepared / "lock.json").read_text())
+        print(f"Skills: {prepared / 'skills'}")
+    elif args.command == "materialize":
+        if args.task:
+            task = load_task_input(args.task)
+        elif args.sdk and args.prompt and args.job:
+            task = adhoc_task_input(args.sdk, args.prompt, args.job)
+        else:
+            raise SystemExit("Give --task TASK_DIR, or --sdk, --prompt, and --job for an ad hoc pair")
+        overrides = _parse_checks(args.check)
+        if overrides:
+            task = type(task)(**{**task.__dict__, "checks": {**task.checks, **overrides}})
+        prepared = prepare(task.sdk, ref=args.ref, repo=args.sdk_repo)
+        task_dir = materialize(task, prepared, args.run_dir)
+        print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(prepared / "skills")}))
     elif args.command == "report":
         text = render(args.run_dir)
         out = args.out or args.run_dir / "report.md"
         out.write_text(text)
         print(text)
         print(f"Written to {out}")
-    elif args.command == "info":
-        profile = load_profile(args.sdk)
-        print(
-            json.dumps(
-                {
-                    "sdk": profile.name,
-                    "default_task": profile.default_task,
-                    "tasks_dir": str(profile.tasks_dir),
-                    "prepared": str(current_dir(profile.name)),
-                }
-            )
-        )
 
 
 if __name__ == "__main__":

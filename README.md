@@ -1,88 +1,223 @@
 # skill-uplift
 
-Measures whether an SDK's agent skills help a coding agent complete real tasks,
-and explains why. Each task runs twice under [Harbor](https://github.com/harbor-framework/harbor):
-once with the SDK's skills in the agent's skills folder and once without. The
-image, SDK build, prompt, agent, and model are otherwise identical, so the
-difference between the arms is the skills' uplift.
+**Find out whether your SDK's agent skills actually help coding agents, and why.**
 
-The engine is SDK-neutral. Each SDK is a plugin folder under `sdks/` that
-declares how to build the SDK, where its skills live, its tasks, and how to
-label its results. NVIDIA FLARE (`sdks/nvflare/`) is the first plugin.
+skill-uplift runs the same task twice with a coding agent such as Claude Code or
+Codex: once with your SDK's skills installed and once without. Everything else
+is identical. It checks what the agent really produced, then reports the
+difference: success rate, time, tokens, cost, and the evidence behind each
+result.
 
-This is the Harbor-based successor to
-[agent-skills-bench](https://github.com/chesterxgchen/agent-skills-bench):
-Harbor runs containers, installs agents, and runs verifiers; this project owns
-the SDK plugins, tasks, evidence, report, and ship/keep rule.
+## Why you need it
 
-> **Status:** early. The NVFLARE `convert-pytorch` task, SDK preparation, both
-> agents' credential handling, and a first outcome report work end to end with
-> Harbor's no-op agent. Paired Claude Code and Codex trials and the port of the
-> "why" report from agent-skills-bench are next. See [docs/design.md](docs/design.md#roadmap).
+Agent skills are instructions that tell a coding agent how to use your SDK.
+Whether they help is hard to know:
+
+- **Reading a skill doesn't tell you if it works.** A skill can be correct and
+  still not be picked up, be picked up for the wrong task, or send the agent
+  down a slower path.
+- **A single successful demo proves little.** The agent may have succeeded
+  after several failed attempts, or may have succeeded just as well without the
+  skill. Without a baseline, you can't tell the skill's contribution from the
+  agent's own ability.
+- **Agents report success they didn't achieve.** "Converted and validated" in
+  the agent's summary is not the same as a job that actually ran.
+- **Skills can hurt.** They add instructions the agent must read, which costs
+  tokens and time. A skill that doesn't improve outcomes is a net cost.
+- **Results drift.** Agents, models, and your SDK change every few weeks. A
+  skill that helped last release can stop helping or start misleading.
+
+skill-uplift turns "the skills seem to help" into a measured comparison you can
+repeat on every SDK revision, agent, and model.
+
+## What you get
+
+- **A fair comparison.** Both runs use the same container image, SDK build,
+  prompt, agent, and model. The only difference is whether the skills are in
+  the agent's skills folder, so the difference in results is the skills'
+  effect: their *uplift*.
+- **Checked outcomes, not claims.** After the agent finishes, a verifier
+  inside the same container checks the actual result. For NVFLARE: the
+  original code is untouched, a `job.py` was created, and a federated
+  simulation finished with the expected sites and rounds.
+- **Cost and speed, not only pass/fail.** Agent time, tokens, and cost for each
+  arm, so you can see when a skill buys quality with extra cost, or saves both.
+- **Evidence for each trial.** Generated files, SDK logs, and full agent logs
+  are kept, so you can see *why* a run failed or took longer and fix the skill.
+- **Reproducible results.** Every run records the SDK revision, wheel hashes,
+  skill list, agent version, and model, plus the exact task it ran.
+- **Any SDK.** The engine knows nothing about a specific SDK. Each SDK is a
+  plugin folder; NVIDIA FLARE is the first.
+- **Scale when you need it.** Runs use [Harbor](https://github.com/harbor-framework/harbor),
+  so repeated attempts can run locally in Docker or in parallel on cloud
+  sandboxes.
+- **No setup beyond signing in.** It uses the Claude Code or Codex login you
+  already have.
+- **Nothing you own is modified.** Your SDK checkout is only read, and your
+  task definitions are never written. Each run gets its own folder.
+
+## When to use it
+
+- Before merging a new skill or a skill change: does it help on the tasks it
+  targets?
+- Before a release: do the skills still help with the new SDK revision?
+- When agents or models change: is the uplift still there for Claude Code and
+  Codex?
+- When a user reports the agent struggled: reproduce their prompt and project
+  with and without skills.
+
+## How it works
+
+```mermaid
+flowchart LR
+  IN["<b>Your input</b><br/>prompt + starting project<br/>(task folder or pair)"] --> GEN
+  SDK["<b>SDK plugin</b><br/>build recipe · task template<br/>report labels"] --> GEN
+  GEN["Generate this run's task<br/>jobs/{run}/task/"] --> B
+  GEN --> W
+  B["baseline<br/>agent alone"] --> VB["verifier checks<br/>the real result"]
+  W["with_skills<br/>agent + SDK skills"] --> VW["verifier checks<br/>the real result"]
+  VB --> R["jobs/{run}/report.md<br/>side-by-side comparison"]
+  VW --> R
+```
+
+Both arms use the same image, SDK build, prompt, project, agent, and model.
+See [docs/design.md](docs/design.md) for the reasoning and
+[docs/architecture.md](docs/architecture.md) for each stage.
 
 ## Quick start
 
 ```bash
-uv tool install "harbor==0.27.0" --python 3.12   # once
+uv tool install "harbor==0.27.0" --python 3.12      # once
 
-bin/prepare-sdk.sh --sdk nvflare                  # build wheel + skills from upstream/main
-bin/run.sh --sdk nvflare --agent claude --attempts 3
-bin/run.sh --sdk nvflare --agent codex  --attempts 3
-python3 -m skill_uplift report jobs/<run-folder>  # writes <run-folder>/report.md
-harbor view jobs/                                 # browse trials, logs, trajectories
+# A task from the catalog
+bin/run.sh tasks/nvflare/convert-pytorch --agent claude --attempts 3
+
+# Your own prompt and job folder, no task folder needed
+bin/run.sh pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job --agent codex
+```
+
+The first run builds the SDK from its source (NVFLARE: `~/projects/NVFlare` at
+`upstream/main`) and caches it. Each run then writes `jobs/<stamp>-<task>-<agent>/report.md`.
+
+## Inputs: where the prompt and the job folder go
+
+There are two ways to say what to run.
+
+**1. A task in the catalog**, for tasks you run repeatedly. The catalog has
+one task per NVFLARE conversion skill:
+
+| Task | Skill under test |
+|---|---|
+| `tasks/nvflare/convert-pytorch` | `nvflare-convert-pytorch` |
+| `tasks/nvflare/convert-lightning` | `nvflare-convert-lightning` |
+| `tasks/nvflare/convert-huggingface` | `nvflare-convert-huggingface` |
+
+A task is a small folder under `tasks/<sdk>/` (see [tasks/README.md](tasks/README.md)):
+
+```text
+tasks/nvflare/convert-pytorch/
+├── task.toml      which SDK, where the starting project is, check settings
+├── prompt.md      the prompt, given to the agent as written
+└── tests/         optional extra checks for this task
+```
+
+```toml
+# tasks/nvflare/convert-pytorch/task.toml
+sdk = "nvflare"
+source = { sdk_path = "examples/hello-world/agent-skills/pytorch-conversion/source" }  # or: source = "./my-project"
+
+[checks]
+sites = 2
+rounds = 2
+```
+
+**2. Ad hoc with `pair`**, for trying a prompt on a project without creating a
+task:
+
+```bash
+bin/run.sh pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check sites=3
+```
+
+In both cases the agent works in `/workspace`, with your project at
+`./source`. Write the prompt as a user would, without mentioning the skills.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs no agent and only the baseline arm, to check the setup) |
+| `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
+| `--attempts N` | 1 | Attempts per arm; use 3 or more for decisions |
+| `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
+| `--concurrent N` | 2 | Trials run at the same time per arm |
+| `--check KEY=VALUE` | from the task | Override a check setting, e.g. `--check rounds=3` |
+| `--ref REF` | SDK profile default | SDK revision to build and test |
+| `--sdk-repo PATH` | SDK profile default | SDK checkout to build from (or set `SDK_REPO`) |
+
+## Output
+
+```text
+jobs/20261206_153000-convert-pytorch-claude/
+├── report.md          the comparison (re-create with: python3 -m skill_uplift report <folder>)
+├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
+├── task_input.json    which task input or pair produced it
+├── sdk.lock.json      SDK revision, wheel hashes, skill list
+├── baseline/          one folder per trial: result, agent logs, verifier checks and evidence
+└── with_skills/
+```
+
+`report.md` shows, for each arm: the success rate of each check, agent time,
+tokens, cost, and errors, followed by a one-line summary of every trial. Use
+`harbor view jobs/` to browse trials and agent conversations.
+
+## Repository layout
+
+The repository keeps three things apart: the tool, what you ask it to run, and
+what each run produces.
+
+```text
+skill_uplift/         tool: engine (SDK builds, task generation, report)
+sdks/<name>/          tool: one plugin per SDK
+  profile.toml          how to build the SDK and where its skills are
+  template/             Harbor task template: Dockerfile, verifier, default settings
+  plugin.py             report labels and per-trial summaries
+bin/                  run.sh, prepare-sdk.sh, credential discovery
+
+tasks/<sdk>/<task>/   inputs: the task catalog (read only during runs)
+
+.cache/sdk/           produced: SDK builds, one per revision (git-ignored)
+jobs/                 produced: one folder per run (git-ignored)
 ```
 
 ## Requirements
 
-- Docker, Python 3.11+, `uv`
+- Docker, Python 3.11+, and `uv`
 - Harbor 0.27.0
-- The SDK source or wheels named by its profile. For NVFLARE: a checkout at
-  `~/projects/NVFlare`, or pass `--sdk-repo PATH` / set `SDK_REPO`.
-- A signed-in Claude Code and/or Codex on the host. Credentials are discovered
-  the same way as in agent-skills-bench (`bin/lib/credentials.sh`), so no extra
-  setup is needed:
-  - Claude Code: `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` if set, else
-    the macOS Keychain (API-key or subscription login), `~/.claude.json`, or
-    `~/.claude/.credentials.json`
-  - Codex: `~/.codex/auth.json` (ChatGPT sign-in) or `OPENAI_API_KEY`, plus
-    `~/.codex/config.toml` and the ChatGPT workspace policy caches
-- Model: the agent CLI default unless `--model` is given (Codex: `model` in
-  `~/.codex/config.toml`).
+- For each SDK, its source checkout or wheels, as named in `sdks/<name>/profile.toml`
+- Claude Code and/or Codex signed in on this machine:
+  - Claude Code: an API-key or subscription login (macOS Keychain, `~/.claude.json`,
+    or `~/.claude/.credentials.json`), or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`
+  - Codex: `codex login` (`~/.codex/auth.json`) or `OPENAI_API_KEY`; your
+    `~/.codex/config.toml` settings apply
 
-## Commands
+## Status
 
-| Command | What it does |
-|---|---|
-| `bin/prepare-sdk.sh --sdk NAME [--ref REF] [--sdk-repo PATH]` | Build or collect the SDK's wheels and skills, write `lock.json`, stage the SDK's tasks |
-| `bin/run.sh --sdk NAME [--task T] [--agent claude\|codex] [--model M] [--attempts N] [--env docker\|daytona\|…]` | Run the task as two Harbor jobs, `baseline` and `with_skills`, into `jobs/<stamp>-<sdk>-<task>-<agent>/` |
-| `python3 -m skill_uplift report RUN_DIR` | Compare the two arms; resolves the SDK's report plugin from the run's `sdk.lock.json` |
+Early. Building the NVFLARE SDK, generating tasks, credential discovery, the
+verifier, and the outcome report work. Not yet done:
 
-## Layout
-
-```text
-bin/
-  prepare-sdk.sh        SDK preparation (wraps `python3 -m skill_uplift prepare`)
-  run.sh                paired Harbor runs
-  lib/credentials.sh    agent credential discovery (same as agent-skills-bench)
-skill_uplift/           SDK-neutral engine
-  sdk.py                profile loading, SDK build/collect, task staging, lock files
-  plugins.py            report-plugin resolution by recorded SDK id
-  loaders/harbor.py     Harbor job output -> TrialEvidence (the only Harbor-layout code)
-  report.py             baseline vs with-skills comparison
-  agents/codex.py       Harbor's Codex agent + ChatGPT workspace policy caches
-sdks/<name>/            one plugin per SDK
-  profile.toml          source, build, skills location, default task
-  plugin.py             optional report labels and per-trial summaries
-  tasks/<task>/         Harbor tasks (task.toml, instruction.md, environment/, tests/)
-docs/                   design, architecture, adding an SDK
-jobs/                   run output (git-ignored)
-```
+- validated paired runs with Claude Code and Codex
+- the detailed "why" analysis (for example, which step a slower run spent its time on)
+- a ship/keep rule with confidence intervals across repeated attempts
+- federated statistics tasks with ground-truth checks, and a second SDK
 
 ## Documentation
 
-- [Design](docs/design.md): goals, decisions, relation to agent-skills-bench and Harbor, roadmap
-- [Architecture](docs/architecture.md): components, contracts, data flow, run folder layout
-- [Adding an SDK](docs/adding-an-sdk.md): writing a profile, a task, a verifier, and a report plugin
+- [Design](docs/design.md): goals, decisions, roadmap
+- [Architecture](docs/architecture.md): components, task generation, run folder format
+- [Adding an SDK](docs/adding-an-sdk.md): profile, task template, verifier, report plugin
+
+skill-uplift is the Harbor-based successor to
+[agent-skills-bench](https://github.com/chesterxgchen/agent-skills-bench).
 
 ## License
 
