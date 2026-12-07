@@ -869,6 +869,9 @@ def html_report(
 
 
 def write_reports(root: Path, title: str) -> dict[str, Any]:
+    from skill_uplift.runlock import assert_may_write
+
+    assert_may_write(root)  # skill-uplift: under the run lock
     rows = collect_runs(root)
     insight_runs = runs_by_mode_for_insights(root, rows)
     # Resolve the plugin + context once and thread it through every renderer

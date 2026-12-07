@@ -67,6 +67,11 @@ class ScenarioCompilation:
 
     def write(self, output_dir: str | Path) -> "ScenarioCompilation":
         path = Path(output_dir)
+        # skill-uplift: a new result tree is never created inside a run's RUN/bench/
+        # (every command that compiles a scenario or pair writes through here).
+        from skill_uplift.runlock import refuse_managed_destination
+
+        refuse_managed_destination(path, "A scenario result root")
         path.mkdir(parents=True, exist_ok=True)
         materialized = self.materialized(path)
         write_json(path / "scenario.json", materialized.scenario)

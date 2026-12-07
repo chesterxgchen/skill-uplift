@@ -351,3 +351,47 @@ def test_insights_collect_evidence_under_the_source_runs_lock(tmp_path, monkeypa
     monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run / "bench")])
     benchmark_insights.main()
     assert held == [True]
+
+
+# ---------- write discipline for RUN/bench ----------
+
+
+def test_no_new_result_tree_inside_a_runs_report(tmp_path):
+    from skill_uplift.analysis.harness.scenario_run_plan import ScenarioCompilation
+
+    run = _managed_run(tmp_path)
+    plan = (run / "bench" / "run_plan.json").read_text()
+    with pytest.raises(SystemExit, match="must not be inside"):
+        ScenarioCompilation(scenario={}, run_plan={"entries": []}).write(run / "bench")  # the scenario compiler's writer
+    assert (run / "bench" / "run_plan.json").read_text() == plan
+
+
+def test_report_writes_need_the_run_lock_in_this_thread(tmp_path):
+    import threading
+
+    from skill_uplift.analysis.harness.common import write_json_atomic
+    from skill_uplift.runlock import UnlockedWrite, run_lock
+
+    run = _managed_run(tmp_path)
+    target = run / "bench" / "records" / "x.json"
+    with pytest.raises(UnlockedWrite):
+        write_json_atomic(target, {})  # any copied command writing without the lock
+    write_json_atomic(tmp_path / "elsewhere" / "x.json", {})  # outside a run's report: unrestricted
+    other_thread = []
+    with run_lock(run, "test"):
+        write_json_atomic(target, {"ok": 1})
+        thread = threading.Thread(target=lambda: _try_write(write_json_atomic, target, other_thread))
+        thread.start()
+        thread.join(10)
+    assert json.loads(target.read_text()) == {"ok": 1}
+    assert other_thread == ["refused"]  # holding the lock in one thread does not license another
+
+
+def _try_write(writer, target, outcome):
+    from skill_uplift.runlock import UnlockedWrite
+
+    try:
+        writer(target, {"other": 1})
+        outcome.append("written")
+    except UnlockedWrite:
+        outcome.append("refused")

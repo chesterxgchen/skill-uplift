@@ -921,7 +921,11 @@ def benchmark_report(root: Path, runs: dict[str, RunEvidence | dict[str, Any]]) 
     # Merge any plugin-contributed sections into the generic skeleton (E1b). The flat/null
     # SDK contributes none -> pure concatenation -> byte-identical.
     lines = _compose_report(generic_blocks, plugin.sections(cmp, ctx.evidence))
-    return "\n".join(lines) + "\n"
+    # skill-uplift: later attempts' diagnostics, so every render (a rebuild, a
+    # refresh by `host.runner report`, diagnostics) keeps them.
+    from skill_uplift.diagnostics import attempt_diagnostics_section
+
+    return "\n".join(lines) + "\n" + attempt_diagnostics_section(Path(root))
 
 
 def main() -> None:

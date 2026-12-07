@@ -267,14 +267,6 @@ def attempt_diagnostics_section(result_root: Path) -> str:
     return "\n## Diagnostics for other attempts\n\nThe sections above show each arm's first attempt; these are the agent-driven diagnostics of the others.\n\n" + "\n".join(lines) + "\n"
 
 
-def append_attempt_diagnostics(result_root: Path) -> None:
-    """Add the other attempts' diagnostics to benchmark_insights.md after a render."""
-    insights = result_root / "benchmark_insights.md"
-    section = attempt_diagnostics_section(result_root)
-    if section and insights.is_file() and not insights.is_symlink():
-        insights.write_text(insights.read_text().rstrip("\n") + "\n" + section)
-
-
 def _secrets(agent: str) -> list[str]:
     return [os.environ[name] for name in CREDENTIAL_ENV[agent] if len(os.environ.get(name, "")) >= 16]
 
@@ -357,7 +349,6 @@ def _diagnose(run_dir: Path, agent: str) -> Path:
         redact_credentials(result_root, agent)
         status("failed", error=message)
         write_benchmark_reports(result_root)  # rendered with the DIAGNOSTICS FAILED state
-        append_attempt_diagnostics(result_root)
         raise SystemExit(redact(f"Diagnostics failed: {message}", agent))
 
     result = {"agent": agent}
@@ -382,6 +373,5 @@ def _diagnose(run_dir: Path, agent: str) -> Path:
     rendered = write_benchmark_reports(result_root)
     if any(code != 0 for code in rendered.values()):
         fail(f"report rendering failed: {rendered}")
-    append_attempt_diagnostics(result_root)
     status("done")
     return result_root

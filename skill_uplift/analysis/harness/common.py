@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from skill_uplift.runlock import assert_may_write as _assert_may_write  # noqa: E402
+
 DEFAULT_PREWARM_INSTALL_TIMEOUT_SECONDS = 3600
 
 
@@ -102,6 +104,7 @@ def write_json(path: str | Path, value: Any) -> None:
 
 def write_json_atomic(path: str | Path, value: Any) -> None:
     target = Path(path)
+    _assert_may_write(target)  # skill-uplift: a run's RUN/bench/ is written only under its lock
     target.parent.mkdir(parents=True, exist_ok=True)
     fd = None
     tmp_path = None
