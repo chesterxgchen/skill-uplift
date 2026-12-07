@@ -95,12 +95,12 @@ def test_custom_aggregator_defined_and_used(train, tmp_path):
         "class Helper:\n    pass\n"
     )
     delta = {"created": ["source/aggr.py"], "modified": []}
-    assert train.aggregator_classes(delta) == ["MeanAggregator"]
+    assert train.aggregator_classes(delta) == ["aggr.MeanAggregator"]
     used, unused = tmp_path / "sim-used", tmp_path / "sim-default"
     _server_config(used, "aggr.MeanAggregator")
     _server_config(unused, "nvflare.app_common.aggregators.intime_accumulate_model_aggregator.InTimeAccumulateWeightedAggregator")
-    assert train.server_configs_naming(used, ["MeanAggregator"])
-    assert not train.server_configs_naming(unused, ["MeanAggregator"])
+    assert train.server_configs_naming(used, ["aggr.MeanAggregator"])
+    assert not train.server_configs_naming(unused, ["aggr.MeanAggregator"])
 
 
 def test_no_aggregator_class_means_no_custom_aggregator(train):
@@ -163,9 +163,9 @@ def test_registered_but_unused_aggregator_does_not_count(train, tmp_path):
         "components": [],
         "workflows": [{"id": "fedavg", "path": "FedAvg", "args": {"aggregator": {"path": "aggr.MeanAggregator", "args": {}}}}],
     })
-    assert not train.server_configs_naming(unused, ["MeanAggregator"])
-    assert train.server_configs_naming(used, ["MeanAggregator"])
-    assert train.server_configs_naming(nested, ["MeanAggregator"])
+    assert not train.server_configs_naming(unused, ["aggr.MeanAggregator"])
+    assert train.server_configs_naming(used, ["aggr.MeanAggregator"])
+    assert train.server_configs_naming(nested, ["aggr.MeanAggregator"])
 
 
 def _client_config(sim: Path, site: str, config: dict) -> None:
@@ -199,3 +199,113 @@ def test_local_epochs_fall_back_to_agent_code(train, tmp_path):
         (train.WORKSPACE / "source" / "client.py").write_text(code)
         result = train.local_epochs(tmp_path, delta)
         assert result["matches"] is ok and result["source"] == "agent code"
+
+
+def test_exact_split_names_cannot_be_reassigned(fedstats):
+    truth = fedstats.tabular_truth()
+    # valid's numbers reported as "train", train's as "validation".
+    relabeled = _output(
+        {"site-1": {"train": 1, "validation": 2}, "site-2": {"train": 2, "validation": 1}, "Global": {"train": 3, "validation": 3}},
+        {"site-1": {"train": 10.0, "validation": 2.0}, "site-2": {"train": 25.0, "validation": 5.0}, "Global": {"train": 20.0, "validation": 3.0}},
+    )
+    assert not fedstats.check_tabular(relabeled, truth)["correct"]
+
+
+def test_sites_with_different_splits(tmp_path):
+    check = _load("fedstats_splits", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site, files in (("site-1", {"train": "1\n3\n", "valid": "10\n"}), ("site-2", {"train": "5\n", "test": "7\n"})):
+        (tmp_path / site).mkdir()
+        for name, rows in files.items():
+            (tmp_path / site / f"{name}.csv").write_text("age\n" + rows)
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    output = _output(
+        {"site-1": {"train": 2, "valid": 1}, "site-2": {"train": 1, "test": 1}, "Global": {"train": 3, "valid": 1, "test": 1}},
+        {"site-1": {"train": 2.0, "valid": 10.0}, "site-2": {"train": 5.0, "test": 7.0}, "Global": {"train": 3.0, "valid": 10.0, "test": 7.0}},
+    )
+    assert check.check_tabular(output, truth)["correct"]
+
+
+def test_many_renamed_splits_are_matched_quickly(tmp_path):
+    import time
+
+    check = _load("fedstats_many", TEMPLATES / "fedstats" / "tests" / "check.py")
+    splits = [f"part{i:02d}" for i in range(11)]
+    for site in ("site-1", "site-2", "site-3"):
+        (tmp_path / site).mkdir()
+        for i, name in enumerate(splits):
+            rows = "".join(f"{i * 10 + j},{j}\n" for j in range(i + 1))
+            (tmp_path / site / f"{name}.csv").write_text("a,b\n" + rows)
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2", "site-3"], {}
+    truth = check.tabular_truth()
+    renamed = {f"split_{name}": name for name in splits}
+    output = {
+        feature: {
+            stat: {site: {new: values[old] for new, old in renamed.items()} for site, values in stats["by_dataset"][stat].items()}
+            for stat in ("count", "mean")
+        }
+        for feature, stats in truth.items()
+    }
+    start = time.monotonic()
+    assert check.check_tabular(output, truth)["correct"]
+    assert time.monotonic() - start < 1.0
+
+
+def test_epoch_argument_arrays_and_config_precedence(train, tmp_path):
+    train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
+    (train.WORKSPACE / "source" / "helper.py").write_text("LOCAL_EPOCHS = 3\n")
+    delta = {"created": ["source/helper.py"], "modified": []}
+    for args, ok in ((["--epochs", "3"], True), (["--epochs", "1"], False)):
+        sim = tmp_path / f"sim-{args[1]}"
+        _client_config(sim, "site-1", {"executors": [{"executor": {"args": {"script_args": args}}}]})
+        result = train.local_epochs(sim, delta)
+        assert result["matches"] is ok and result["source"] == "client configuration"
+
+
+def test_aggregator_must_be_bound_not_mentioned(train, tmp_path):
+    builtin = "nvflare.app_common.aggregators.intime_accumulate_model_aggregator.InTimeAccumulateWeightedAggregator"
+    cases = {
+        "description": ({"components": [{"id": "aggregator", "path": builtin}], "workflows": [{"id": "w", "args": {"aggregator_id": "aggregator", "description": "uses aggr.MeanAggregator"}}]}, False),
+        "task named like a component": ({"components": [{"id": "train", "path": "aggr.MeanAggregator"}, {"id": "aggregator", "path": builtin}], "workflows": [{"id": "w", "args": {"aggregator_id": "aggregator", "train_task_name": "train"}}]}, False),
+        "other module, same class name": ({"components": [{"id": "aggregator", "path": "other.MeanAggregator"}], "workflows": [{"id": "w", "args": {"aggregator_id": "aggregator"}}]}, False),
+        "bound by id": ({"components": [{"id": "agg", "path": "aggr.MeanAggregator"}], "workflows": [{"id": "w", "args": {"aggregator_id": "agg"}}]}, True),
+        "bound inline": ({"components": [], "workflows": [{"id": "w", "args": {"aggregator": {"path": "custom.aggr.MeanAggregator"}}}]}, True),
+    }
+    for name, (config, ok) in cases.items():
+        sim = tmp_path / name.replace(" ", "-")
+        _config_with(sim, config)
+        assert bool(train.server_configs_naming(sim, ["aggr.MeanAggregator"])) is ok, name
+
+
+def _simulation(root: Path, aggregator: str, epochs: str) -> dict:
+    _config_with(root, {"components": [{"id": "agg", "path": aggregator}], "workflows": [{"id": "w", "args": {"aggregator_id": "agg"}}]})
+    for site in ("site-1", "site-2"):
+        _client_config(root, site, {"executors": [{"executor": {"args": {"script_args": f"--epochs {epochs}"}}}]})
+    return {"path": str(root), "completed": True}
+
+
+@pytest.mark.parametrize(
+    "runs, reward, graded",
+    [
+        ([("builtin.Avg", "3"), ("aggr.MeanAggregator", "1")], 0, None),  # each run meets one check only
+        ([("aggr.MeanAggregator", "1"), ("aggr.MeanAggregator", "3")], 1, 1),  # a later run meets both
+    ],
+)
+def test_one_simulation_must_pass_every_check(train, tmp_path, monkeypatch, runs, reward, graded):
+    (train.WORKSPACE / "source" / "aggr.py").write_text("class MeanAggregator(ModelAggregator):\n    pass\n")
+    (train.WORKSPACE / "source" / "job.py").write_text("")
+    sims = [_simulation(tmp_path / f"sim{i}", agg, ep) for i, (agg, ep) in enumerate(runs)]
+    delta = {"created": ["source/aggr.py", "source/job.py"], "modified": [], "deleted": []}
+    monkeypatch.setattr(train, "OUT", tmp_path / "out")
+    monkeypatch.setattr(train, "EXPECTED_SITES", ("site-1", "site-2"))
+    monkeypatch.setattr(train, "EXPECTED_LOCAL_EPOCHS", 3.0)
+    monkeypatch.setattr(train, "CUSTOM_AGGREGATOR", True)
+    monkeypatch.setattr(train, "workspace_delta", lambda: delta)
+    monkeypatch.setattr(train, "find_simulations", lambda: sims)
+    monkeypatch.setattr(train, "copy_evidence", lambda *a: None)
+    train.main()
+    scores = json.loads((tmp_path / "out" / "reward.json").read_text())
+    checks = json.loads((tmp_path / "out" / "checks.json").read_text())
+    assert scores["reward"] == reward
+    if graded is not None:
+        assert checks["graded_simulation"] == sims[graded]["path"]
