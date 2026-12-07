@@ -21,11 +21,12 @@ changes, and quality gate.
 """
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from skill_uplift.adapters.bench import _codex_times, arm_trials, build_result_root, has_agent_events
+from skill_uplift.adapters.bench import _codex_times, arm_trials, build_result_root, has_agent_events, write_agent_events
 
 T0 = "2026-12-06T22:00:00.000Z"
 
@@ -215,6 +216,62 @@ def test_linked_trials_do_not_count(tmp_path: Path, link_arm: bool):
 
     assert not arm_trials(run, "baseline")
     assert not has_agent_events(run)
+
+
+@pytest.mark.parametrize("agent,stream_name", [("claude", "claude-code.txt"), ("codex", "codex.txt")])
+@pytest.mark.parametrize("link_agent_dir", [True, False])
+def test_linked_agent_streams_are_ignored(tmp_path: Path, agent: str, stream_name: str, link_agent_dir: bool):
+    trial = tmp_path / "trial"
+    agent_dir = trial / "agent"
+    agent_dir.mkdir(parents=True)
+    stream = agent_dir / stream_name
+    stream.write_text(json.dumps({"type": "result", "result": "example"}) + "\nexample stderr\n")
+    path = agent_dir if link_agent_dir else stream
+    outside = path.rename(tmp_path / "outside")
+    path.symlink_to(outside, target_is_directory=link_agent_dir)
+    record = tmp_path / "record"
+    record.mkdir()
+
+    info = write_agent_events(agent, trial, record, None, None)
+
+    assert info == {"event_count": 0, "timestamped_from_agent_logs": 0, "stderr_lines": 0}
+    for name in ("agent_events.jsonl", "agent_stderr.txt", "agent_last_message.txt"):
+        assert (record / name).read_text() == ""
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("link_at", ["none", "sessions", "subdirectory", "file"])
+def test_agent_timestamp_logs_must_be_regular_paths(tmp_path: Path, agent: str, link_at: str):
+    trial = tmp_path / "trial"
+    agent_dir = trial / "agent"
+    sessions = agent_dir / "sessions"
+    if agent == "claude":
+        stream_name = "claude-code.txt"
+        event = {"type": "result", "subtype": "success", "result": "Done", "uuid": "event-id"}
+        log = sessions / "projects" / "workspace" / "session.jsonl"
+        entry = {"uuid": "event-id", "timestamp": _ts(5)}
+    else:
+        stream_name = "codex.txt"
+        event = {"type": "thread.started", "thread_id": "fixture"}
+        log = sessions / "2026" / "12" / "06" / "rollout-example.jsonl"
+        entry = {"type": "session_meta", "timestamp": _ts(5)}
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps(entry) + "\n")
+    (agent_dir / stream_name).write_text(json.dumps(event) + "\n")
+    if link_at != "none":
+        path = {"sessions": sessions, "subdirectory": log.parent, "file": log}[link_at]
+        outside = path.rename(tmp_path / "outside")
+        path.symlink_to(outside, target_is_directory=link_at != "file")
+    record = tmp_path / "record"
+    record.mkdir()
+    start = datetime.fromisoformat(T0.replace("Z", "+00:00"))
+
+    info = write_agent_events(agent, trial, record, start, None)
+
+    assert info["event_count"] == 1
+    assert info["timestamped_from_agent_logs"] == int(link_at == "none")
+    event_record = json.loads((record / "agent_events.jsonl").read_text())
+    assert event_record["harness_timestamp"] == (_ts(5) if link_at == "none" else T0)
 
 
 def test_repeats_map_attempts_and_give_pass_at_k(run_dir: Path):

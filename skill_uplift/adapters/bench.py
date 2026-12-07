@@ -28,12 +28,17 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-from skill_uplift.analysis.harness.artifacts import capture_workspace_delta, write_workspace_baseline
-from types import SimpleNamespace
+from skill_uplift.analysis.harness.artifacts import (
+    capture_workspace_delta,
+    iter_files_no_symlink_dirs,
+    write_workspace_baseline,
+)
 
 from skill_uplift.analysis.harness.host.build import resolve_and_stage_evaluation_criteria
 from skill_uplift.analysis.harness.host.common import HostCliOptions
@@ -144,9 +149,22 @@ def _fill_timestamps(times: list[datetime | None], start: datetime | None, end: 
     return [value or fallback for value in filled]
 
 
+def _session_logs(agent_dir: Path, folder: str, pattern: str, *, depth: int | None = None) -> Iterator[Path]:
+    root = _unlinked_path(agent_dir, folder)
+    if root is None or not root.is_dir():
+        return
+    for path in sorted(iter_files_no_symlink_dirs(root)):
+        rel = path.relative_to(root)
+        if not rel.match(pattern) or (depth is not None and len(rel.parts) != depth):
+            continue
+        log = _unlinked_path(root, rel.as_posix())
+        if log is not None and log.is_file():
+            yield log
+
+
 def _claude_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
     by_uuid: dict[str, datetime] = {}
-    for session in sorted((agent_dir / "sessions" / "projects").glob("*/*.jsonl")):
+    for session in _session_logs(agent_dir, "sessions/projects", "*.jsonl", depth=2):
         for line in session.read_text(errors="replace").splitlines():
             try:
                 entry = json.loads(line)
@@ -171,7 +189,7 @@ def _codex_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
     completed: dict[str, list[datetime]] = {kind: [] for kind in _CODEX_ROLLOUT_KINDS.values()}
     tool_calls: list[datetime] = []
     session_start = session_end = None
-    for rollout in sorted((agent_dir / "sessions").rglob("rollout-*.jsonl")):
+    for rollout in _session_logs(agent_dir, "sessions", "rollout-*.jsonl"):
         for line in rollout.read_text(errors="replace").splitlines():
             try:
                 entry = json.loads(line)
@@ -219,10 +237,15 @@ def _codex_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
 
 
 def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: datetime | None, end: datetime | None) -> dict:
-    agent_dir = trial_dir / "agent"
-    stream = agent_dir / ("claude-code.txt" if agent == "claude" else "codex.txt")
-    events, stderr = _split_stream(stream)
-    raw_times = _claude_times(events, agent_dir) if agent == "claude" else _codex_times(events, agent_dir)
+    events, stderr, raw_times = [], [], []
+    agent_dir = _unlinked_path(trial_dir, "agent")
+    if agent_dir is not None:
+        stream = _unlinked_path(agent_dir, "claude-code.txt" if agent == "claude" else "codex.txt")
+        if stream is not None:
+            events, stderr = _split_stream(stream)
+        if events:
+            timestamp_events = _claude_times if agent == "claude" else _codex_times
+            raw_times = timestamp_events(events, agent_dir)
     known = sum(1 for t in raw_times if t is not None)
     times = _fill_timestamps(raw_times, start, end)
     # agent-skills-bench normalizes each line at capture time (event_type,
