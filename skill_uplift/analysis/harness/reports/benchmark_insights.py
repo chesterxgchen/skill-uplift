@@ -134,6 +134,11 @@ from .insights._structure import (
 from .insights._why import *  # noqa: F401,F403
 from .insights._why import cost_comparison_section, why_section
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+
+
 
 def _compact_overall_status(status: str) -> str:
     if status.startswith("needs review"):
@@ -926,5 +931,6 @@ def main() -> None:
     args = parser.parse_args()
     runs = collect_benchmark_runs(args.root)
     output = args.output or args.root / "benchmark_insights.md"
-    output.write_text(benchmark_report(args.root, runs), encoding="utf-8")
-    print(output)
+    with _report_lock(output, "writing benchmark_insights.md"):
+        output.write_text(benchmark_report(args.root, runs), encoding="utf-8")
+        print(output)

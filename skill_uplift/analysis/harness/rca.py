@@ -82,6 +82,11 @@ from .reports._events import event_timeline_from_text, terminal_failure_anchor
 from .reports._loader import CAPTURE_STATE_COMPLETE, capture_state_for_mode, mode_dir_for_benchmark
 from .reports._text import sanitize_agent_markdown
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+
+
 MAX_INVESTIGATION_STEPS = 8
 MAX_INVESTIGATION_STEPS_CAP = 24
 # No IDLE timeout, ever. An agent step (investigation or code evaluation) does
@@ -1535,38 +1540,39 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip regenerating benchmark_insights.md after the investigation.",
     )
     args = parser.parse_args(argv)
-    agent_name, invoker = resolve_invoker(args.agent, sandbox=args.sandbox)
-    try:
-        if args.resynthesize:
-            report_path = resynthesize_report(
-                args.result_root,
-                args.mode,
-                invoker,
-                topic=args.topic,
-                agent_name=agent_name,
-                run_id=args.run_id,
-            )
-        else:
-            report_path = run_investigation(
-                args.result_root,
-                args.mode,
-                invoker,
-                topic=args.topic,
-                question=args.question,
-                max_steps=args.max_steps,
-                agent_name=agent_name,
-                run_id=args.run_id,
-            )
-    except AgentInvocationError as error:
-        print(error, file=sys.stderr)
-        return 1
-    if report_path is None:
-        return 1
-    print(report_path)
-    if not args.no_report_refresh:
-        _regenerate_reports(args.result_root)
-        print(args.result_root / "benchmark_insights.md")
-    return 0
+    with _report_lock(args.result_root, "running an RCA investigation"):
+        agent_name, invoker = resolve_invoker(args.agent, sandbox=args.sandbox)
+        try:
+            if args.resynthesize:
+                report_path = resynthesize_report(
+                    args.result_root,
+                    args.mode,
+                    invoker,
+                    topic=args.topic,
+                    agent_name=agent_name,
+                    run_id=args.run_id,
+                )
+            else:
+                report_path = run_investigation(
+                    args.result_root,
+                    args.mode,
+                    invoker,
+                    topic=args.topic,
+                    question=args.question,
+                    max_steps=args.max_steps,
+                    agent_name=agent_name,
+                    run_id=args.run_id,
+                )
+        except AgentInvocationError as error:
+            print(error, file=sys.stderr)
+            return 1
+        if report_path is None:
+            return 1
+        print(report_path)
+        if not args.no_report_refresh:
+            _regenerate_reports(args.result_root)
+            print(args.result_root / "benchmark_insights.md")
+        return 0
 
 
 if __name__ == "__main__":
