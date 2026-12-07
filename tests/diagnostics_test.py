@@ -819,3 +819,16 @@ def test_a_link_to_a_run_is_the_same_run_for_the_lock(tmp_path):
     with run_lock(alias, "test"):
         write_report_file(run / "bench" / "benchmark_insights.md", "locked\n")
     assert (run / "bench" / "benchmark_insights.md").read_text() == "locked\n"
+
+
+def test_a_run_inside_another_runs_report_cannot_be_locked(tmp_path):
+    from skill_uplift.runlock import run_lock
+
+    outer = _managed_run(tmp_path)
+    nested = _managed_run(outer / "bench")
+    with pytest.raises(SystemExit, match="inside the full report"):
+        with run_lock(nested, "running claude diagnostics"):
+            pass
+    assert not (nested / ".skill-uplift.lock").exists()
+    with run_lock(outer, "rebuild"):  # the enclosing run is unaffected
+        pass
