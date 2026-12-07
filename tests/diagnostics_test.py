@@ -627,3 +627,40 @@ def test_a_new_status_file_is_private(tmp_path):
     finally:
         os.umask(old_umask)
     assert stat.S_IMODE((tmp_path / "bench" / "diagnostics_status.json").stat().st_mode) == 0o600
+
+
+def test_a_failed_temp_file_setup_leaves_no_file_or_descriptor(tmp_path, monkeypatch):
+    from skill_uplift import runlock
+
+    target = tmp_path / "report.md"
+    target.write_text("old\n")
+    opened = []
+    real_open = os.open
+
+    def recording_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def failing_fchmod(fd, mode):
+        raise OSError("injected")
+
+    monkeypatch.setattr(runlock.os, "open", recording_open)
+    monkeypatch.setattr(runlock.os, "fchmod", failing_fchmod)
+    with pytest.raises(OSError, match="injected"):
+        runlock.replacement_temp(target)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["report.md"]
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+def test_a_failed_status_write_leaves_no_temp_file(tmp_path, monkeypatch):
+    def failing_replace(src, dst):
+        raise OSError("injected")
+
+    (tmp_path / "bench").mkdir()
+    monkeypatch.setattr(diagnostics.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="injected"):
+        diagnostics._write_status(tmp_path / "bench", {"status": "running"})
+    assert list((tmp_path / "bench").iterdir()) == []
