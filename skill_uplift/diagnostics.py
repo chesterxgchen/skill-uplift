@@ -230,7 +230,11 @@ def _contained_record(result_root: Path, record: str) -> Path | None:
 def attempt_diagnostics_section(result_root: Path) -> str:
     """Markdown listing the diagnostics of every attempt after the first of each
     arm (the full report's sections show each arm's first run)."""
-    plan = json.loads((result_root / "run_plan.json").read_text()) if (result_root / "run_plan.json").is_file() else {}
+    from skill_uplift.analysis.harness.common import load_json
+
+    plan = load_json(result_root / "run_plan.json", {}) or {}  # unreadable plan: no footer
+    if not isinstance(plan, dict) or not isinstance(plan.get("entries"), list):
+        return ""
     first_seen, lines = set(), []
     for entry in plan.get("entries") or []:
         mode, record = str(entry.get("mode")), entry.get("record_dir")
