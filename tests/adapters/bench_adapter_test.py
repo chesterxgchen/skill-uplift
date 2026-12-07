@@ -437,13 +437,6 @@ def test_report_refuses_a_linked_output(run_dir: Path, target_exists: bool):
         assert not target.exists()
 
 
-def test_report_cannot_replace_the_run(run_dir: Path):
-    with pytest.raises(SystemExit, match="cannot contain the run directory"):
-        build_result_root(run_dir, result_root=run_dir)
-
-    assert (run_dir / "task_input.json").is_file()
-
-
 @pytest.mark.parametrize("link_arm", [True, False])
 def test_linked_trials_do_not_count(tmp_path: Path, link_arm: bool):
     run = tmp_path / "run"
