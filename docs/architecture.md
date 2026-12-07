@@ -296,7 +296,9 @@ spec and report plugin currently live in
 root; with `SKILL_UPLIFT_DIAGNOSTICS=1`, `bin/run.sh` starts it in the background
 after a Claude or Codex run. It is opt-in because an investigator agent reads
 evidence written by the agent under test, with the investigator's API key.
-Each trial is investigated with its own peer (attempt k of each arm), and
+Each trial is investigated with its own peer (attempt k of each arm) and has its
+code quality evaluated; the full report's sections show each arm's first
+attempt, and a "Diagnostics for other attempts" list links the rest. And
 `bench/diagnostics_status.json` is `done` only when every step succeeded and
 the final reports are written (otherwise `failed`, listing each failure).
 Diagnostics already on disk are kept when the report is rebuilt.

@@ -134,19 +134,41 @@ def run_root_cause_analysis(result_root: Path, invoker, agent: str) -> dict:
     return outcome
 
 
+def _capture_complete(result_root: Path, record_dir: Path) -> bool:
+    from skill_uplift.analysis.harness.common import load_json
+    from skill_uplift.analysis.harness.reports._loader import CAPTURE_STATE_COMPLETE, capture_state_for_mode
+
+    mode = record_dir.name.removeprefix("mode=")
+    record = load_json(record_dir / "benchmark_record.json", None)
+    if not isinstance(record, dict) or not record:
+        record = load_json(record_dir / "records" / f"{mode}_record.json", {}) or {}
+    state, _reason = capture_state_for_mode(
+        record_dir,
+        summary=load_json(record_dir / "run_summary.json", {}) or {},
+        record=record,
+        container_exit=load_json(record_dir / "container_exit_code.json", {}) or {},
+    )
+    return state == CAPTURE_STATE_COMPLETE
+
+
 def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
-    """Code-quality evaluation of each arm with SDK criteria; assessments already on disk are kept."""
-    from skill_uplift.analysis.harness.code_eval import evaluate_code_quality
-    from skill_uplift.analysis.harness.host.runner import _mode_has_code_quality_assessment
+    """Code-quality evaluation of every trial (each attempt of each arm) against
+    the SDK criteria; assessments already on disk are kept."""
+    from skill_uplift.analysis.harness.code_eval import ASSESSMENT_FILENAME, evaluate_code_quality
     from skill_uplift.analysis.harness.reports.benchmark_insights import _as_run_evidence, collect_benchmark_runs
     from skill_uplift.analysis.harness.sdks.report_registry import resolve_from_result_root
 
     outcome = {"evaluated": [], "failed": []}
     plugin = resolve_from_result_root(result_root)
-    for mode, bundle in collect_benchmark_runs(result_root).items():
-        if not bundle.get("available") or bundle.get("capture_state") != "complete":
+    bundles = collect_benchmark_runs(result_root)
+    plan = json.loads((result_root / "run_plan.json").read_text())
+    for entry in plan.get("entries") or []:
+        mode, run_id, record = str(entry.get("mode")), str(entry.get("run_id") or ""), entry.get("record_dir")
+        bundle = bundles.get(mode) or {}
+        record_dir = result_root / str(record or "")
+        if not record or not bundle.get("available") or not _capture_complete(result_root, record_dir):
             continue
-        if _mode_has_code_quality_assessment(result_root, mode):
+        if (record_dir / ASSESSMENT_FILENAME).is_file():
             continue
         try:
             criteria = plugin.code_quality_criteria(_as_run_evidence(bundle))
@@ -154,17 +176,68 @@ def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
             criteria = []
         if not criteria:
             continue
-        print(f"Code quality {mode} ({len(criteria)} criteria) ...", flush=True)
+        label = f"{run_id or mode} ({mode})"
+        print(f"Code quality {label}, {len(criteria)} criteria ...", flush=True)
         try:
             if evaluate_code_quality(
-                result_root, mode, invoker, criteria, agent_name=agent, task=str(bundle.get("evaluation_task") or "")
+                result_root,
+                mode,
+                invoker,
+                criteria,
+                agent_name=agent,
+                task=str(bundle.get("evaluation_task") or ""),
+                mode_dir=record_dir,
             ):
-                outcome["evaluated"].append(mode)
+                outcome["evaluated"].append(label)
             else:  # criteria were given, so no assessment means no usable verdicts
-                outcome["failed"].append(f"{mode}: the evaluator returned no usable verdicts")
+                outcome["failed"].append(f"{label}: the evaluator returned no usable verdicts")
         except Exception as exc:
-            outcome["failed"].append(f"{mode}: {type(exc).__name__}: {exc}")
+            outcome["failed"].append(f"{label}: {type(exc).__name__}: {exc}")
     return outcome
+
+
+def attempt_diagnostics_section(result_root: Path) -> str:
+    """Markdown listing the diagnostics of every attempt after the first of each
+    arm (the full report's sections show each arm's first run)."""
+    plan = json.loads((result_root / "run_plan.json").read_text()) if (result_root / "run_plan.json").is_file() else {}
+    first_seen, lines = set(), []
+    for entry in plan.get("entries") or []:
+        mode, record = str(entry.get("mode")), entry.get("record_dir")
+        if not record or mode not in first_seen:
+            first_seen.add(mode)
+            continue
+        record_dir = result_root / str(record)
+        items = []
+        for report in sorted((record_dir / "rca").glob("rca_report_*.md")) if (record_dir / "rca").is_dir() else []:
+            verdict = ""
+            text = report.read_text(errors="replace").split("### Verdict", 1)
+            if len(text) == 2:
+                verdict = next((line.strip() for line in text[1].splitlines() if line.strip()), "")
+            topic = report.stem.removeprefix("rca_report_")
+            items.append(f"RCA ({topic}): [{report.name}]({report.relative_to(result_root).as_posix()})" + (f" — {verdict}" if verdict else ""))
+        assessment = record_dir / "code_quality_assessment.json"
+        if assessment.is_file():
+            try:
+                verdicts = [str(v.get("verdict")) for v in (json.loads(assessment.read_text()).get("assessments") or {}).values()]
+            except (ValueError, AttributeError):
+                verdicts = []
+            counts = ", ".join(f"{v}: {verdicts.count(v)}" for v in sorted(set(verdicts)))
+            items.append(f"code quality: [{assessment.name}]({assessment.relative_to(result_root).as_posix()})" + (f" ({counts})" if counts else ""))
+        if items:
+            attempt = entry.get("repeat_index") or entry.get("run_id")
+            lines.append(f"- **{mode}, attempt {attempt}** (`{entry.get('run_id')}`)")
+            lines += [f"  - {item}" for item in items]
+    if not lines:
+        return ""
+    return "\n## Diagnostics for other attempts\n\nThe sections above show each arm's first attempt; these are the agent-driven diagnostics of the others.\n\n" + "\n".join(lines) + "\n"
+
+
+def append_attempt_diagnostics(result_root: Path) -> None:
+    """Add the other attempts' diagnostics to benchmark_insights.md after a render."""
+    insights = result_root / "benchmark_insights.md"
+    section = attempt_diagnostics_section(result_root)
+    if section and insights.is_file() and not insights.is_symlink():
+        insights.write_text(insights.read_text().rstrip("\n") + "\n" + section)
 
 
 def _secrets(agent: str) -> list[str]:
@@ -233,6 +306,7 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
         redact_credentials(result_root, agent)
         status("failed", error=message)
         write_benchmark_reports(result_root)  # rendered with the DIAGNOSTICS FAILED state
+        append_attempt_diagnostics(result_root)
         raise SystemExit(redact(f"Diagnostics failed: {message}", agent))
 
     result = {"agent": agent}
@@ -257,5 +331,6 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
     rendered = write_benchmark_reports(result_root)
     if any(code != 0 for code in rendered.values()):
         fail(f"report rendering failed: {rendered}")
+    append_attempt_diagnostics(result_root)
     status("done")
     return result_root
