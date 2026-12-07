@@ -204,4 +204,6 @@ def write_scenario_report(result_root: Path, summary: Mapping[str, Any]) -> None
         lines.append(f"\nSelected winner: `{winner.get('label')}`.")
     else:
         lines.append("\nNo winner selected because no compared label passed the quality gate with timing data.")
-    (reports_dir / "scenario_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from skill_uplift.runlock import write_report_file  # skill-uplift: regular file, lock-checked
+
+    write_report_file(reports_dir / "scenario_report.md", "\n".join(lines) + "\n")

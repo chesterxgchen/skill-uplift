@@ -303,10 +303,21 @@ attempt, and a "Diagnostics for other attempts" list links the rest. And
 the final reports are written (otherwise `failed`, listing each failure).
 Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
 describe the evidence the rebuild replaces; rerun `bin/diagnose.sh RUN` after it.
-A rebuild and diagnostics never run at the same time on one run: each holds
-`RUN/.skill-uplift.lock` (the full report is always `RUN/bench/`), and the
-other stops at once with a message naming it. `report --out` may not point
-inside any run's full report folder.
+**Write discipline for `RUN/bench/`.** A run's full report is written only by a
+thread that holds the run's lock (`RUN/.skill-uplift.lock`,
+`skill_uplift/runlock.py`); a second writer stops at once with a message
+naming the first. The rule is enforced where the writes happen, not per command:
+
+| Layer | Enforcement |
+|---|---|
+| Entry points | the report builder, `bin/diagnose.sh`, and the copied `host.runner report`, RCA, insights, and metrics commands take the lock; the copied `events`, `artifacts`, and `records` commands take the lock of every run their path arguments point into |
+| Shared writers | the JSON writer, report rendering and replay, the RCA output folder, and the metrics writer check that the current thread of the current process holds the lock (`UnlockedWrite` otherwise; a forked child holds nothing), so a command that forgets it fails instead of racing |
+| New result trees | `ScenarioCompilation.write` and the pair cleanup refuse a run's `RUN/bench/` (the copied `scenarios` compiler, `pair`, `scenario`) |
+
+A run's report is recognized by the run layout: a folder named `bench` next to
+the run's `task_input.json`. `report --out` may not point inside one, and
+`bin/diagnose.sh` runs only on a run folder. The insights renderer itself lists
+later attempts' diagnostics, so every render keeps them.
 
 | Step | When | Output in `bench/` |
 |---|---|---|

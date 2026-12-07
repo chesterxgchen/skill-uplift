@@ -65,6 +65,11 @@ from .evidence import RunEvidence, _run_evidence_from_bundle
 from .insights._diagnostics import command_failure_diagnostics_table
 from .insights._structure import run_host_os_display
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+
+
 
 def _insights_context(root: Path, insight_runs: dict[str, Any]) -> ReportContext:
     """Resolve the captured plugin and build the render context (Inversion 3).
@@ -864,6 +869,9 @@ def html_report(
 
 
 def write_reports(root: Path, title: str) -> dict[str, Any]:
+    from skill_uplift.runlock import assert_may_write
+
+    assert_may_write(root)  # skill-uplift: under the run lock
     rows = collect_runs(root)
     insight_runs = runs_by_mode_for_insights(root, rows)
     # Resolve the plugin + context once and thread it through every renderer
@@ -871,8 +879,10 @@ def write_reports(root: Path, title: str) -> dict[str, Any]:
     ctx = _insights_context(root, insight_runs)
     summary = report_summary(root, title, rows, insight_runs, ctx)
     write_json(root / "metrics_report.json", summary)
-    (root / "metrics_report.md").write_text(markdown_report(summary, insight_runs, ctx), encoding="utf-8")
-    (root / "metrics_report.html").write_text(html_report(summary, insight_runs, ctx), encoding="utf-8")
+    from skill_uplift.runlock import write_report_file  # skill-uplift: regular files, lock-checked
+
+    write_report_file(root / "metrics_report.md", markdown_report(summary, insight_runs, ctx))
+    write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx))
     return summary
 
 
@@ -884,8 +894,9 @@ def main() -> None:
         "--plots", action="store_true", help="accepted for compatibility; HTML report is always written"
     )
     args = parser.parse_args()
-    write_reports(args.root, args.title)
-    print(args.root / "metrics_report.html")
+    with _report_lock(args.root, "writing the metrics report"):
+        write_reports(args.root, args.title)
+        print(args.root / "metrics_report.html")
 
 
 if __name__ == "__main__":

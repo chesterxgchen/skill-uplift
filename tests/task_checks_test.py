@@ -138,3 +138,35 @@ def test_materialize_does_not_execute_check_validator_outside_sdk_templates(tmp_
 
     with pytest.raises(SystemExit, match="validator must be inside a local SDK template"):
         tasks.materialize(task, None, tmp_path / "run")
+
+
+def test_materialize_refuses_a_run_inside_another_runs_report(tmp_path, monkeypatch):
+    outer = tmp_path / "outer"
+    (outer / "bench").mkdir(parents=True)
+    (outer / "task_input.json").write_text("{}")
+
+    def no_prepare(*args, **kwargs):
+        raise AssertionError("the SDK must not be prepared for a refused run folder")
+
+    monkeypatch.setattr(tasks, "prepare", no_prepare)
+    monkeypatch.setattr(tasks, "load_profile", no_prepare)
+    task = tasks.TaskInput("demo", "nvflare", "Example", template="fedstats")
+    with pytest.raises(SystemExit, match="must not be inside"):
+        tasks.materialize(task, None, outer / "bench" / "nested")
+    assert sorted(p.name for p in (outer / "bench").iterdir()) == []
+
+
+def test_materialize_refuses_a_case_alias_of_a_report_that_does_not_exist_yet(tmp_path, monkeypatch):
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (outer / "task_input.json").write_text("{}")
+
+    def no_prepare(*args, **kwargs):
+        raise AssertionError("the SDK must not be prepared for a refused run folder")
+
+    monkeypatch.setattr(tasks, "prepare", no_prepare)
+    monkeypatch.setattr(tasks, "load_profile", no_prepare)
+    task = tasks.TaskInput("demo", "nvflare", "Example", template="fedstats")
+    with pytest.raises(SystemExit, match="must not be inside"):
+        tasks.materialize(task, None, outer / "BENCH" / "nested")
+    assert sorted(p.name for p in outer.iterdir()) == ["task_input.json"]

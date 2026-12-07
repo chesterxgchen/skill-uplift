@@ -1084,52 +1084,56 @@ def main() -> None:
     finalize.add_argument("epochs", nargs=14, type=int)
 
     args = parser.parse_args()
-    if args.command == "synthesize":
-        synthesize_agent_record(
-            AgentRecordSynthesisInputs(
-                agent_record_path=args.agent_record,
-                records_dir=args.records_dir,
-                events_path=args.events_path,
-                usage_path=args.usage_path,
-                activity_path=args.activity_path,
-                last_message_path=args.last_message_path,
-                input_dir=args.input_dir,
-                mode=args.mode,
-                elapsed_seconds=args.elapsed_seconds,
-                agent_exit=args.agent_exit,
-                skills_enabled=bool_from_text(args.skills_enabled),
-                skill_run_mode=args.skill_run_mode,
-                agent=args.agent,
-                agent_model=args.agent_model,
-                run_start_time_ns=args.run_start_time_ns,
-                workspace_delta_manifest_path=args.workspace_delta_manifest,
-                input_delta_manifest_path=args.input_delta_manifest,
-                prompt_path=args.prompt,
+    # skill-uplift: hold the lock of any run whose RUN/bench/ a path argument points into.
+    from skill_uplift.runlock import command_lock
+
+    with command_lock(vars(args).values(), "writing run records"):
+        if args.command == "synthesize":
+            synthesize_agent_record(
+                AgentRecordSynthesisInputs(
+                    agent_record_path=args.agent_record,
+                    records_dir=args.records_dir,
+                    events_path=args.events_path,
+                    usage_path=args.usage_path,
+                    activity_path=args.activity_path,
+                    last_message_path=args.last_message_path,
+                    input_dir=args.input_dir,
+                    mode=args.mode,
+                    elapsed_seconds=args.elapsed_seconds,
+                    agent_exit=args.agent_exit,
+                    skills_enabled=bool_from_text(args.skills_enabled),
+                    skill_run_mode=args.skill_run_mode,
+                    agent=args.agent,
+                    agent_model=args.agent_model,
+                    run_start_time_ns=args.run_start_time_ns,
+                    workspace_delta_manifest_path=args.workspace_delta_manifest,
+                    input_delta_manifest_path=args.input_delta_manifest,
+                    prompt_path=args.prompt,
+                )
             )
-        )
-    elif args.command == "merge":
-        merge_record(
-            args.agent_record,
-            args.final_record,
-            args.usage_path,
-            args.mode,
-            args.elapsed_seconds,
-            args.agent_exit,
-            bool_from_text(args.skills_enabled),
-            args.skill_run_mode,
-            args.agent,
-            args.agent_model,
-        )
-    elif args.command == "summary":
-        write_run_summary(args.final_record, args.summary_path)
-    elif args.command == "finalize":
-        finalize_timing(
-            args.summary_path,
-            args.record_path,
-            args.timing_path,
-            args.activity_path,
-            LifecycleEpochs.from_sequence(args.epochs),
-        )
+        elif args.command == "merge":
+            merge_record(
+                args.agent_record,
+                args.final_record,
+                args.usage_path,
+                args.mode,
+                args.elapsed_seconds,
+                args.agent_exit,
+                bool_from_text(args.skills_enabled),
+                args.skill_run_mode,
+                args.agent,
+                args.agent_model,
+            )
+        elif args.command == "summary":
+            write_run_summary(args.final_record, args.summary_path)
+        elif args.command == "finalize":
+            finalize_timing(
+                args.summary_path,
+                args.record_path,
+                args.timing_path,
+                args.activity_path,
+                LifecycleEpochs.from_sequence(args.epochs),
+            )
 
 
 if __name__ == "__main__":

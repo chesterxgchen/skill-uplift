@@ -134,6 +134,11 @@ from .insights._structure import (
 from .insights._why import *  # noqa: F401,F403
 from .insights._why import cost_comparison_section, why_section
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+
+
 
 def _compact_overall_status(status: str) -> str:
     if status.startswith("needs review"):
@@ -916,7 +921,11 @@ def benchmark_report(root: Path, runs: dict[str, RunEvidence | dict[str, Any]]) 
     # Merge any plugin-contributed sections into the generic skeleton (E1b). The flat/null
     # SDK contributes none -> pure concatenation -> byte-identical.
     lines = _compose_report(generic_blocks, plugin.sections(cmp, ctx.evidence))
-    return "\n".join(lines) + "\n"
+    # skill-uplift: later attempts' diagnostics, so every render (a rebuild, a
+    # refresh by `host.runner report`, diagnostics) keeps them.
+    from skill_uplift.diagnostics import attempt_diagnostics_section
+
+    return "\n".join(lines) + "\n" + attempt_diagnostics_section(Path(root))
 
 
 def main() -> None:
@@ -924,7 +933,14 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    runs = collect_benchmark_runs(args.root)
     output = args.output or args.root / "benchmark_insights.md"
-    output.write_text(benchmark_report(args.root, runs), encoding="utf-8")
-    print(output)
+    # skill-uplift: hold the source run's lock while collecting and writing, so a
+    # rebuild cannot change the evidence in between; and the destination run's
+    # lock when --output writes into another run's report.
+    from skill_uplift.runlock import command_lock, write_report_file
+
+    # Every run the source or the output can reach (a linked output included).
+    with command_lock([args.root, output], "writing benchmark_insights.md"):
+        runs = collect_benchmark_runs(args.root)
+        write_report_file(output, benchmark_report(args.root, runs))
+        print(output)
