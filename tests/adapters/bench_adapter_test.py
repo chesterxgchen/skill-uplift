@@ -21,6 +21,8 @@ changes, and quality gate.
 """
 
 import json
+import os
+import runpy
 from datetime import datetime
 from pathlib import Path
 
@@ -200,8 +202,8 @@ def test_fedstats_report_uses_task_type_and_verifier_result(
         task_dir = run_dir / "task" / "demo-task"
         (task_dir / "instruction.md").write_text("Compute federated statistics for the headerless CSVs.")
         for name in ("site-1", "site-2"):
-            site = task_dir / "environment" / "source" / name
-            site.mkdir()
+            site = task_dir / "environment" / "source" / "data" / name
+            site.mkdir(parents=True)
             (site / "data.csv").write_text("1,2\n3,4\n")
 
     trial = run_dir / "with_skills" / "task__abc"
@@ -252,6 +254,84 @@ def test_fedstats_report_uses_task_type_and_verifier_result(
         assert "pass: declared federated-statistics result gate satisfied" in insights
         captured = json.loads((record / "workspace_delta" / "runtime_artifacts" / selected).read_text())
         assert captured["value"]["count"]["Global"]["data"] == 2
+
+
+@pytest.mark.parametrize("csv_format,accepted", [("no_header", True), ("no_header", False), ("header", True)])
+def test_fedstats_csv_settings_and_verdict_reach_the_report(run_dir: Path, csv_format: str, accepted: bool):
+    work = run_dir.parent / "workspace"
+    source = work / "source"
+    data = source / "data"
+    names = ["age", "visits"]
+    for label, rows in (("site-1", "20,1\n40,3\n"), ("site-2", "60,5\n80,7\n")):
+        site = data / label
+        site.mkdir(parents=True)
+        header = "age,visits\n" if csv_format == "header" else ""
+        (site / "patients.csv").write_text(header + rows)
+    settings = {"csv_format": csv_format}
+    if csv_format == "no_header":
+        settings["columns"] = names
+    # Only the explicit setting should choose the format in these cases.
+    prompt = "Compute statistics for age and visits."
+    if csv_format == "header":
+        prompt = "Use the header row for federated statistics. Older notes called these files headerless."
+    prepared = run_dir.parent / "prepared"
+    (prepared / "skills").mkdir(parents=True)
+    (prepared / "lock.json").write_text(json.dumps({"sdk": "nvflare", "skills": []}))
+    task = TaskInput("demo-task", "nvflare", prompt, source_path=source, template="fedstats", checks=settings)
+    task_dir, _ = materialize(task, prepared, run_dir)
+    task_checks = json.loads((task_dir / "tests" / "task_checks.json").read_text())
+
+    script = Path(__file__).resolve().parents[2] / "sdks/nvflare/templates/fedstats/tests/check.py"
+    verifier = runpy.run_path(str(script))
+    baseline = run_dir.parent / "baseline.json"
+    baseline.write_text(json.dumps({p.relative_to(work).as_posix(): verifier["sha256"](p) for p in data.rglob("*.csv")}))
+    os.utime(baseline, (1, 1))
+    (source / "job.py").write_text("# generated job\n")
+    stats = {
+        name: {
+            "count": {"site-1": 2, "site-2": 2, "Global": 4 if accepted else 3},
+            "mean": {"site-1": first, "site-2": second, "Global": (first + second) / 2},
+        }
+        for name, first, second in (("age", 30, 70), ("visits", 2, 6))
+    }
+    (work / "stats.json").write_text(json.dumps(stats))
+    trial_dir = run_dir / "with_skills" / "task__abc"
+    out = trial_dir / "verifier"
+    main = verifier["main"]
+    main.__globals__.update(
+        CONFIG=task_checks, WORKSPACE=work, SOURCE=source, DATA_DIR=data, BASELINE=baseline,
+        OUT=out, EVIDENCE=out / "evidence", SEARCH_ROOTS=(work,),
+    )
+    main()
+
+    checks = json.loads((out / "checks.json").read_text())
+    assert list(checks["truth"]) == names
+    assert checks["truth"]["age"]["count"]["site-1"] == 2
+    assert checks["truth"]["age"]["mean"]["Global"] == 50
+    assert checks["expected"]["csv_format"] == csv_format
+    if csv_format == "no_header":
+        assert checks["expected"]["columns"] == names
+    assert checks["scores"]["reward"] == int(accepted)
+
+    result_path = trial_dir / "result.json"
+    result = json.loads(result_path.read_text())
+    result["verifier_result"]["rewards"] = checks["scores"]
+    result_path.write_text(json.dumps(result))
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    selectors = {"data-format": "no_header"} if csv_format == "no_header" else {}
+    assert all(entry["evaluation_selectors"] == selectors for entry in plan["entries"])
+    report_input = json.loads((root / "skill_uplift_source.json").read_text())
+    assert report_input["task_input"]["checks"] == settings
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    trial_summary = next(trial for trial in summary["runs"] if trial["mode"] == "with_skills")
+    assert trial_summary["quality_gate_passed"] is accepted
+    insights = (root / "benchmark_insights.md").read_text()
+    status = "verifier passed" if accepted else "verifier failed"
+    assert f"{status}; captured result artifact: `stats-output/stats-output-0.json`" in insights
+    if not accepted:
+        assert "declared federated-statistics result gate satisfied" not in insights
 
 
 @pytest.mark.parametrize("source_score", [{}, {"source_unmodified": 0}])

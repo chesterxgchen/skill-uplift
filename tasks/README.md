@@ -60,6 +60,14 @@ timeout_sec = 3600.0
 
 `--check KEY=VALUE` on `bin/run.sh` overrides a `[checks]` value for one run.
 
+For tabular FedStats tasks, CSV files have a header by default. For headerless
+files, set `csv_format = "no_header"` and `columns = ["age", "visits"]` under
+`[checks]`, with the names in CSV order. Give the agent the same names in the
+prompt or project docs. The verifier uses those names for the ground truth
+and includes the first row as data. The report uses the same format setting
+to select the headerless criteria. For an ad hoc pair, pass
+`--check csv_format=no_header --check 'columns=["age","visits"]'`.
+
 ## Adding a task
 
 1. Create `tasks/<sdk>/<task>/` with `task.toml` and `prompt.md`.

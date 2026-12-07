@@ -58,6 +58,7 @@ from ._metrics import (
     run_quality_issues,
     run_result_metric_status,
     run_status_kind,
+    verifier_result_status,
 )
 from ._plugin_view import (
     MODE_LABELS,
@@ -164,7 +165,7 @@ def quality_signal_table(runs: dict[str, RunEvidence], modes: list[str], ctx: Re
         if assessment is not None and not getattr(assessment, "scalar_required", True):
             artifact = getattr(assessment, "result_artifact", None)
             status = "artifact_available" if artifact else "not_required"
-            evidence = getattr(assessment, "gate_phrase", None) or "scalar metric not required"
+            evidence = verifier_result_status(run) or "scalar metric not required"
         response_gap = final_response_metric_reporting_gap(run, ev)
         if response_gap:
             status = "artifact metric present; final response gap"

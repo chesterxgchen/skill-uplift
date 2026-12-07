@@ -723,7 +723,16 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         workflow=task_input.get("workflow") or evaluation_task,
         repeats=attempts,
     )
-    compilation = pair_compilation_from_options(options, evaluation_task=evaluation_task)
+    selectors = None
+    checks = task_input.get("checks") or {}
+    if evaluation_task == "federated-statistics" and checks.get("kind", "tabular") == "tabular":
+        # Explicit verifier settings take precedence over prompt or README text.
+        csv_format = checks.get("csv_format")
+        if csv_format == "no_header":
+            selectors = {"data-format": "no_header"}
+        elif csv_format == "header":
+            selectors = {}
+    compilation = pair_compilation_from_options(options, evaluation_task=evaluation_task, evaluation_selectors=selectors)
     for entry in compilation.run_plan.get("entries", []):
         entry["acceptance_checks"] = {"script": str(VERIFIER_CHECKS_SCRIPT), "timeout_seconds": 60}
     _write(result_root / "scenario.json", compilation.scenario)

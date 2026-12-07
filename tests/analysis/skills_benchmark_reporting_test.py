@@ -5106,7 +5106,7 @@ def test_fedstats_result_artifact_marks_scalar_metric_not_required():
     ev = _nv_ev(run)
 
     assert run_result_metric_status(evidence, ev) == (
-        f"not required: declared federated-statistics result gate satisfied; result artifact: `{artifact}`"
+        f"scalar metric not required; captured result artifact: `{artifact}`"
     )
     assert metric_display(evidence, None, ev) == f"result artifact `{artifact}`"
     runs = {
