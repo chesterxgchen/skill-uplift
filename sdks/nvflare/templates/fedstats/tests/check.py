@@ -255,6 +255,25 @@ def _close(value, expected, tolerance=0.0) -> bool:
     )
 
 
+def _is_pooled(entry, site_datasets: list) -> bool:
+    """A pooled result for a site: any entry when the site has one dataset;
+    with several, a single value that is not labelled as one of its splits
+    ({"valid": 10} is split output, not a pooled value)."""
+    if len(site_datasets) < 2:
+        return True
+    if not isinstance(entry, dict):
+        return True
+    if len(entry) != 1:
+        return False
+    splits = {_split_key(name) for name in site_datasets} | {str(name).lower() for name in site_datasets}
+    return _split_key(next(iter(entry))) not in splits
+
+
+def _has_number(entry) -> bool:
+    """True when an entry holds any finite number (blank means None or NaN)."""
+    return any(_close(value, value) for value in leaf_values(entry))
+
+
 def _matches(entry, expected, tolerance=0.0) -> bool:
     return any(_close(value, expected, tolerance) for value in leaf_values(entry))
 
@@ -323,13 +342,15 @@ def check_tabular(output: dict, truth: dict) -> dict:
                     problems.append(f"{feature}.{stat}.{site}: missing")
                 elif not (
                     # Pooled: one value for the site (with several datasets, not one of many).
-                    (
-                        _matches(per_site[site], expected, tolerance)
-                        and (len(site_datasets) < 2 or len(leaf_values(per_site[site])) == 1)
-                    )
+                    (_matches(per_site[site], expected, tolerance) and _is_pooled(per_site[site], site_datasets))
                     or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), site_datasets, tolerance)
                 ):
                     problems.append(f"{feature}.{stat}.{site}: {per_site[site]} != {round(expected, 4)}")
+            if stat == "mean":
+                # A site with no observations has no mean: it may only be omitted or blank.
+                for site in stats["count"]:
+                    if site not in stats["mean"] and site in per_site and _has_number(per_site[site]):
+                        problems.append(f"{feature}.mean.{site}: {per_site[site]} reported for a site with no values")
     return {"correct": not problems and bool(truth), "problems": problems}
 
 
