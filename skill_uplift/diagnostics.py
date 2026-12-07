@@ -319,9 +319,6 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
     bench/diagnostics_status.json ends "done" only when every step succeeded,
     and only after the final reports are written; otherwise "failed" with each
     failure listed, and the reports say so."""
-    from skill_uplift.analysis.harness.host.runner import write_benchmark_reports
-    from skill_uplift.analysis.harness.rca import auto_diagnostic_step_timeout_seconds, resolve_invoker
-
     if agent not in CREDENTIAL_ENV:
         raise SystemExit(f"Investigator agent must be one of {sorted(CREDENTIAL_ENV)}, got {agent!r}")
     if not any(os.environ.get(name) for name in CREDENTIAL_ENV[agent]):
@@ -330,7 +327,19 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
             f"The {agent} investigator needs {names} in the environment (the container gets no host files). "
             "Run bin/diagnose.sh, which discovers them as bin/run.sh does."
         )
-    result_root = _result_root(Path(run_dir).resolve())
+    from skill_uplift.runlock import run_lock
+
+    # One writer per run (skill_uplift.runlock): while diagnostics run, a report
+    # rebuild of this run stops at once, and the reverse.
+    with run_lock(Path(run_dir), f"running {agent} diagnostics"):
+        return _diagnose(Path(run_dir).resolve(), agent)
+
+
+def _diagnose(run_dir: Path, agent: str) -> Path:
+    from skill_uplift.analysis.harness.host.runner import write_benchmark_reports
+    from skill_uplift.analysis.harness.rca import auto_diagnostic_step_timeout_seconds, resolve_invoker
+
+    result_root = _result_root(run_dir)
 
     def status(state: str, **extra) -> None:
         # Provider errors can echo request details; nothing persisted or printed keeps the key.

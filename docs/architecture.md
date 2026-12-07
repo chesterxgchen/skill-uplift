@@ -303,6 +303,8 @@ attempt, and a "Diagnostics for other attempts" list links the rest. And
 the final reports are written (otherwise `failed`, listing each failure).
 Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
 describe the evidence the rebuild replaces; rerun `bin/diagnose.sh RUN` after it.
+A rebuild and diagnostics never run at the same time on one run: each holds
+`RUN/.skill-uplift.lock`, and the other stops at once with a message naming it.
 
 | Step | When | Output in `bench/` |
 |---|---|---|

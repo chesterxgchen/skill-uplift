@@ -709,6 +709,17 @@ def _stage_evaluation_criteria(
 
 
 def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
+    """Write RUN/bench/ (the full report) from the run's Harbor trials.
+
+    Holds the run's lock (skill_uplift.runlock), so it never interleaves with
+    diagnostics writing to the same folder."""
+    from skill_uplift.runlock import run_lock
+
+    with run_lock(Path(run_dir), "rebuilding the full report"):
+        return _build_result_root(Path(run_dir), result_root)
+
+
+def _build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     run_dir = run_dir.resolve()
     output = result_root if result_root is not None else run_dir / "bench"
     if output.is_symlink():
