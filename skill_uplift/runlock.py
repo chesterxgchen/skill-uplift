@@ -12,8 +12,11 @@ Write discipline (enforced, not only documented):
 - refuse_managed_destination(path): a NEW result tree (a scenario or pair
   result root) is never created inside a run's RUN/bench/, lock or not.
 - write_report_file / report_append_path: generated report files are always
-  regular files; a link planted at their name is removed, never written
-  through, so a fixed filename cannot reach another run.
+  regular files; a link planted at their name is never written through, so a
+  fixed filename cannot reach another run.
+
+Names are matched by filesystem identity as well as spelling, so an alias on a
+case-insensitive filesystem (BENCH, an uppercase lock file name) is recognized.
 
 A rebuild replaces bench/ (and clears diagnostics); diagnostics read a snapshot
 of it and write results back. Interleaved, a rebuild could delete results while
@@ -64,10 +67,24 @@ def run_lock(run_dir: Path, purpose: str):
         os.close(fd)
 
 
+def _same_entry(a: Path, b: Path) -> bool:
+    """Whether two names are the same filesystem entry (not following a final link):
+    on a case-insensitive filesystem, BENCH and bench are one folder."""
+    try:
+        first, second = os.lstat(a), os.lstat(b)
+    except OSError:
+        return False
+    return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+
+
+def _is_named(path: Path, name: str) -> bool:
+    return path.name == name or _same_entry(path, path.parent / name)
+
+
 def managed_run_dirs(path: Path) -> list[Path]:
     """Every run whose full report folder RUN/bench/ the path can write into
-    (recognized by the run layout: a folder named bench whose parent holds the
-    run's task_input.json, written when the task is generated).
+    (recognized by the run layout: a folder named bench, or an alias of it,
+    whose parent holds the run's task_input.json, written when the task is generated).
 
     When the leaf is a link, a write can land in two places: os.replace (the
     atomic writer) replaces the link entry in its own folder, while a plain
@@ -77,7 +94,7 @@ def managed_run_dirs(path: Path) -> list[Path]:
     runs: list[Path] = []
     for candidate in (path.parent.resolve() / path.name, path.resolve()):
         for folder in (candidate, *candidate.parents):
-            if folder.name == "bench" and (folder.parent / RUN_MARKER).is_file():
+            if (folder.parent / RUN_MARKER).is_file() and _is_named(folder, "bench"):
                 if folder.parent not in runs:
                     runs.append(folder.parent)
                 break
@@ -123,7 +140,7 @@ def refuse_lock_file(path: Path) -> None:
     writer lock a different file while the holder still holds the original."""
     path = Path(path)
     for candidate in (path, path.parent.resolve() / path.name, path.resolve()):
-        if candidate.name == LOCK_FILE:
+        if _is_named(candidate, LOCK_FILE):
             raise UnlockedWrite(f"Refusing to write {path}: {LOCK_FILE} is reserved for the run lock")
 
 
