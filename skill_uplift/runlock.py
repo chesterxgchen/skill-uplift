@@ -130,24 +130,27 @@ def refuse_lock_file(path: Path) -> None:
 def replacement_temp(path: Path, new_mode: int = 0o666) -> tuple[int, Path]:
     """An exclusively created temp file next to path, for an atomic replace.
 
-    The OS applies the process umask to new_mode (the umask is never read or
-    changed, which would affect other threads). When path is an existing
-    regular file, the temp file takes its mode and, where permitted, its group,
-    so a refresh keeps the access the report was given. O_EXCL|O_NOFOLLOW: a
-    planted file or link at the temp name is never opened."""
+    For a new path the OS applies the process umask to new_mode (the umask is
+    never read or changed, which would affect other threads). When path is an
+    existing regular file, the temp file is created owner-only (0600), given
+    the file's group where permitted, and only then given the file's mode, so
+    it is never more open than the report it replaces, even briefly: a
+    descriptor opened in a wider window would keep its access. O_EXCL|O_NOFOLLOW:
+    a planted file or link at the temp name is never opened. If setup fails,
+    the descriptor is closed and the temp file removed."""
     import secrets
 
     path = Path(path)
     tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, new_mode)
+    existing = path.stat() if path.is_file() and not path.is_symlink() else None
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if existing else new_mode)
     try:
-        if path.is_file() and not path.is_symlink():
-            existing = path.stat()
-            os.fchmod(fd, existing.st_mode & 0o7777)
+        if existing is not None:
             try:
                 os.fchown(fd, -1, existing.st_gid)
             except OSError:
                 pass  # not a member of that group: the folder's default group applies
+            os.fchmod(fd, existing.st_mode & 0o7777)  # after fchown, which may clear set-id bits
     except BaseException:
         os.close(fd)
         tmp.unlink(missing_ok=True)

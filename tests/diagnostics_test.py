@@ -664,3 +664,35 @@ def test_a_failed_status_write_leaves_no_temp_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="injected"):
         diagnostics._write_status(tmp_path / "bench", {"status": "running"})
     assert list((tmp_path / "bench").iterdir()) == []
+
+
+def test_a_private_report_is_never_staged_with_wider_permissions(tmp_path, monkeypatch):
+    import stat
+
+    from skill_uplift import runlock
+
+    target = tmp_path / "report.md"
+    target.write_text("old\n")
+    target.chmod(0o600)
+    staged_modes = []
+    real_fchmod = os.fchmod
+    real_fchown = os.fchown
+
+    def recording_fchown(fd, uid, gid):
+        staged_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return real_fchown(fd, uid, gid)
+
+    def recording_fchmod(fd, mode):
+        staged_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return real_fchmod(fd, mode)
+
+    monkeypatch.setattr(runlock.os, "fchown", recording_fchown)
+    monkeypatch.setattr(runlock.os, "fchmod", recording_fchmod)
+    old_umask = os.umask(0o022)
+    try:
+        fd, tmp = runlock.replacement_temp(target)
+    finally:
+        os.umask(old_umask)
+    os.close(fd)
+    assert staged_modes and all(mode & 0o077 == 0 for mode in staged_modes), staged_modes
+    assert stat.S_IMODE(tmp.stat().st_mode) == 0o600
