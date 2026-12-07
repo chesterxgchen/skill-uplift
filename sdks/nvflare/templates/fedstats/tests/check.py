@@ -10,8 +10,8 @@ Scores the run against ground truth computed from the task's own data:
   {feature: {statistic: {site: {dataset: value}}}} and a Global entry.
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
-             feature, per site and Global. A column with any blank or
-             non-numeric value is treated as non-numeric and not checked.
+             feature, per site and Global. Blank cells are skipped, and
+             columns with non-numeric values are not checked.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
              Global whose bin counts match the pixels of the readable images,
@@ -23,6 +23,8 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
   data_dir = "data"            relative to /workspace/source
   sites = 2                    expected site-1..site-N
   mean_tolerance = 0.002
+  csv_format = "header" | "no_header"  (default "header", tabular only)
+  columns = ["age", "visits"]          required for "no_header", in CSV order
 """
 
 import csv
@@ -75,13 +77,36 @@ def workspace_delta() -> dict:
 # ---------- ground truth ----------
 
 
+def _tabular_fieldnames() -> list[str] | None:
+    csv_format = CONFIG.get("csv_format", "header")
+    if csv_format == "header":
+        if "columns" in CONFIG:
+            raise ValueError('columns is only supported with csv_format = "no_header"')
+        return None
+    if csv_format != "no_header":
+        raise ValueError(f'csv_format must be "header" or "no_header", got {csv_format!r}')
+    names = CONFIG.get("columns")
+    if (
+        not isinstance(names, list)
+        or not names
+        or any(not isinstance(name, str) or not name.strip() for name in names)
+        or len(set(names)) != len(names)
+    ):
+        raise ValueError('csv_format = "no_header" requires an ordered list of unique, non-empty column names')
+    return names
+
+
 def tabular_truth() -> dict:
     """{feature: {"count": {site|Global: n}, "mean": {site|Global: m}}} for numeric columns."""
     columns: dict[str, dict[str, list[str]]] = {}
+    fieldnames = _tabular_fieldnames()
     for site in SITES:
         for path in sorted((DATA_DIR / site).rglob("*.csv")):
             with path.open(newline="") as stream:
-                for row in csv.DictReader(stream):
+                rows = csv.DictReader(stream, fieldnames=fieldnames)
+                for row in rows:
+                    if fieldnames is not None and None in row:
+                        raise ValueError(f"{path}:{rows.line_num}: CSV row has more fields than declared column names")
                     for name, raw in row.items():
                         columns.setdefault(name, {}).setdefault(site, []).append(raw)
     truth = {}
@@ -370,12 +395,17 @@ def main() -> None:
     }
     scores["reward"] = int(all(scores.values()))
 
+    expected = {"sites": SITES, "data_dir": str(DATA_DIR.relative_to(SOURCE))}
+    if KIND == "tabular":
+        expected["csv_format"] = CONFIG.get("csv_format", "header")
+        if "columns" in CONFIG:
+            expected["columns"] = CONFIG["columns"]
     checks = {
         "kind": KIND,
         "scores": scores,
         "job_files": job_files,
         "workspace_delta": delta,
-        "expected": {"sites": SITES, "data_dir": str(DATA_DIR.relative_to(SOURCE))},
+        "expected": expected,
         "truth": truth,
         "stats_outputs": results,
         "best_output": best,

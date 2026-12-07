@@ -549,13 +549,19 @@ def _pair_input_guidance_text(job_input: Path, prompt_path: Path) -> str:
 
 
 def _looks_like_site_split_csv_dataset(job_input: Path) -> bool:
-    site_csvs = []
-    for site_dir in sorted(job_input.glob("site-*")):
-        if not site_dir.is_symlink() and site_dir.is_dir() and any(
-            not path.is_symlink() and path.is_file() for path in site_dir.glob("*.csv")
-        ):
-            site_csvs.append(site_dir)
-    return len(site_csvs) >= 2
+    for root in (job_input, job_input / "data"):
+        if root.is_symlink():
+            continue
+        site_csvs = [
+            site_dir
+            for site_dir in root.glob("site-*")
+            if not site_dir.is_symlink()
+            and site_dir.is_dir()
+            and any(not path.is_symlink() and path.is_file() for path in site_dir.glob("*.csv"))
+        ]
+        if len(site_csvs) >= 2:
+            return True
+    return False
 
 
 def _infer_pair_evaluation_metadata(options) -> dict[str, object]:
@@ -596,7 +602,9 @@ def _infer_pair_evaluation_metadata(options) -> dict[str, object]:
     }
 
 
-def pair_compilation_from_options(options, *, evaluation_task: str | None = None) -> ScenarioCompilation:
+def pair_compilation_from_options(
+    options, *, evaluation_task: str | None = None, evaluation_selectors: dict[str, str] | None = None
+) -> ScenarioCompilation:
     adapter = agent_adapter_from_options(options)
     agent_model, model_was_explicit = agent_model_from_options(adapter, options)
     agent_entry: dict[str, object] = {"name": adapter.name}
@@ -612,7 +620,9 @@ def pair_compilation_from_options(options, *, evaluation_task: str | None = None
         # Retain compatible selectors. Harbor's verifier supplies the result
         # verdict, so do not inherit the copied runner's simulator-only gate.
         evaluation = {"evaluation_task": evaluation_task}
-        if selectors:
+        if evaluation_selectors is not None:
+            evaluation["evaluation_selectors"] = evaluation_selectors
+        elif selectors:
             evaluation["evaluation_selectors"] = selectors
     workflow = options.workflow or os.environ.get("BENCHMARK_WORKFLOW") or str(evaluation.get("workflow") or "default")
     raw = {

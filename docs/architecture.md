@@ -279,6 +279,11 @@ A verifier can name its chosen result in `checks.json` as
 adapter keeps that label in the workspace manifest so the report can cite the
 same file the verifier scored.
 
+Tabular FedStats tasks share the CSV format through the recorded `[checks]`
+settings. A headerless task supplies ordered column names for scoring, and the
+report selects the corresponding criteria. The report shows the verifier's
+verdict separately from the captured result.
+
 SDK-specific behavior is selected by the `analysis_plugin` id recorded in the
 run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
 spec and report plugin currently live in

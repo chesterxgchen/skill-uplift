@@ -210,6 +210,27 @@ def _failed_critical_quality_check(check: Any) -> bool:
     return severity == "critical" and (check.get("passed") is False or status in {"fail", "failed", "error"})
 
 
+def verifier_result_status(run: RunEvidence) -> str | None:
+    """Read the verifier verdict independently of whether an artifact was captured."""
+    payload = run.raw.get("acceptance_checks")
+    checks = payload.get("checks") if isinstance(payload, Mapping) else None
+    if not isinstance(checks, list):
+        return None
+    verifier_checks = [
+        check
+        for check in checks
+        if isinstance(check, Mapping)
+        and str(check.get("id", "")).startswith("skill_uplift.")
+        and check.get("severity") == "critical"
+    ]
+    if not verifier_checks:
+        return None
+    failures = {check["id"] for check in verifier_checks if _failed_critical_quality_check(check)}
+    if failures & {"skill_uplift.reward_valid", "skill_uplift.verifier_ran"}:
+        return "verifier verdict unavailable"
+    return "verifier failed" if failures else "verifier passed"
+
+
 def _quality_check_detail(value: Any, *, max_chars: int = 600) -> str:
     text = " ".join(str(value or "").split())
     if len(text) <= max_chars:
@@ -768,12 +789,11 @@ def run_result_metric_status(run: RunEvidence, ev: Any = None) -> str:
     if run.capture_state != CAPTURE_STATE_COMPLETE:
         return "not evaluated: run capture incomplete"
     if not _scalar_metric_required(ev):
-        assessment = getattr(ev, "metric", None) if ev is not None else None
-        phrase = str(getattr(assessment, "gate_phrase", "") or "task result gate satisfied")
+        status = verifier_result_status(run) or "scalar metric not required"
         artifact = _result_artifact_path(ev)
         if artifact:
-            return f"not required: {phrase}; result artifact: `{artifact}`"
-        return f"not required: {phrase}"
+            return f"{status}; captured result artifact: `{artifact}`"
+        return status
     metric = run.validation_metric
     if not isinstance(metric, dict) or not metric.get("name"):
         return "missing"
