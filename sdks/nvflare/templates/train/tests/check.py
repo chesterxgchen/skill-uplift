@@ -10,12 +10,16 @@ Scores the run and snapshots evidence for the skill-uplift report:
 
 - custom_aggregator (only with custom_aggregator = true): the agent wrote a
   class deriving from an NVFLARE aggregator (a base whose name contains
-  "Aggregator"), and a workflow in the completed simulation's server
-  configuration uses it (directly or through a component it references).
+  "Aggregator"), and a workflow in the server configuration binds it as its
+  aggregator (an aggregator-named argument, resolved through component ids),
+  matched as module.Class.
 - local_epochs (only with local_epochs = E): every site's client in the
   completed simulation was configured for E local epochs per round (script
   arguments or epoch-named settings in its client configuration; if none are
   set there, the epoch counts in the agent's own code).
+
+custom_aggregator and local_epochs are graded on one completed simulation
+that passes both (else the one passing more), never combined across runs.
 
 N, the round count, custom_aggregator, and local_epochs come from /tests/task_checks.json,
 written from the task input's [checks] table (defaults: 2 sites, 2 rounds).
@@ -161,7 +165,8 @@ def _base_name(node: ast.expr) -> str:
 
 def aggregator_classes(delta: dict) -> list[str]:
     """Classes in the agent's created or modified Python files that derive from
-    an aggregator (ModelAggregator, Aggregator, InTimeAccumulateWeightedAggregator, ...)."""
+    an aggregator (ModelAggregator, Aggregator, InTimeAccumulateWeightedAggregator, ...),
+    as module.Class with the module named by the file (aggr.py -> aggr.MeanAggregator)."""
     names = []
     for rel in delta["created"] + delta["modified"]:
         if not rel.endswith(".py"):
@@ -172,7 +177,7 @@ def aggregator_classes(delta: dict) -> list[str]:
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and any("Aggregator" in _base_name(b) for b in node.bases):
-                names.append(node.name)
+                names.append(f"{Path(rel).stem}.{node.name}")
     return sorted(set(names))
 
 
@@ -187,26 +192,45 @@ def _strings(value):
             yield from _strings(item)
 
 
-def _names_class(value: str, classes: list[str]) -> bool:
-    return any(value == name or value.endswith("." + name) for name in classes)
+def _is_class(path, classes: list[str]) -> bool:
+    """A configured class path naming one of module.Class (optionally under a package)."""
+    return isinstance(path, str) and any(path == name or path.endswith("." + name) for name in classes)
+
+
+def _bound_aggregators(args: dict, components: dict, seen: set) -> list[str]:
+    """Class paths an argument dict binds as its aggregator: values of keys
+    named like aggregator (aggregator, aggregator_id, ...), resolved through
+    component ids, inline {path: ...} objects, or a class path string."""
+    paths = []
+    for key, value in (args or {}).items():
+        if "aggregator" not in str(key).lower():
+            continue
+        if isinstance(value, dict):
+            paths.append(value.get("path"))
+            paths += _bound_aggregators(value.get("args") or {}, components, seen)
+        elif isinstance(value, str) and value in components:
+            if value in seen:
+                continue
+            seen.add(value)
+            component = components[value]
+            paths.append(component.get("path"))
+            paths += _bound_aggregators(component.get("args") or {}, components, seen)
+        elif isinstance(value, str):
+            paths.append(value)
+    return [path for path in paths if isinstance(path, str)]
 
 
 def workflow_uses(config: dict, classes: list[str]) -> bool:
-    """True when a workflow of this server config uses one of the classes:
-    named in the workflow's own arguments, or as the path of a component the
-    workflow references by id (followed through components that reference
-    others). A component that is only registered does not count."""
+    """True when a workflow of this server config binds one of the classes as
+    its aggregator. Registered components, descriptions, and other settings
+    that merely mention the class do not count."""
     components = {c.get("id"): c for c in config.get("components") or [] if isinstance(c, dict)}
-    seen: set = set()
-    pending = [w for w in config.get("workflows") or [] if isinstance(w, dict)]
-    while pending:
-        node = pending.pop()
-        for value in _strings(node):
-            if _names_class(value, classes):
-                return True
-            if value in components and value not in seen:
-                seen.add(value)
-                pending.append(components[value])
+    for workflow in config.get("workflows") or []:
+        if not isinstance(workflow, dict):
+            continue
+        bound = _bound_aggregators(workflow.get("args") or {}, components, set())
+        if any(_is_class(path, classes) for path in bound):
+            return True
     return False
 
 
@@ -236,8 +260,12 @@ def _epoch_values_in_config(value) -> list[float]:
             else:
                 found += _epoch_values_in_config(item)
     elif isinstance(value, list):
-        for item in value:
-            found += _epoch_values_in_config(item)
+        if value and all(isinstance(item, str) for item in value):
+            # An exported argument array ("--epochs", "3") is one command line.
+            found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(" ".join(value))]
+        else:
+            for item in value:
+                found += _epoch_values_in_config(item)
     elif isinstance(value, str):
         found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(value)]
     return found
@@ -335,24 +363,35 @@ def main() -> None:
         "simulation_completed": int(any(sim["completed"] for sim in simulations)),
     }
     expected = {"sites": list(EXPECTED_SITES), "rounds": EXPECTED_ROUNDS}
-    custom = None
-    if CUSTOM_AGGREGATOR:
-        classes = aggregator_classes(delta)
-        used_in = [
-            config
-            for sim in simulations
-            if sim["completed"]
-            for config in server_configs_naming(Path(sim["path"]), classes)
-        ] if classes else []
-        custom = {"classes": classes, "server_configs": used_in}
-        scores["custom_aggregator"] = int(bool(used_in))
-        expected["custom_aggregator"] = True
-    epochs = None
-    if EXPECTED_LOCAL_EPOCHS is not None:
-        completed = next((sim for sim in simulations if sim["completed"]), None)
-        epochs = local_epochs(Path(completed["path"]), delta) if completed else {"per_site": {}, "matches": False}
-        scores["local_epochs"] = int(epochs["matches"])
-        expected["local_epochs"] = EXPECTED_LOCAL_EPOCHS
+    classes = aggregator_classes(delta) if CUSTOM_AGGREGATOR else []
+    graded = None
+    if CUSTOM_AGGREGATOR or EXPECTED_LOCAL_EPOCHS is not None:
+        # Every enabled check is graded on ONE completed simulation: the first
+        # that passes them all, else the one that passes the most.
+        candidates = []
+        for sim in (s for s in simulations if s["completed"]):
+            result = {"simulation": sim["path"]}
+            if CUSTOM_AGGREGATOR:
+                used_in = server_configs_naming(Path(sim["path"]), classes) if classes else []
+                result["custom_aggregator"] = {"classes": classes, "server_configs": used_in}
+            if EXPECTED_LOCAL_EPOCHS is not None:
+                result["local_epochs"] = local_epochs(Path(sim["path"]), delta)
+            candidates.append(result)
+
+        def passed(result: dict) -> int:
+            return int(bool((result.get("custom_aggregator") or {}).get("server_configs"))) + int(
+                bool((result.get("local_epochs") or {}).get("matches"))
+            )
+
+        graded = max(candidates, key=passed, default=None)
+        if CUSTOM_AGGREGATOR:
+            custom = (graded or {}).get("custom_aggregator") or {"classes": classes, "server_configs": []}
+            scores["custom_aggregator"] = int(bool(custom["server_configs"]))
+            expected["custom_aggregator"] = True
+        if EXPECTED_LOCAL_EPOCHS is not None:
+            epochs = (graded or {}).get("local_epochs") or {"per_site": {}, "matches": False}
+            scores["local_epochs"] = int(epochs["matches"])
+            expected["local_epochs"] = EXPECTED_LOCAL_EPOCHS
     scores["reward"] = int(all(scores.values()))
 
     checks = {
@@ -362,9 +401,11 @@ def main() -> None:
         "simulations": simulations,
         "expected": expected,
     }
-    if custom is not None:
+    if graded is not None:
+        checks["graded_simulation"] = graded["simulation"]
+    if CUSTOM_AGGREGATOR:
         checks["custom_aggregator"] = custom
-    if epochs is not None:
+    if EXPECTED_LOCAL_EPOCHS is not None:
         checks["local_epochs"] = epochs
     copy_evidence(delta, simulations)
     (OUT / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
