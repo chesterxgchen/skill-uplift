@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -709,74 +708,6 @@ def _stage_evaluation_criteria(
 
 
 
-_DIAGNOSTIC_FILES = (
-    "diagnostics_status.json",
-    "diagnostics_console.log",
-    "code_quality_assessment.json",
-    "diagnostics_fingerprint.json",
-)
-_FINGERPRINT_FILE = "diagnostics_fingerprint.json"
-_EVIDENCE_FILES = ("harbor_source.json", "agent_events.jsonl", "verifier/checks.json", "verifier/reward.json")
-
-
-def _evidence_fingerprint(result_root: Path) -> str:
-    """A digest of every record's trial evidence (Harbor result, agent events,
-    verifier output): diagnostics are reused only while it is unchanged,
-    since an investigation reads a run and its peer."""
-    import hashlib
-
-    digest = hashlib.sha256()
-    plan = _load(result_root / "run_plan.json", {}) or {}
-    for entry in sorted(plan.get("entries") or [], key=lambda e: str(e.get("record_dir"))):
-        record = _contained(result_root, str(entry.get("record_dir") or "")) if entry.get("record_dir") else None
-        for name in _EVIDENCE_FILES:
-            path = record / name if record is not None else None
-            digest.update(f"{entry.get('record_dir')}/{name}\0".encode())
-            if path is not None and path.is_file() and not path.is_symlink():
-                digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
-def _is_diagnostic(rel: Path) -> bool:
-    return "rca" in rel.parts[:-1] or rel.name in _DIAGNOSTIC_FILES
-
-
-def _save_diagnostics(result_root: Path) -> Path:
-    """Copy the agent-driven diagnostics (RCA folders, code-quality assessments,
-    diagnostics status) out of a result root about to be rebuilt; they cost an
-    agent run each and the trial records they describe do not change."""
-    saved = Path(tempfile.mkdtemp(prefix="skill_uplift_diagnostics_"))
-    # The evidence these diagnostics were made from; a fingerprint carried over
-    # from a failed rebuild (restored into a partial tree) is kept as it was.
-    fingerprint = _load(result_root / _FINGERPRINT_FILE, {}) or {}
-    if not fingerprint.get("evidence"):
-        fingerprint = {"evidence": _evidence_fingerprint(result_root)}
-    _write(saved / _FINGERPRINT_FILE, fingerprint)
-    for path in iter_files_no_symlink_dirs(result_root):
-        rel = path.relative_to(result_root)
-        if _is_diagnostic(rel) and rel.name != _FINGERPRINT_FILE and not path.is_symlink() and path.is_file():
-            (saved / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, saved / rel)
-    return saved
-
-
-def _restore_diagnostics(saved: Path, result_root: Path, *, all_records: bool = False) -> None:
-    """Put saved diagnostics back where their record folder still exists (or,
-    with all_records, everywhere: after a failed rebuild, so the next rebuild
-    still finds them)."""
-    try:
-        for path in iter_files_no_symlink_dirs(saved):
-            rel = path.relative_to(saved)
-            parts = rel.parts
-            record = Path(*parts[: parts.index("rca")]) if "rca" in parts[:-1] else rel.parent
-            dst = _contained(result_root, rel.as_posix())
-            if dst is not None and (all_records or (result_root / record).is_dir()):
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, dst)
-    finally:
-        shutil.rmtree(saved, ignore_errors=True)
-
-
 def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     run_dir = run_dir.resolve()
     output = result_root if result_root is not None else run_dir / "bench"
@@ -807,76 +738,61 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     if model and "/" in model:
         model = model.split("/", 1)[1]
 
-    saved_diagnostics = _save_diagnostics(result_root) if result_root.exists() else None
-    try:
-        if result_root.exists():
-            shutil.rmtree(result_root)
-        result_root.mkdir(parents=True)
-        # The job is named after the task; its folder is the task's starting project.
-        job_input = result_root / "job_input" / task_input["name"]
-        shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
-        # The guidance the agent had, for the diagnostics investigator: the skills
-        # given to the with_skills run and the task prompt both runs received.
-        context = result_root / "context"
-        if (run_dir / "skills").is_dir():
-            shutil.copytree(run_dir / "skills", context / "skills", symlinks=True)
-        context.mkdir(exist_ok=True)
-        shutil.copyfile(task_dir / "instruction.md", context / "task_prompt.md")
-        # One repeat per attempt: agent-skills-bench pairs repeat k of both arms
-        # for pass@k and paired deltas with bootstrap confidence intervals.
-        trial_lists = [arm_trials(run_dir, arm) for arm in ARM_FOR_MODE.values()]
-        attempts = max(map(len, trial_lists))
-        options = HostCliOptions(
-            job_input=job_input,
-            prompt_path=task_dir / "instruction.md",
-            result_root=result_root,
-            agent=agent,
-            model=model or None,
-            workflow=task_input.get("workflow") or evaluation_task,
-            repeats=attempts,
-        )
-        selectors = None
-        if evaluation_task == "federated-statistics":
-            selectors = _fedstats_csv_selectors(task_input.get("checks") or {}, (trial for arm in trial_lists for trial in arm))
-        compilation = pair_compilation_from_options(options, evaluation_task=evaluation_task, evaluation_selectors=selectors)
-        for entry in compilation.run_plan.get("entries", []):
-            entry["acceptance_checks"] = {"script": str(VERIFIER_CHECKS_SCRIPT), "timeout_seconds": 60}
-        _write(result_root / "scenario.json", compilation.scenario)
-        _write(result_root / "run_plan.json", compilation.run_plan)
-        _write(result_root / "skill_uplift_source.json", {"run_dir": str(run_dir), "sdk_lock": lock, "task_input": task_input})
+    # Diagnostics (RCA, code-quality assessments, status) are not kept: they
+    # describe the evidence this rebuild replaces. Rerun bin/diagnose.sh.
+    if result_root.exists():
+        shutil.rmtree(result_root)
+    result_root.mkdir(parents=True)
+    # The job is named after the task; its folder is the task's starting project.
+    job_input = result_root / "job_input" / task_input["name"]
+    shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
+    # The guidance the agent had, for the diagnostics investigator: the skills
+    # given to the with_skills run and the task prompt both runs received.
+    context = result_root / "context"
+    if (run_dir / "skills").is_dir():
+        shutil.copytree(run_dir / "skills", context / "skills", symlinks=True)
+    context.mkdir(exist_ok=True)
+    shutil.copyfile(task_dir / "instruction.md", context / "task_prompt.md")
+    # One repeat per attempt: agent-skills-bench pairs repeat k of both arms
+    # for pass@k and paired deltas with bootstrap confidence intervals.
+    trial_lists = [arm_trials(run_dir, arm) for arm in ARM_FOR_MODE.values()]
+    attempts = max(map(len, trial_lists))
+    options = HostCliOptions(
+        job_input=job_input,
+        prompt_path=task_dir / "instruction.md",
+        result_root=result_root,
+        agent=agent,
+        model=model or None,
+        workflow=task_input.get("workflow") or evaluation_task,
+        repeats=attempts,
+    )
+    selectors = None
+    if evaluation_task == "federated-statistics":
+        selectors = _fedstats_csv_selectors(task_input.get("checks") or {}, (trial for arm in trial_lists for trial in arm))
+    compilation = pair_compilation_from_options(options, evaluation_task=evaluation_task, evaluation_selectors=selectors)
+    for entry in compilation.run_plan.get("entries", []):
+        entry["acceptance_checks"] = {"script": str(VERIFIER_CHECKS_SCRIPT), "timeout_seconds": 60}
+    _write(result_root / "scenario.json", compilation.scenario)
+    _write(result_root / "run_plan.json", compilation.run_plan)
+    _write(result_root / "skill_uplift_source.json", {"run_dir": str(run_dir), "sdk_lock": lock, "task_input": task_input})
 
-        # The copied analysis resolves SDK-specific capture and report rules by this
-        # id; an unknown or absent id gets its generic (empty) rules.
-        sdk = lock.get("analysis_plugin") or lock.get("sdk")
-        identity = {
-            "schema_version": PROFILE_METADATA_SCHEMA_VERSION,
-            "sdk_name": sdk,
-            "benchmark_profile_id": sdk,
-            "report_plugin_id": sdk,
-            "capture_spec_version": "1",
-        }
-        criteria = _stage_evaluation_criteria(profile, lock, sdk, result_root)
-        write_root_descriptor(result_root, {**identity, **({"evaluation_criteria": criteria} if criteria else {})})
-        write_host_environment(result_root)
-        for entry in compilation.run_plan.get("entries", []):
-            write_record(entry, result_root, run_dir, task_dir, sdk, identity)
-        for scratch in ("_reconstructed", "_criteria"):
-            shutil.rmtree(result_root / scratch, ignore_errors=True)
-    except BaseException:
-        # A failed rebuild leaves bench/ partial: put every saved diagnostic back
-        # so the next rebuild still finds it (each cost an agent run).
-        if saved_diagnostics is not None:
-            result_root.mkdir(parents=True, exist_ok=True)
-            _restore_diagnostics(saved_diagnostics, result_root, all_records=True)
-        raise
-    if saved_diagnostics is not None:
-        saved_evidence = (_load(saved_diagnostics / _FINGERPRINT_FILE, {}) or {}).get("evidence")
-        if saved_evidence == _evidence_fingerprint(result_root):
-            _restore_diagnostics(saved_diagnostics, result_root)
-        else:
-            # The trial evidence changed: earlier diagnostics describe other runs.
-            print("Diagnostics: earlier results dropped (the trial evidence changed); rerun bin/diagnose.sh")
-            shutil.rmtree(saved_diagnostics, ignore_errors=True)
+    # The copied analysis resolves SDK-specific capture and report rules by this
+    # id; an unknown or absent id gets its generic (empty) rules.
+    sdk = lock.get("analysis_plugin") or lock.get("sdk")
+    identity = {
+        "schema_version": PROFILE_METADATA_SCHEMA_VERSION,
+        "sdk_name": sdk,
+        "benchmark_profile_id": sdk,
+        "report_plugin_id": sdk,
+        "capture_spec_version": "1",
+    }
+    criteria = _stage_evaluation_criteria(profile, lock, sdk, result_root)
+    write_root_descriptor(result_root, {**identity, **({"evaluation_criteria": criteria} if criteria else {})})
+    write_host_environment(result_root)
+    for entry in compilation.run_plan.get("entries", []):
+        write_record(entry, result_root, run_dir, task_dir, sdk, identity)
+    for scratch in ("_reconstructed", "_criteria"):
+        shutil.rmtree(result_root / scratch, ignore_errors=True)
     replay_result_root(result_root)
     write_benchmark_reports(result_root)
     from skill_uplift.diagnostics import append_attempt_diagnostics

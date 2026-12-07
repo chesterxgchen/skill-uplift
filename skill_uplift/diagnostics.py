@@ -151,6 +151,17 @@ def _capture_complete(result_root: Path, record_dir: Path) -> bool:
     return state == CAPTURE_STATE_COMPLETE
 
 
+def _assessment_covers(path: Path, requested: set) -> bool:
+    """An assessment file (not a link) with a verdict for every requested criterion."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        assessments = json.loads(path.read_text()).get("assessments") or {}
+    except (ValueError, AttributeError):
+        return False
+    return requested <= {key for key, value in assessments.items() if isinstance(value, dict) and value.get("verdict")}
+
+
 def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
     """Code-quality evaluation of every trial (each attempt of each arm) against
     the SDK criteria; assessments already on disk are kept."""
@@ -168,18 +179,19 @@ def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
         record_dir = result_root / str(record or "")
         if not record or not bundle.get("available") or not _capture_complete(result_root, record_dir):
             continue
-        if (record_dir / ASSESSMENT_FILENAME).is_file():
-            continue
         try:
             criteria = plugin.code_quality_criteria(_as_run_evidence(bundle))
         except Exception:
             criteria = []
         if not criteria:
             continue
+        requested = {str(c.get("key")) for c in criteria if c.get("key")}
+        if _assessment_covers(record_dir / ASSESSMENT_FILENAME, requested):
+            continue
         label = f"{run_id or mode} ({mode})"
         print(f"Code quality {label}, {len(criteria)} criteria ...", flush=True)
         try:
-            if evaluate_code_quality(
+            path = evaluate_code_quality(
                 result_root,
                 mode,
                 invoker,
@@ -187,13 +199,31 @@ def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
                 agent_name=agent,
                 task=str(bundle.get("evaluation_task") or ""),
                 mode_dir=record_dir,
-            ):
-                outcome["evaluated"].append(label)
-            else:  # criteria were given, so no assessment means no usable verdicts
+            )
+            if path is None:  # criteria were given, so no assessment means no usable verdicts
                 outcome["failed"].append(f"{label}: the evaluator returned no usable verdicts")
+            elif not _assessment_covers(path, requested):
+                # Partial: not kept, so a retry evaluates again.
+                Path(path).unlink(missing_ok=True)
+                outcome["failed"].append(f"{label}: the evaluator judged only some of the {len(requested)} criteria")
+            else:
+                outcome["evaluated"].append(label)
         except Exception as exc:
             outcome["failed"].append(f"{label}: {type(exc).__name__}: {exc}")
     return outcome
+
+
+def _contained_record(result_root: Path, record: str) -> Path | None:
+    """A record folder from the run plan that stays inside the result root, with no link on the way."""
+    rel = Path(record)
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    path = result_root
+    for part in rel.parts:
+        path = path / part
+        if path.is_symlink():
+            return None
+    return path if path.is_dir() and path.resolve().is_relative_to(result_root.resolve()) else None
 
 
 def attempt_diagnostics_section(result_root: Path) -> str:
@@ -206,9 +236,13 @@ def attempt_diagnostics_section(result_root: Path) -> str:
         if not record or mode not in first_seen:
             first_seen.add(mode)
             continue
-        record_dir = result_root / str(record)
+        record_dir = _contained_record(result_root, str(record))
+        if record_dir is None:
+            continue
         items = []
-        for report in sorted((record_dir / "rca").glob("rca_report_*.md")) if (record_dir / "rca").is_dir() else []:
+        rca_dir = record_dir / "rca"
+        reports = sorted(rca_dir.glob("rca_report_*.md")) if rca_dir.is_dir() and not rca_dir.is_symlink() else []
+        for report in (r for r in reports if r.is_file() and not r.is_symlink()):
             verdict = ""
             text = report.read_text(errors="replace").split("### Verdict", 1)
             if len(text) == 2:
@@ -216,7 +250,7 @@ def attempt_diagnostics_section(result_root: Path) -> str:
             topic = report.stem.removeprefix("rca_report_")
             items.append(f"RCA ({topic}): [{report.name}]({report.relative_to(result_root).as_posix()})" + (f" — {verdict}" if verdict else ""))
         assessment = record_dir / "code_quality_assessment.json"
-        if assessment.is_file():
+        if assessment.is_file() and not assessment.is_symlink():
             try:
                 verdicts = [str(v.get("verdict")) for v in (json.loads(assessment.read_text()).get("assessments") or {}).values()]
             except (ValueError, AttributeError):
@@ -320,7 +354,7 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
         )
         result["root_cause_analysis"] = run_root_cause_analysis(result_root, invoker, agent)
         result["code_quality"] = run_code_quality_evaluation(result_root, invoker, agent)
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:  # the Docker invoker reports a missing image as SystemExit
         fail(f"{type(exc).__name__}: {exc}")
     result["redacted_files"] = redact_credentials(result_root, agent)
     failures = result["root_cause_analysis"]["failed"] + result["code_quality"]["failed"]
