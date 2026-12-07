@@ -11,7 +11,9 @@ Scores the run against ground truth computed from the task's own data:
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global. Blank cells are skipped, and
-             columns with non-numeric values are not checked.
+             columns with non-numeric values are not checked. Each CSV file
+             in a site folder is a dataset (e.g. train, valid); a site with
+             several may report them pooled or per dataset.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
              Global whose bin counts match the pixels of the readable images,
@@ -20,7 +22,7 @@ Scores the run against ground truth computed from the task's own data:
 
 Settings come from /tests/task_checks.json (the task input's [checks]):
   kind = "tabular" | "image"   (default "tabular")
-  data_dir = "data"            relative to /workspace/source
+  data_dir = "data"            relative to /workspace/source ("." when site-N/ are at the top)
   sites = 2                    expected site-1..site-N
   mean_tolerance = 0.002
   csv_format = "header" | "no_header"  (default "header", tabular only)
@@ -78,19 +80,31 @@ def workspace_delta() -> dict:
 # ---------- ground truth ----------
 
 
+def _summary(values: list[float]) -> dict:
+    return {"count": len(values), "mean": sum(values) / len(values) if values else None}
+
+
 def tabular_truth() -> dict:
-    """{feature: {"count": {site|Global: n}, "mean": {site|Global: m}}} for numeric columns."""
-    columns: dict[str, dict[str, list[str]]] = {}
+    """{feature: {"count": {site|Global: n}, "mean": {site|Global: m},
+    "by_dataset": {"count"|"mean": {site|Global: {dataset: value}}}}} for numeric columns.
+
+    Each CSV file under a site folder is a dataset named by its path without
+    the suffix (e.g. train, valid). Statistics are checked for the pooled site
+    data or, when a site has several datasets, per dataset.
+    """
+    columns: dict[str, dict[str, dict[str, list[str]]]] = {}
     fieldnames = tabular_fieldnames(CONFIG)
     for site in SITES:
-        for path in sorted((DATA_DIR / site).rglob("*.csv")):
+        site_dir = DATA_DIR / site
+        for path in sorted(site_dir.rglob("*.csv")):
+            dataset = path.relative_to(site_dir).with_suffix("").as_posix()
             with path.open(newline="") as stream:
                 rows = csv.DictReader(stream, fieldnames=fieldnames)
                 for row in rows:
                     if fieldnames is not None and None in row:
                         raise ValueError(f"{path}:{rows.line_num}: CSV row has more fields than declared column names")
                     for name, raw in row.items():
-                        columns.setdefault(name, {}).setdefault(site, []).append(raw)
+                        columns.setdefault(name, {}).setdefault(site, {}).setdefault(dataset, []).append(raw)
     truth = {}
     for name, per_site in columns.items():
         # Blank cells are missing values: like pandas count()/mean(), statistics
@@ -98,20 +112,32 @@ def tabular_truth() -> dict:
         # value parses as a number.
         try:
             values = {
-                site: [float(v) for v in raw if v is not None and str(v).strip() != ""]
-                for site, raw in per_site.items()
+                site: {
+                    dataset: [float(v) for v in raw if v is not None and str(v).strip() != ""]
+                    for dataset, raw in per_dataset.items()
+                }
+                for site, per_dataset in per_site.items()
             }
         except (TypeError, ValueError):
             continue  # non-numeric feature: excluded by the skill's defaults
-        all_values = [v for site_values in values.values() for v in site_values]
-        if not all_values:
+        pooled = {site: [v for ds in per_dataset.values() for v in ds] for site, per_dataset in values.items()}
+        pooled["Global"] = [v for site_values in pooled.values() for v in site_values]
+        if not pooled["Global"]:
             continue
+        datasets = sorted({ds for per_dataset in values.values() for ds in per_dataset})
+        by_dataset = {site: {ds: _summary(v) for ds, v in per_dataset.items()} for site, per_dataset in values.items()}
+        by_dataset["Global"] = {
+            ds: _summary([v for per_dataset in values.values() for v in per_dataset.get(ds, [])]) for ds in datasets
+        }
         truth[name] = {
-            "count": {**{s: len(v) for s, v in values.items()}, "Global": len(all_values)},
-            "mean": {
-                **{s: sum(v) / len(v) for s, v in values.items() if v},
-                "Global": sum(all_values) / len(all_values),
-            },
+            stat: {site: _summary(v)[stat] for site, v in pooled.items() if v} for stat in ("count", "mean")
+        }
+        truth[name]["by_dataset"] = {
+            stat: {
+                site: {ds: summary[stat] for ds, summary in per_dataset.items() if summary[stat] is not None}
+                for site, per_dataset in by_dataset.items()
+            }
+            for stat in ("count", "mean")
         }
     return truth
 
@@ -220,6 +246,21 @@ def _matches(entry, expected, tolerance=0.0) -> bool:
     return False
 
 
+def _matches_datasets(entry, expected: dict, tolerance=0.0) -> bool:
+    """A {dataset: value} entry matching per-dataset truth, when a site has
+    several datasets. Names are matched when they agree with the file names;
+    otherwise the values must pair up one to one."""
+    if len(expected) < 2 or not isinstance(entry, dict) or len(entry) != len(expected):
+        return False
+    numbers = {key: value for key, value in entry.items() if isinstance(value, (int, float)) and not isinstance(value, bool)}
+    if len(numbers) != len(expected):
+        return False
+    if set(numbers) == set(expected):
+        return all(abs(float(numbers[key]) - expected[key]) <= tolerance for key in expected)
+    got, want = sorted(float(v) for v in numbers.values()), sorted(expected.values())
+    return all(abs(g - w) <= tolerance for g, w in zip(got, want))
+
+
 def check_tabular(output: dict, truth: dict) -> dict:
     problems = []
     for feature, stats in truth.items():
@@ -235,7 +276,10 @@ def check_tabular(output: dict, truth: dict) -> dict:
             for site, expected in stats[stat].items():
                 if site not in per_site:
                     problems.append(f"{feature}.{stat}.{site}: missing")
-                elif not _matches(per_site[site], expected, tolerance):
+                elif not (
+                    _matches(per_site[site], expected, tolerance)
+                    or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), tolerance)
+                ):
                     problems.append(f"{feature}.{stat}.{site}: {per_site[site]} != {round(expected, 4)}")
     return {"correct": not problems and bool(truth), "problems": problems}
 

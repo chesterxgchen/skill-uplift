@@ -11,6 +11,7 @@ SCORE_LABELS = {
     "job_generated": "Job generated (job.py)",
     # templates/train
     "simulation_completed": "Simulation completed",
+    "custom_aggregator": "Custom aggregator used",
     # templates/fedstats
     "stats_output_found": "Statistics output written",
     "stats_correct": "Statistics match the data",
@@ -30,9 +31,14 @@ def describe_trial(checks: dict) -> str:
     sim = next((s for s in simulations if s.get("completed")), simulations[0] if simulations else None)
     if sim is None:
         return f"{jobs}; no simulation found ({want})"
+    custom = checks.get("custom_aggregator")
+    aggregator = ""
+    if custom is not None:
+        classes = ", ".join(custom.get("classes") or []) or "none defined"
+        aggregator = f"; aggregator classes: {classes}, used={bool(custom.get('server_configs'))}"
     return (
         f"{jobs}; rounds {sim.get('rounds_started')}, finished={sim.get('finished_fedavg')}, "
-        f"server errors={sim.get('server_errors')} ({want})"
+        f"server errors={sim.get('server_errors')}{aggregator} ({want})"
     )
 
 

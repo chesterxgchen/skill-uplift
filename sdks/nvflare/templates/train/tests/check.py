@@ -8,14 +8,19 @@ Scores the run and snapshots evidence for the skill-uplift report:
   where one FedAvg attempt started the expected number of rounds and finished
   (attempts appended to the same log are scored separately).
 
-N and the round count come from /tests/task_checks.json, written from the task
-input's [checks] table (defaults: 2 sites, 2 rounds).
+- custom_aggregator (only with custom_aggregator = true): the agent wrote a
+  class deriving from an NVFLARE aggregator (a base whose name contains
+  "Aggregator"), and the completed simulation's server configuration names it.
+
+N, the round count, and custom_aggregator come from /tests/task_checks.json,
+written from the task input's [checks] table (defaults: 2 sites, 2 rounds).
 
 The skills let the agent choose any runtime directory, so the simulation is
 found by searching for its layout rather than at a fixed path. Evidence is
 copied to /logs/verifier/evidence/, which Harbor collects with the trial.
 """
 
+import ast
 import hashlib
 import json
 import os
@@ -27,6 +32,7 @@ _CONFIG_PATH = Path("/tests/task_checks.json")
 _CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
 EXPECTED_SITES = tuple(f"site-{i}" for i in range(1, int(_CONFIG.get("sites", 2)) + 1))
 EXPECTED_ROUNDS = int(_CONFIG.get("rounds", 2))
+CUSTOM_AGGREGATOR = bool(_CONFIG.get("custom_aggregator", False))
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 OUT = Path("/logs/verifier")
@@ -137,6 +143,57 @@ def summarize_simulation(sim_root: Path) -> dict:
     }
 
 
+def _base_name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Subscript):
+        return _base_name(node.value)
+    return ""
+
+
+def aggregator_classes(delta: dict) -> list[str]:
+    """Classes in the agent's created or modified Python files that derive from
+    an aggregator (ModelAggregator, Aggregator, InTimeAccumulateWeightedAggregator, ...)."""
+    names = []
+    for rel in delta["created"] + delta["modified"]:
+        if not rel.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse((WORKSPACE / rel).read_text(errors="replace"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and any("Aggregator" in _base_name(b) for b in node.bases):
+                names.append(node.name)
+    return sorted(set(names))
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
+    """Server configuration files of a simulation that reference one of the classes."""
+    found = []
+    for path in sorted((sim_root / "server").rglob("config_fed_server.json")):
+        try:
+            strings = set(_strings(json.loads(path.read_text())))
+        except (OSError, ValueError):
+            continue
+        if any(s == name or s.endswith("." + name) for s in strings for name in classes):
+            found.append(str(path))
+    return found
+
+
 def copy_evidence(delta: dict, simulations: list[dict]) -> None:
     budget = MAX_TOTAL_BYTES
 
@@ -173,6 +230,19 @@ def main() -> None:
         "job_generated": int(bool(job_files)),
         "simulation_completed": int(any(sim["completed"] for sim in simulations)),
     }
+    expected = {"sites": list(EXPECTED_SITES), "rounds": EXPECTED_ROUNDS}
+    custom = None
+    if CUSTOM_AGGREGATOR:
+        classes = aggregator_classes(delta)
+        used_in = [
+            config
+            for sim in simulations
+            if sim["completed"]
+            for config in server_configs_naming(Path(sim["path"]), classes)
+        ] if classes else []
+        custom = {"classes": classes, "server_configs": used_in}
+        scores["custom_aggregator"] = int(bool(used_in))
+        expected["custom_aggregator"] = True
     scores["reward"] = int(all(scores.values()))
 
     checks = {
@@ -180,8 +250,10 @@ def main() -> None:
         "job_files": job_files,
         "workspace_delta": delta,
         "simulations": simulations,
-        "expected": {"sites": list(EXPECTED_SITES), "rounds": EXPECTED_ROUNDS},
+        "expected": expected,
     }
+    if custom is not None:
+        checks["custom_aggregator"] = custom
     copy_evidence(delta, simulations)
     (OUT / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
     (OUT / "reward.json").write_text(json.dumps(scores) + "\n")
