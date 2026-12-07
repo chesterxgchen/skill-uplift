@@ -460,3 +460,51 @@ def test_an_unreadable_run_plan_omits_only_the_attempts_footer(tmp_path):
     run = _managed_run(tmp_path)
     (run / "bench" / "run_plan.json").write_text('{"entries": [')  # truncated
     assert diagnostics.attempt_diagnostics_section(run / "bench") == ""
+
+
+def test_an_atomic_write_through_a_link_inside_a_report_needs_the_lock(tmp_path):
+    from skill_uplift.analysis.harness.common import write_json_atomic
+    from skill_uplift.runlock import UnlockedWrite
+
+    run = _managed_run(tmp_path)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+    link = run / "bench" / "linked.json"
+    link.symlink_to(outside)  # the entry is in bench/; its target is not
+    with pytest.raises(UnlockedWrite):
+        write_json_atomic(link, {"x": 1})
+    assert link.is_symlink() and outside.read_text() == "{}"
+
+
+def test_a_link_outside_pointing_into_a_report_is_managed_too(tmp_path):
+    from skill_uplift.runlock import managed_run_dir
+
+    run = _managed_run(tmp_path)
+    link = tmp_path / "summary.md"
+    link.symlink_to(run / "bench" / "benchmark_insights.md")  # a plain write follows it into bench/
+    assert managed_run_dir(link) == run.resolve()
+
+
+def test_command_lock_considers_only_path_arguments(tmp_path, monkeypatch):
+    from skill_uplift.runlock import command_lock
+
+    run = _managed_run(tmp_path)
+    monkeypatch.chdir(run / "bench")  # a string like "summary" would resolve inside bench/
+    import multiprocessing
+
+    ready, release = multiprocessing.Event(), multiprocessing.Event()
+    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
+    holder.start()
+    try:
+        assert ready.wait(10)
+        with command_lock(["summary", tmp_path / "out.json"], "records summary"):  # no run is locked
+            pass
+    finally:
+        release.set()
+        holder.join(10)
+
+
+def test_non_object_plan_entries_are_skipped_in_the_footer(tmp_path):
+    run = _managed_run(tmp_path)
+    (run / "bench" / "run_plan.json").write_text(json.dumps({"entries": [None, {"mode": "with_skills", "record_dir": "r1"}]}))
+    assert diagnostics.attempt_diagnostics_section(run / "bench") == ""
