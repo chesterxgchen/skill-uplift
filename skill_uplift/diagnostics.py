@@ -98,8 +98,9 @@ def _write_status(result_root: Path, payload: dict) -> None:
 
 
 def _result_root(run_dir: Path) -> Path:
-    """RUN/bench/, built (with the adapter's output checks) when missing; never a link."""
-    from skill_uplift.adapters.bench import build_result_root
+    """RUN/bench/, built (with the adapter's output checks) when missing; never a link.
+    The caller holds the run's lock, so the unlocked builder is used."""
+    from skill_uplift.adapters.bench import _build_result_root as build_result_root
 
     result_root = run_dir / "bench"
     if result_root.is_symlink() or (result_root.exists() and not result_root.is_dir()):
@@ -330,7 +331,8 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
     from skill_uplift.runlock import run_lock
 
     # One writer per run (skill_uplift.runlock): while diagnostics run, a report
-    # rebuild of this run stops at once, and the reverse.
+    # rebuild of this run stops at once, and the reverse. Not re-entrant: inside,
+    # the report is built with the unlocked builder.
     with run_lock(Path(run_dir), f"running {agent} diagnostics"):
         return _diagnose(Path(run_dir).resolve(), agent)
 
