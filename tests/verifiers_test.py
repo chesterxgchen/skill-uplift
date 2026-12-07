@@ -567,3 +567,21 @@ def test_only_the_exact_deployed_app_is_read(train, tmp_path):
     sibling.parent.mkdir(parents=True)
     sibling.write_text(json.dumps({"components": [{"id": "agg", "path": "aggr.MeanAggregator"}], "workflows": [{"id": "w", "args": {"aggregator_id": "agg"}}]}))
     assert not train.server_configs_naming(tmp_path, ["aggr.MeanAggregator"])
+
+
+def test_header_only_files_count_zero(tmp_path):
+    check = _load("fedstats_header_only", TEMPLATES / "fedstats" / "tests" / "check.py")
+    (tmp_path / "site-1").mkdir()
+    (tmp_path / "site-1" / "train.csv").write_text("age\n10\n20\n")
+    (tmp_path / "site-1" / "valid.csv").write_text("age\n30\n")
+    (tmp_path / "site-2").mkdir()
+    (tmp_path / "site-2" / "train.csv").write_text("age\n")
+    (tmp_path / "site-2" / "valid.csv").write_text("age\n")
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    assert truth["age"]["count"]["site-2"] == 0 and truth["age"]["by_dataset"]["count"]["site-2"] == {"train": 0, "valid": 0}
+    fabricated = _output(
+        {"site-1": {"train": 2, "valid": 1}, "site-2": {"train": 5, "valid": 5}, "Global": {"train": 2, "valid": 1}},
+        {"site-1": {"train": 15.0, "valid": 30.0}, "site-2": {"train": 1.0, "valid": 1.0}, "Global": {"train": 15.0, "valid": 30.0}},
+    )
+    assert not check.check_tabular(fabricated, truth)["correct"]

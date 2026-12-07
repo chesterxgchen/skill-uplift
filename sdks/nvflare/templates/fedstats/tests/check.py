@@ -104,6 +104,10 @@ def tabular_truth() -> dict:
             dataset = path.relative_to(site_dir).with_suffix("").as_posix()
             with path.open(newline="") as stream:
                 rows = csv.DictReader(stream, fieldnames=fieldnames)
+                # Register the declared columns first, so a header-only file still
+                # counts as a dataset with 0 values (and no mean).
+                for name in rows.fieldnames or []:
+                    columns.setdefault(name, {}).setdefault(site, {}).setdefault(dataset, [])
                 for row in rows:
                     if fieldnames is not None and None in row:
                         raise ValueError(f"{path}:{rows.line_num}: CSV row has more fields than declared column names")
