@@ -273,14 +273,27 @@ def _safe_rel(rel) -> bool:
     return isinstance(rel, str) and bool(rel) and not Path(rel).is_absolute() and ".." not in Path(rel).parts
 
 
+def _unlinked_path(root: Path, rel: str) -> Path | None:
+    """Find a trial artifact without following any links below its root."""
+    if root.is_symlink() or not _safe_rel(rel):
+        return None
+    path = root
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            return None
+    return path
+
+
 def _contained(root: Path, rel: str) -> Path | None:
-    """root/rel when it stays inside root after resolving links, else None."""
+    """Keep the parent inside root. The caller can safely unlink a leaf link."""
     path = root / rel
     try:
+        resolved_root = root.resolve()
         resolved = path.parent.resolve() / path.name
-    except OSError:
+    except (OSError, RuntimeError):
         return None
-    return path if resolved.is_relative_to(root.resolve()) and resolved != root.resolve() else None
+    return path if resolved.is_relative_to(resolved_root) and resolved != resolved_root else None
 
 
 def _remove(path: Path) -> None:
@@ -315,9 +328,10 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
     - input: the project's original files only. Edits to or deletions of them
       are input changes; new files next to them are not.
     """
-    checks = _load(trial_dir / "verifier" / "checks.json", {}) or {}
+    checks_path = _unlinked_path(trial_dir, "verifier/checks.json")
+    checks = (_load(checks_path, {}) or {}) if checks_path is not None and checks_path.is_file() else {}
     delta = checks.get("workspace_delta") or {}
-    evidence = trial_dir / "verifier" / "evidence"
+    evidence = _unlinked_path(trial_dir, "verifier/evidence")
     source = task_dir / "environment" / "source"
     before, after, input_after = scratch / "before", scratch / "after", scratch / "input_after"
     for folder in (before, after, input_after):
@@ -330,7 +344,6 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
     # the reconstruction folders or read outside the verifier's evidence.
     # Deletions go first, so a file replaced by a folder (or the reverse) is
     # gone before the new entry is written.
-    copies = evidence / "workspace"
     for rel in delta.get("deleted", []):
         for root in (after, input_after):
             dst = _contained(root, _project_rel(rel)) if _safe_rel(rel) else None
@@ -338,8 +351,8 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
                 _remove(dst)
     for kind in ("created", "modified"):
         for rel in delta.get(kind, []):
-            src = _contained(copies, rel) if _safe_rel(rel) else None
-            if src is None or src.is_symlink() or not src.is_file():
+            src = _unlinked_path(evidence, f"workspace/{rel}") if evidence is not None and _safe_rel(rel) else None
+            if src is None or not src.is_file():
                 continue
             targets = [after] + ([input_after] if kind == "modified" else [])
             for root in targets:
@@ -353,16 +366,25 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
     # Template contract: a verifier puts runtime output (SDK run folders, result
     # files) under evidence/runtime/<label>/. Older NVFLARE verifiers used
     # evidence/simulation-*/ and evidence/stats-output-*.json; read those too.
-    runtime_dir = evidence / "runtime"
-    runtime_sources = [(path.name, path) for path in sorted(runtime_dir.iterdir()) if path.is_dir()] if runtime_dir.is_dir() else []
-    runtime_sources += [(path.name, path) for path in sorted(evidence.glob("simulation-*")) if path.is_dir()]
-    stats_files = sorted(evidence.glob("stats-output-*.json"))
-    if stats_files:
-        legacy = scratch / "legacy-stats-output"
-        legacy.mkdir(parents=True, exist_ok=True)
-        for path in stats_files:
-            shutil.copy2(path, legacy / path.name)
-        runtime_sources.append(("stats-output", legacy))
+    runtime_sources = []
+    if evidence is not None:
+        runtime_dir = _unlinked_path(evidence, "runtime")
+        if runtime_dir is not None and runtime_dir.is_dir():
+            runtime_sources.extend(
+                (path.name, path) for path in sorted(runtime_dir.iterdir()) if not path.is_symlink() and path.is_dir()
+            )
+        runtime_sources.extend(
+            (path.name, path) for path in sorted(evidence.glob("simulation-*")) if not path.is_symlink() and path.is_dir()
+        )
+        stats_files = [
+            path for path in sorted(evidence.glob("stats-output-*.json")) if not path.is_symlink() and path.is_file()
+        ]
+        if stats_files:
+            legacy = scratch / "legacy-stats-output"
+            legacy.mkdir(parents=True, exist_ok=True)
+            for path in stats_files:
+                shutil.copy2(path, legacy / path.name)
+            runtime_sources.append(("stats-output", legacy))
 
     # Run/output folders the agent created INSIDE the project are runtime
     # output, not generated source: find them by the SDK capture spec's
@@ -406,9 +428,29 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
 # ---------- one run ----------
 
 
+def _arm_trial_dirs(run_dir: Path, arm: str) -> list[Path]:
+    arm_dir = _unlinked_path(run_dir, arm)
+    if arm_dir is None:
+        return []
+    return sorted(p for p in arm_dir.glob("*__*") if not p.is_symlink() and p.is_dir())
+
+
+def _first_trial_config(run_dir: Path) -> Path | None:
+    for arm in ARM_FOR_MODE.values():
+        for trial in _arm_trial_dirs(run_dir, arm):
+            config = _unlinked_path(trial, "config.json")
+            if config is not None and config.is_file():
+                return config
+    return None
+
+
 def arm_trials(run_dir: Path, arm: str) -> list[Path]:
     """The arm's Harbor trials in the order they started (attempt 1, 2, ...)."""
-    trials = [p for p in (run_dir / arm).glob("*__*") if (p / "result.json").is_file()]
+    trials = []
+    for trial in _arm_trial_dirs(run_dir, arm):
+        result = _unlinked_path(trial, "result.json")
+        if result is not None and result.is_file():
+            trials.append(trial)
 
     def started(trial: Path) -> str:
         return str((_load(trial / "result.json", {}) or {}).get("started_at") or "")
@@ -537,7 +579,7 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
 
 def has_agent_events(run_dir: Path) -> bool:
     """True when the run's trials come from an agent this adapter can parse (Claude, Codex)."""
-    config_path = next(iter(sorted(Path(run_dir).glob("*/*__*/config.json"))), None)
+    config_path = _first_trial_config(run_dir.resolve())
     if config_path is None:
         return False
     try:
@@ -580,13 +622,22 @@ def _stage_evaluation_criteria(lock: dict, sdk: str | None, result_root: Path) -
 
 def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     run_dir = run_dir.resolve()
-    result_root = (result_root or run_dir / "bench").resolve()
+    output = result_root if result_root is not None else run_dir / "bench"
+    if output.is_symlink():
+        raise SystemExit(f"Refusing to write a report through a symlink: {output}")
+    if output.name in ("", ".."):
+        raise SystemExit(f"Give a dedicated report directory: {output}")
+    # Resolve the parent but keep the leaf as supplied. rmtree refuses a leaf
+    # symlink even if the path has changed since the check above.
+    result_root = output.parent.resolve() / output.name
+    if run_dir.is_relative_to(result_root):
+        raise SystemExit(f"The report directory cannot contain the run directory: {result_root}")
     task_input = _load(run_dir / "task_input.json", {}) or {}
     lock = _load(run_dir / "sdk.lock.json", {}) or {}
     task_dir = run_dir / "task" / task_input.get("name", "")
     if not (task_dir / "instruction.md").is_file():
         raise SystemExit(f"{run_dir} has no generated task (task/<name>/instruction.md)")
-    first_trial = next(iter(sorted(run_dir.glob("*/*__*/config.json"))), None)
+    first_trial = _first_trial_config(run_dir)
     if first_trial is None:
         raise SystemExit(f"{run_dir} has no Harbor trials")
     trial_config = _load(first_trial, {}) or {}
@@ -595,7 +646,8 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     if model and "/" in model:
         model = model.split("/", 1)[1]
 
-    shutil.rmtree(result_root, ignore_errors=True)
+    if result_root.exists():
+        shutil.rmtree(result_root)
     result_root.mkdir(parents=True)
     # The job is named after the task; its folder is the task's starting project.
     job_input = result_root / "job_input" / task_input["name"]

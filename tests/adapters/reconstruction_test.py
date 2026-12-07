@@ -20,6 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from skill_uplift.adapters.bench import write_workspace_delta
 
 CHECKS = Path(__file__).resolve().parents[2] / "skill_uplift" / "adapters" / "verifier_checks.py"
@@ -70,6 +72,49 @@ def test_paths_outside_the_reconstruction_are_left_alone(tmp_path: Path):
     assert list(outside.iterdir()) == []
     assert not (tmp_path / "escape.txt").exists() and not Path("/abs.txt").exists()
     assert not (scratch / "after" / "leak.txt").exists()
+
+
+@pytest.mark.parametrize("rel", ["verifier", "verifier/evidence", "verifier/evidence/workspace"])
+def test_linked_evidence_roots_are_ignored(tmp_path: Path, rel: str):
+    task, trial = _trial(
+        tmp_path, {"created": ["source/job.py"]}, {"source/job.py": "outside\n"}
+    )
+    root = trial / rel
+    outside = root.rename(tmp_path / "outside")
+    root.symlink_to(outside, target_is_directory=True)
+
+    scratch = _reconstruct(tmp_path, task, trial)
+
+    assert not (scratch / "after" / "job.py").exists()
+
+
+@pytest.mark.parametrize("link_runtime_root", [True, False])
+def test_runtime_evidence_ignores_links_and_captures_regular_files(tmp_path: Path, link_runtime_root: bool):
+    task, trial = _trial(tmp_path, {}, {})
+    evidence = trial / "verifier" / "evidence"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "log.txt").write_text("outside\n")
+
+    runtime = evidence / "runtime"
+    if link_runtime_root:
+        runtime.symlink_to(outside, target_is_directory=True)
+    else:
+        result = runtime / "result"
+        result.mkdir(parents=True)
+        (result / "metrics.json").write_text("{}\n")
+        (runtime / "linked").symlink_to(outside, target_is_directory=True)
+    (evidence / "simulation-linked").symlink_to(outside, target_is_directory=True)
+    (evidence / "stats-output-linked.json").symlink_to(outside / "log.txt")
+    (evidence / "stats-output-regular.json").write_text("{}\n")
+
+    _reconstruct(tmp_path, task, trial)
+
+    artifacts = tmp_path / "record" / "workspace_delta" / "runtime_artifacts"
+    expected = {"stats-output/stats-output-regular.json"}
+    if not link_runtime_root:
+        expected.add("result/metrics.json")
+    assert {p.relative_to(artifacts).as_posix() for p in artifacts.rglob("*") if p.is_file()} == expected
 
 
 def test_a_file_replaced_by_a_folder(tmp_path: Path):

@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from skill_uplift.adapters.bench import _codex_times, build_result_root, has_agent_events
+from skill_uplift.adapters.bench import _codex_times, arm_trials, build_result_root, has_agent_events
 
 T0 = "2026-12-06T22:00:00.000Z"
 
@@ -176,6 +176,45 @@ def test_build_result_root_writes_full_report(run_dir: Path):
     assert json.loads((record / "skills_list.json").read_text())["available"] == ["demo-skill"]
     # Scratch folders are removed.
     assert not (root / "_reconstructed").exists()
+
+
+@pytest.mark.parametrize("target_exists", [True, False])
+def test_report_refuses_a_linked_output(run_dir: Path, target_exists: bool):
+    target = run_dir.parent / "other-output"
+    if target_exists:
+        target.mkdir()
+        (target / "keep.txt").write_text("keep")
+    output = run_dir / "bench"
+    output.symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(SystemExit, match="report through a symlink"):
+        build_result_root(run_dir)
+
+    assert output.is_symlink()
+    if target_exists:
+        assert (target / "keep.txt").read_text() == "keep"
+    else:
+        assert not target.exists()
+
+
+def test_report_cannot_replace_the_run(run_dir: Path):
+    with pytest.raises(SystemExit, match="cannot contain the run directory"):
+        build_result_root(run_dir, result_root=run_dir)
+
+    assert (run_dir / "task_input.json").is_file()
+
+
+@pytest.mark.parametrize("link_arm", [True, False])
+def test_linked_trials_do_not_count(tmp_path: Path, link_arm: bool):
+    run = tmp_path / "run"
+    _make_trial(run, "baseline", modified=[], created=[], rewards={"reward": 1})
+    arm = run / "baseline"
+    path = arm if link_arm else arm / "task__abc"
+    outside = path.rename(tmp_path / "outside")
+    path.symlink_to(outside, target_is_directory=True)
+
+    assert not arm_trials(run, "baseline")
+    assert not has_agent_events(run)
 
 
 def test_repeats_map_attempts_and_give_pass_at_k(run_dir: Path):
