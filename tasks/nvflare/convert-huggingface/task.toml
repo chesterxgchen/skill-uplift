@@ -1,12 +1,22 @@
 # Task input: read by skill-uplift, never written. See tasks/README.md.
 # Skill under test: nvflare-convert-huggingface
 sdk = "nvflare"
-description = "Convert a standalone Hugging Face Trainer project to an NVFLARE FedAvg job and validate it locally."
+description = "Convert the SST-2 Hugging Face Trainer project to an NVFLARE FedAvg job and simulate 3 sites for 3 rounds."
 
-# Starting project inside the prepared SDK source, so it matches the SDK revision under test.
-# The project downloads a small public model at run time, so trials need internet access.
-source = { sdk_path = "examples/hello-world/agent-skills/huggingface-conversion/source" }
+# Starting project: the SST-2 Hugging Face project with its prepared data (flare_test/hf);
+# requirements.txt is installed at image build. Downloads a small public model
+# (google/bert_uncased_L-2_H-128_A-2), so it needs internet.
+source = "./source"
 
 [checks]
-sites = 2
-rounds = 2
+sites = 3
+rounds = 3
+local_epochs = 3  # reported in checks.json and the report, not scored
+
+[harbor.environment]
+# The prompt says "the training code in the current directory".
+workdir = "/workspace/source"
+
+[harbor.agent]
+# 3 sites x 3 rounds x 3 epochs of transformer training on CPU.
+timeout_sec = 3600.0

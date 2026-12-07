@@ -16,17 +16,24 @@ tasks/<sdk>/<task>/
 
 ## Tasks
 
-| Task | Skill under test | Template | Starting project | Checks |
+| Task | Skill under test | Template | Starting project (in `source/`) | Checks |
 |---|---|---|---|---|
-| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | NVFLARE `examples/hello-world/agent-skills/pytorch-conversion/source` | source unmodified, `job.py` created, FedAvg simulation with 2 sites and ≥ 2 rounds |
-| `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | NVFLARE `…/lightning-conversion/source` | same |
-| `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | NVFLARE `…/huggingface-conversion/source` (downloads a small public model; needs internet) | same |
-| `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-tabular`, data generated at image build | source and data unmodified, `job.py` created, statistics JSON written, count and mean per feature, per site and Global, match the data |
-| `nvflare/fedstats-image` | `nvflare-fed-stats` | `fedstats` | NVFLARE `…/fedstats-image`, data generated at image build (110 images per site, one corrupt file) | same, with the count of readable images (corrupt files excluded) per site and Global, and a histogram per site and Global |
+| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | source unmodified, `job.py` created, FedAvg simulation with 3 sites and ≥ 3 rounds; local epochs per round reported (not scored) |
+| `nvflare/convert-pytorch-custom-aggregator` | `nvflare-convert-pytorch` | `train` | the same AMES project (`../convert-pytorch/source`) | same, plus a class the agent wrote deriving from an NVFLARE aggregator that the completed simulation's workflow uses |
+| `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | AMES classifier in PyTorch Lightning, with its data | same as `convert-pytorch` |
+| `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | SST-2 sentiment classifier with the Hugging Face Trainer, with prepared data (downloads a small public model; needs internet) | same as `convert-pytorch` |
+| `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/data.csv` with a header row | source and data unmodified, `job.py` created, statistics JSON written, count and mean per numeric feature, per site and Global, match the data |
+| `nvflare/fedstats-tabular-no-header` | `nvflare-fed-stats` | `fedstats` | the same data without a header row; `README.md` lists the columns | same, with the README's column names |
+| `nvflare/fedstats-tabular-v2` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/{train,valid}.csv` with a header row | same; each file is a dataset, and statistics may be pooled per site or per dataset, named by file (`train`, `valid`) or a fixed alias (`training`; `validation`, `val`) |
+| `nvflare/fedstats-tabular-no-header-v2` | `nvflare-fed-stats` | `fedstats` | the v2 data without a header row; `README.md` lists the columns | same as `fedstats-tabular-v2`, with the README's column names |
+| `nvflare/fedstats-image` | `nvflare-fed-stats` | `fedstats` | 8-bit grayscale PNGs, `site-1..3/` (450, 350, 200 images), generated at image build by the seeded generator in `source/` | same, with the count of readable images per site and Global, and a histogram per site and Global |
 
-The prompts match the `PROMPT.md` files of the NVFLARE examples. The
-`fedstats` tasks include a reference solution, so `--agent oracle` checks that
-their verifier passes a correct result.
+Conversion tasks share one prompt, apart from the custom aggregator task's
+added request, and statistics tasks share another; both are given as written.
+Conversion tasks start the agent in the project folder, as the prompt's
+"current directory" expects, and install the project's training requirements
+at image build. The `fedstats` tasks include a reference solution, so
+`--agent oracle` checks that their verifier passes a correct result.
 
 Every task runs with the full NVFLARE skill set in the with_skills arm, as a
 user who installs the skills would have it, including `nvflare-orient` and

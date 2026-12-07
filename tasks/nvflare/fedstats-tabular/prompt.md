@@ -1,3 +1,1 @@
-I have tabular data from multiple sites in ./data. Calculate federated
-statistics for it and validate the result locally. Proceed without asking for
-additional confirmation.
+take this dataset, geneate a federated status job with NVFLARE, each site will calculate site stats,  simulation and report the final global stats

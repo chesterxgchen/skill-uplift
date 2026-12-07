@@ -1,12 +1,17 @@
 # Task input: read by skill-uplift, never written. See tasks/README.md.
 # Skill under test: nvflare-convert-pytorch
 sdk = "nvflare"
-description = "Convert a standalone PyTorch project to an NVFLARE FedAvg job and validate it locally."
+description = "Convert the AMES mutagenicity PyTorch project to an NVFLARE FedAvg job and simulate 3 sites for 3 rounds."
 
-# Starting project: a path inside the prepared SDK source, so it always matches
-# the SDK revision under test. Use source = "./source" for a folder kept here.
-source = { sdk_path = "examples/hello-world/agent-skills/pytorch-conversion/source" }
+# Starting project: the AMES PyTorch project with its data (flare_test/ames).
+source = "./source"
+setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu"
 
 [checks]
-sites = 2
-rounds = 2
+sites = 3
+rounds = 3
+local_epochs = 3  # reported in checks.json and the report, not scored
+
+[harbor.environment]
+# The prompt says "the training code in the current directory".
+workdir = "/workspace/source"

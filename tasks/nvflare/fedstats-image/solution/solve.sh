@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reference solution for --agent oracle: image-intensity statistics over data/site-*/
+# Reference solution for --agent oracle: image-intensity statistics over site-*/
 # (the nvflare-fed-stats image client template, counting readable images only).
 # Not shown to agents.
 set -euo pipefail
@@ -72,13 +72,13 @@ from client import ImageIntensityStatistics
 from nvflare.recipe.fedstats import FedStatsRecipe
 from nvflare.recipe.sim_env import SimEnv
 
-sites = ["site-1", "site-2"]
+sites = ["site-1", "site-2", "site-3"]
 recipe = FedStatsRecipe(
     name="fedstats_image",
     stats_output_path="statistics/image_stats.json",
     sites=sites,
     statistic_configs={"count": {}, "failure_count": {}, "histogram": {"*": {"bins": 10, "range": [0, 256]}}},
-    stats_generator=ImageIntensityStatistics(data_root_dir=os.path.abspath("data")),
+    stats_generator=ImageIntensityStatistics(data_root_dir=os.path.abspath(".")),
 )
 recipe.execute(SimEnv(clients=sites, workspace_root="/tmp/nvflare/simulation")).get_result()
 PY

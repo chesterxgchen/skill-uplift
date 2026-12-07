@@ -1,0 +1,7 @@
+__pycache__/
+data/
+outputs/
+fl_vocab.json
+fl_workspace/
+fl_job/
+fl_job_*/

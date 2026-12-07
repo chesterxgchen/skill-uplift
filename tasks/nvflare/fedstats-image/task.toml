@@ -2,17 +2,15 @@
 # Skill under test: nvflare-fed-stats
 sdk = "nvflare"
 template = "fedstats"
-description = "Compute federated image statistics over per-site PNG data and validate them locally."
+description = "Federated image statistics (image counts and pixel-intensity histograms) over 3 sites of grayscale PNGs."
 
-# Starting project inside the prepared SDK source; its generator creates data/
-# (110 images per site, plus one corrupt file at site-1) at image build.
-# The example README is left out: it tells the reader to install the NVFLARE
-# skills (npx skills add ...), which would give the baseline arm the skills
-# under test.
-source = { sdk_path = "examples/hello-world/agent-skills/fedstats-image", exclude = ["README.md"] }
-setup = "python generate_data.py"
+# Starting project: flare_test/image_stats, site-1..3/ flat folders of 8-bit
+# grayscale PNGs (450, 350 and 200 images), rebuilt at image build by its seeded
+# generator, which then removes itself so the agent sees the same project.
+source = "./source"
+setup = "python generate_image_dataset.py . && rm generate_image_dataset.py"
 
 [checks]
 kind = "image"
-data_dir = "data"
-sites = 2
+data_dir = "."
+sites = 3

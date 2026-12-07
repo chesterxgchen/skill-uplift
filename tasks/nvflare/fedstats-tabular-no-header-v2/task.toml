@@ -1,0 +1,44 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-fed-stats
+sdk = "nvflare"
+template = "fedstats"
+description = "Federated statistics over 3 sites of headerless patient CSV data split into train and valid."
+
+# Starting project: flare_test/tabular_no_header_v2: site-1..3/{train,valid}.csv without a header row;
+# README.md lists the columns. Each file is a dataset (pooled, or per dataset named by file or a fixed alias).
+source = "./source"
+
+[checks]
+kind = "tabular"
+data_dir = "."
+sites = 3
+csv_format = "no_header"
+columns = [
+    "age",
+    "sex",
+    "bmi",
+    "smoker",
+    "systolic_bp",
+    "diastolic_bp",
+    "heart_rate",
+    "respiratory_rate",
+    "temperature_c",
+    "spo2",
+    "glucose_mg_dl",
+    "hba1c_pct",
+    "total_cholesterol",
+    "hdl",
+    "ldl",
+    "triglycerides",
+    "creatinine",
+    "egfr",
+    "hemoglobin",
+    "wbc_count",
+    "platelet_count",
+    "sodium",
+    "potassium",
+    "num_prior_admissions",
+    "length_of_stay_days",
+    "diagnosis_group",
+    "readmitted_30d",
+]
