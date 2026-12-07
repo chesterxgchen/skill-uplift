@@ -545,3 +545,25 @@ def test_default_data_label_is_pooled_next_to_a_valid_split(tmp_path):
         {"site-1": {"data": 20.0}, "site-2": {"data": 20.0}, "Global": {"data": 20.0}},
     )
     assert check.check_tabular(pooled, truth)["correct"]
+
+
+def test_any_file_name_labels_a_split(tmp_path):
+    check = _load("fedstats_holdout", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site in ("site-1", "site-2"):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "train.csv").write_text("age,id\n10,a\n10,b\n")
+        (tmp_path / site / "holdout.csv").write_text("age,id\n,c\n")
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    counts = {s: {"train": 2, "holdout": 0} for s in ("site-1", "site-2")} | {"Global": {"train": 4, "holdout": 0}}
+    wrong = _output(counts, {s: {"holdout": 10.0} for s in ("site-1", "site-2", "Global")})
+    assert not check.check_tabular(wrong, truth)["correct"]
+
+
+def test_only_the_exact_deployed_app_is_read(train, tmp_path):
+    builtin = "nvflare.app_common.aggregators.intime_accumulate_model_aggregator.InTimeAccumulateWeightedAggregator"
+    _config_with(tmp_path, {"components": [{"id": "a", "path": builtin}], "workflows": [{"id": "w", "args": {"aggregator_id": "a"}}]})
+    sibling = tmp_path / "server" / "simulate_job" / "app_backup" / "config" / "config_fed_server.json"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text(json.dumps({"components": [{"id": "agg", "path": "aggr.MeanAggregator"}], "workflows": [{"id": "w", "args": {"aggregator_id": "agg"}}]}))
+    assert not train.server_configs_naming(tmp_path, ["aggr.MeanAggregator"])
