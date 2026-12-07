@@ -28,7 +28,7 @@ import tarfile
 import tempfile
 import threading
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,6 +48,7 @@ class Profile:
     analysis_plugin: str  # SDK id for the copied agent-skills-bench analysis (capture and report rules)
     evaluation_criteria: str | None  # path in the SDK source to evaluation criteria for the report
     folder: Path
+    template_evaluation_tasks: dict[str, str] = field(default_factory=dict)
 
     def template_dir(self, name: str | None = None) -> Path:
         template = self.folder / "templates" / (name or self.default_template)
@@ -75,6 +76,7 @@ def load_profile(name: str) -> Profile:
         analysis_plugin=data.get("analysis_plugin", data["name"]),
         evaluation_criteria=data.get("evaluation_criteria"),
         folder=folder,
+        template_evaluation_tasks=data.get("template_evaluation_tasks", {}),
     )
 
 

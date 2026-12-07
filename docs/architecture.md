@@ -234,7 +234,7 @@ reference-solution runs have no agent events and get the summary only.
 ### Common evidence structure and adapters
 
 The full report comes from agent-skills-bench's analysis code
-(`skill_uplift/analysis/`, copied unchanged apart from paths). It reads one
+(`skill_uplift/analysis/`, with integration changes for Harbor). It reads one
 SDK-neutral structure, a **result root**: `run_plan.json` plus a record folder
 per run (agent events, usage, activity, last message, workspace and input
 deltas, runtime artifacts, records, timing). Producers write that structure;
@@ -265,13 +265,13 @@ What the Harbor adapter maps:
 
 | Result-root record | From the Harbor run |
 |---|---|
-| `run_plan.json` | agent-skills-bench's own `pair` compilation; the job is named after the task |
+| `run_plan.json` | agent-skills-bench's `pair` compilation, including the evaluation task recorded for the SDK template |
 | `agent_events.jsonl` | `agent/claude-code.txt` or `agent/codex.txt`, normalized with the agent's event normalizer; timestamps from `written_at`, the Claude session log (by `uuid`), or the Codex rollout (by item order) |
 | `agent_stderr.txt`, `agent_last_message.txt` | non-JSON lines; Claude's result event or Codex's last message |
 | `workspace_delta/`, manifest | the task's starting project plus the verifier's `evidence/workspace/`, rooted at the project folder; `evidence/runtime/*` and run folders found inside the project (by the capture spec's markers) as runtime artifacts |
-| `input_delta/`, manifest | edits to or deletions of the project's original files (new files are not input changes) |
+| `input_delta/`, manifest | edits to or deletions of the project's original files. The verifier decides whether source changes fail the trial |
 | records, `timing.json` | agent-skills-bench's record synthesis and timing from `result.json` phases |
-| acceptance checks | `adapters/verifier_checks.py`: each verifier score as a critical check in the quality gate |
+| acceptance checks | `adapters/verifier_checks.py`: the overall verifier reward decides the acceptance check. Component scores explain the result |
 | `benchmark_profile_metadata.json`, `evaluation_rules/` | the SDK's `analysis_plugin` id and its staged `evaluation_criteria` |
 
 SDK-specific behavior is selected by the `analysis_plugin` id recorded in the

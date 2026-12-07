@@ -594,7 +594,7 @@ def _infer_pair_evaluation_metadata(options) -> dict[str, object]:
     }
 
 
-def pair_compilation_from_options(options) -> ScenarioCompilation:
+def pair_compilation_from_options(options, *, evaluation_task: str | None = None) -> ScenarioCompilation:
     adapter = agent_adapter_from_options(options)
     agent_model, model_was_explicit = agent_model_from_options(adapter, options)
     agent_entry: dict[str, object] = {"name": adapter.name}
@@ -604,8 +604,8 @@ def pair_compilation_from_options(options) -> ScenarioCompilation:
     repeats = options.repeats if options.repeats is not None else int(os.environ.get("BENCHMARK_REPEATS") or 1)
     if repeats > 1:
         comparison["repeats"] = repeats
-    inferred = _infer_pair_evaluation_metadata(options)
-    workflow = options.workflow or os.environ.get("BENCHMARK_WORKFLOW") or str(inferred.get("workflow") or "default")
+    evaluation = {"evaluation_task": evaluation_task} if evaluation_task else _infer_pair_evaluation_metadata(options)
+    workflow = options.workflow or os.environ.get("BENCHMARK_WORKFLOW") or str(evaluation.get("workflow") or "default")
     raw = {
         "name": f"pair {adapter.name} {options.job_input.name}",
         "prompt": str(options.prompt_path),
@@ -624,8 +624,8 @@ def pair_compilation_from_options(options) -> ScenarioCompilation:
     if options.unattended_dependency_install:
         raw["automation"] = {"unattended_dependency_install": True}
     for key in ("evaluation_task", "evaluation_selectors", "result_artifact", "quality_gate"):
-        if key in inferred:
-            raw[key] = inferred[key]
+        if key in evaluation:
+            raw[key] = evaluation[key]
     return compile_scenario(raw, base_dir=Path.cwd(), allow_external_prompt=True)
 
 

@@ -3056,8 +3056,14 @@ def _artifact_matches_fedstats_output_path(label: str, output_path: str) -> bool
 
 
 def _captured_federated_statistics_artifact(run: dict[str, Any]) -> str:
+    artifacts = _runtime_artifacts(run)
+    # Harbor's FedStats verifier saves result JSON separately from simulator logs.
+    for item in artifacts:
+        label = _artifact_label(item).replace("\\", "/")
+        if re.fullmatch(r"(?:runtime_artifacts/)?stats-output/[^/]+\.json", label):
+            return label
     configured_output_paths = _configured_fedstats_output_paths(run)
-    for item in _runtime_artifacts(run):
+    for item in artifacts:
         label = _artifact_label(item).replace("\\", "/")
         if not re.search(r"(^|/)server/simulate_job/", label):
             continue
@@ -3065,7 +3071,7 @@ def _captured_federated_statistics_artifact(run: dict[str, Any]) -> str:
             return label
     if configured_output_paths:
         return ""
-    for item in _runtime_artifacts(run):
+    for item in artifacts:
         label = _artifact_label(item).replace("\\", "/")
         if not re.search(r"(^|/)server/simulate_job/", label):
             continue

@@ -28,10 +28,11 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   `host/build.py` reads packaged rules from `analysis/config/evaluation`.
 - `config/agents/*.yaml` and `config/sdks/*.yaml` are copied from the source
   repository root; the analysis code reads them to select event parsers.
+- Pair compilation accepts the evaluation task recorded by the Harbor adapter.
+  Record synthesis uses the verifier's source policy when the adapter provides
+  it. The NVFLARE plugin recognizes statistics JSON captured by the verifier.
 
-The runner parts (`host/`, `container/`, `hooks/`) are kept unchanged because
-the report path imports helpers from them; skill-uplift does not use them to
-run agents. Harbor runs the agents.
+The report imports helpers from the copied runner. Harbor runs the agents.
 
 ## Tests
 
