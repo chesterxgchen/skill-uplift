@@ -128,6 +128,10 @@ finishes. It must write `/logs/verifier/reward.json`:
   verifier's verdict to decide whether those edits fail the trial.
 - Every key becomes a report row, labelled by the plugin.
 - Read per-task settings from `/tests/task_checks.json`.
+- A local template can define `validate_checks(checks)` in
+  `tests/check_settings.py`. Task generation calls it with template defaults
+  and all overrides before preparing the SDK. Raise `ValueError` with the
+  setting to fix.
 - Check what the agent produced (files, logs, outputs), not what it said.
 - Write `/logs/verifier/checks.json` with the facts behind each score, and copy
   useful evidence into `/logs/verifier/evidence/`: created and modified files

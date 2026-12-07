@@ -262,7 +262,7 @@ def test_fedstats_report_uses_task_type_and_verifier_result(
     [("no_header", True, False), ("no_header", False, False), ("header", True, False), (None, True, False), (None, True, True)],
 )
 def test_fedstats_csv_settings_and_verdict_reach_the_report(
-    run_dir: Path, csv_format: str | None, accepted: bool, legacy_default: bool
+    run_dir: Path, csv_format: str | None, accepted: bool, legacy_default: bool, monkeypatch: pytest.MonkeyPatch
 ):
     work = run_dir.parent / "workspace"
     source = work / "source"
@@ -299,7 +299,8 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(
         del metadata["checks"]["csv_format"]
         snapshot.write_text(json.dumps(metadata))
 
-    script = Path(__file__).resolve().parents[2] / "sdks/nvflare/templates/fedstats/tests/check.py"
+    monkeypatch.syspath_prepend(str(task_dir / "tests"))
+    script = task_dir / "tests" / "check.py"
     verifier = runpy.run_path(str(script))
     baseline = run_dir.parent / "baseline.json"
     baseline.write_text(json.dumps({p.relative_to(work).as_posix(): verifier["sha256"](p) for p in data.rglob("*.csv")}))

@@ -34,6 +34,8 @@ import os
 import shutil
 from pathlib import Path
 
+from check_settings import tabular_fieldnames
+
 _CONFIG_PATH = Path("/tests/task_checks.json")
 CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
 KIND = CONFIG.get("kind", "tabular")
@@ -77,29 +79,10 @@ def workspace_delta() -> dict:
 # ---------- ground truth ----------
 
 
-def _tabular_fieldnames() -> list[str] | None:
-    csv_format = CONFIG.get("csv_format", "header")
-    if csv_format == "header":
-        if "columns" in CONFIG:
-            raise ValueError('columns is only supported with csv_format = "no_header"')
-        return None
-    if csv_format != "no_header":
-        raise ValueError(f'csv_format must be "header" or "no_header", got {csv_format!r}')
-    names = CONFIG.get("columns")
-    if (
-        not isinstance(names, list)
-        or not names
-        or any(not isinstance(name, str) or not name.strip() for name in names)
-        or len(set(names)) != len(names)
-    ):
-        raise ValueError('csv_format = "no_header" requires an ordered list of unique, non-empty column names')
-    return names
-
-
 def tabular_truth() -> dict:
     """{feature: {"count": {site|Global: n}, "mean": {site|Global: m}}} for numeric columns."""
     columns: dict[str, dict[str, list[str]]] = {}
-    fieldnames = _tabular_fieldnames()
+    fieldnames = tabular_fieldnames(CONFIG)
     for site in SITES:
         for path in sorted((DATA_DIR / site).rglob("*.csv")):
             with path.open(newline="") as stream:
