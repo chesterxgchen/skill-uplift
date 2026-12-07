@@ -86,15 +86,20 @@ def ensure_investigator_image(agent: str) -> str:
 
 def _write_status(result_root: Path, payload: dict) -> None:
     """Write diagnostics_status.json without following a link planted at that path."""
-    import tempfile
-
     target = result_root / STATUS_FILE
-    # mkstemp creates the temp file exclusively (O_EXCL), so a planted link is never
+    # The temp file is created exclusively (O_EXCL|O_NOFOLLOW), so a planted link is never
     # followed; os.replace then replaces any link at the target instead of writing through it.
-    fd, tmp = tempfile.mkstemp(prefix=f".{STATUS_FILE}.", suffix=".tmp", dir=result_root)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(json.dumps(payload) + "\n")
-    os.replace(tmp, target)
+    from skill_uplift.runlock import replacement_temp
+
+    # Private by default (it can hold diagnostic error details); an existing file keeps its mode.
+    fd, tmp = replacement_temp(target, new_mode=0o600)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(json.dumps(payload) + "\n")
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _result_root(run_dir: Path) -> Path:
@@ -230,9 +235,15 @@ def _contained_record(result_root: Path, record: str) -> Path | None:
 def attempt_diagnostics_section(result_root: Path) -> str:
     """Markdown listing the diagnostics of every attempt after the first of each
     arm (the full report's sections show each arm's first run)."""
-    plan = json.loads((result_root / "run_plan.json").read_text()) if (result_root / "run_plan.json").is_file() else {}
+    from skill_uplift.analysis.harness.common import load_json
+
+    plan = load_json(result_root / "run_plan.json", {}) or {}  # unreadable plan: no footer
+    if not isinstance(plan, dict) or not isinstance(plan.get("entries"), list):
+        return ""
     first_seen, lines = set(), []
     for entry in plan.get("entries") or []:
+        if not isinstance(entry, dict):  # as the report loader does: skip malformed entries
+            continue
         mode, record = str(entry.get("mode")), entry.get("record_dir")
         if not record or mode not in first_seen:
             first_seen.add(mode)
@@ -265,14 +276,6 @@ def attempt_diagnostics_section(result_root: Path) -> str:
     if not lines:
         return ""
     return "\n## Diagnostics for other attempts\n\nThe sections above show each arm's first attempt; these are the agent-driven diagnostics of the others.\n\n" + "\n".join(lines) + "\n"
-
-
-def append_attempt_diagnostics(result_root: Path) -> None:
-    """Add the other attempts' diagnostics to benchmark_insights.md after a render."""
-    insights = result_root / "benchmark_insights.md"
-    section = attempt_diagnostics_section(result_root)
-    if section and insights.is_file() and not insights.is_symlink():
-        insights.write_text(insights.read_text().rstrip("\n") + "\n" + section)
 
 
 def _secrets(agent: str) -> list[str]:
@@ -308,7 +311,9 @@ def redact_credentials(result_root: Path, agent: str) -> int:
         for secret in secrets:
             redacted = redacted.replace(secret, "[REDACTED]")
         if redacted != text:
-            path.write_text(redacted)
+            from skill_uplift.runlock import write_report_file
+
+            write_report_file(path, redacted)
             changed += 1
     return changed
 
@@ -328,7 +333,13 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
             f"The {agent} investigator needs {names} in the environment (the container gets no host files). "
             "Run bin/diagnose.sh, which discovers them as bin/run.sh does."
         )
-    from skill_uplift.runlock import run_lock
+    from skill_uplift.runlock import RUN_MARKER, run_lock
+
+    # The same rule the copied report tools use to find (and lock) a run's report
+    # (skill_uplift.runlock.managed_run_dir): a saved bench/ without its run folder
+    # is not diagnosed, since its writers could not all agree on a lock.
+    if not (Path(run_dir) / RUN_MARKER).is_file():
+        raise SystemExit(f"{run_dir} is not a skill-uplift run folder (no task_input.json next to bench/)")
 
     # One writer per run (skill_uplift.runlock): while diagnostics run, a report
     # rebuild of this run stops at once, and the reverse. Not re-entrant: inside,
@@ -351,7 +362,6 @@ def _diagnose(run_dir: Path, agent: str) -> Path:
         redact_credentials(result_root, agent)
         status("failed", error=message)
         write_benchmark_reports(result_root)  # rendered with the DIAGNOSTICS FAILED state
-        append_attempt_diagnostics(result_root)
         raise SystemExit(redact(f"Diagnostics failed: {message}", agent))
 
     result = {"agent": agent}
@@ -376,6 +386,5 @@ def _diagnose(run_dir: Path, agent: str) -> Path:
     rendered = write_benchmark_reports(result_root)
     if any(code != 0 for code in rendered.values()):
         fail(f"report rendering failed: {rendered}")
-    append_attempt_diagnostics(result_root)
     status("done")
     return result_root

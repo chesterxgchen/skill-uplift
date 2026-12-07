@@ -82,6 +82,11 @@ from .reports._events import event_timeline_from_text, terminal_failure_anchor
 from .reports._loader import CAPTURE_STATE_COMPLETE, capture_state_for_mode, mode_dir_for_benchmark
 from .reports._text import sanitize_agent_markdown
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+
+
 MAX_INVESTIGATION_STEPS = 8
 MAX_INVESTIGATION_STEPS_CAP = 24
 # No IDLE timeout, ever. An agent step (investigation or code evaluation) does
@@ -1245,6 +1250,9 @@ def _rca_dir(mode_dir: Path) -> Path:
     """skill-uplift: the run's rca/ folder, refused when it is a link (or not a
     folder), so investigation output is never written through a planted link."""
     rca_dir = mode_dir / "rca"
+    from skill_uplift.runlock import assert_may_write
+
+    assert_may_write(rca_dir)  # under the run lock
     if rca_dir.is_symlink() or (rca_dir.exists() and not rca_dir.is_dir()):
         raise RuntimeError(f"Refusing to write RCA output through a symlink or non-folder: {rca_dir}")
     rca_dir.mkdir(parents=True, exist_ok=True)
@@ -1321,7 +1329,9 @@ def _write_rca_report(
     body = report_markdown if report_markdown else f"### Verdict\n\n{conclusion or 'not established'}"
     # The on-disk file is sanitized too: it may be read directly, not only
     # through the report engine's render-time sanitization.
-    report_path.write_text(sanitize_agent_markdown(f"{header}\n\n{body}\n"), encoding="utf-8")
+    from skill_uplift.runlock import write_report_file
+
+    write_report_file(report_path, sanitize_agent_markdown(f"{header}\n\n{body}\n"))
     # The legacy single-file name would double-embed next to the per-topic
     # file. Best-effort: a permissions hiccup here must not discard the
     # investigation that just completed.
@@ -1491,7 +1501,9 @@ def _regenerate_reports(result_root: Path) -> None:
     from .reports.benchmark_insights import benchmark_report, collect_benchmark_runs
 
     runs = collect_benchmark_runs(result_root)
-    (result_root / "benchmark_insights.md").write_text(benchmark_report(result_root, runs), encoding="utf-8")
+    from skill_uplift.runlock import write_report_file
+
+    write_report_file(result_root / "benchmark_insights.md", benchmark_report(result_root, runs))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1535,38 +1547,39 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip regenerating benchmark_insights.md after the investigation.",
     )
     args = parser.parse_args(argv)
-    agent_name, invoker = resolve_invoker(args.agent, sandbox=args.sandbox)
-    try:
-        if args.resynthesize:
-            report_path = resynthesize_report(
-                args.result_root,
-                args.mode,
-                invoker,
-                topic=args.topic,
-                agent_name=agent_name,
-                run_id=args.run_id,
-            )
-        else:
-            report_path = run_investigation(
-                args.result_root,
-                args.mode,
-                invoker,
-                topic=args.topic,
-                question=args.question,
-                max_steps=args.max_steps,
-                agent_name=agent_name,
-                run_id=args.run_id,
-            )
-    except AgentInvocationError as error:
-        print(error, file=sys.stderr)
-        return 1
-    if report_path is None:
-        return 1
-    print(report_path)
-    if not args.no_report_refresh:
-        _regenerate_reports(args.result_root)
-        print(args.result_root / "benchmark_insights.md")
-    return 0
+    with _report_lock(args.result_root, "running an RCA investigation"):
+        agent_name, invoker = resolve_invoker(args.agent, sandbox=args.sandbox)
+        try:
+            if args.resynthesize:
+                report_path = resynthesize_report(
+                    args.result_root,
+                    args.mode,
+                    invoker,
+                    topic=args.topic,
+                    agent_name=agent_name,
+                    run_id=args.run_id,
+                )
+            else:
+                report_path = run_investigation(
+                    args.result_root,
+                    args.mode,
+                    invoker,
+                    topic=args.topic,
+                    question=args.question,
+                    max_steps=args.max_steps,
+                    agent_name=agent_name,
+                    run_id=args.run_id,
+                )
+        except AgentInvocationError as error:
+            print(error, file=sys.stderr)
+            return 1
+        if report_path is None:
+            return 1
+        print(report_path)
+        if not args.no_report_refresh:
+            _regenerate_reports(args.result_root)
+            print(args.result_root / "benchmark_insights.md")
+        return 0
 
 
 if __name__ == "__main__":

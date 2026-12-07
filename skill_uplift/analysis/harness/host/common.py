@@ -343,7 +343,9 @@ def emit(message: str = "", *, logs: Iterable[Path] = (), prefix: str | None = N
         print(line, file=stream, flush=True)
         for log in logs:
             log.parent.mkdir(parents=True, exist_ok=True)
-            with log.open("a", encoding="utf-8") as handle:
+            from skill_uplift.runlock import report_append_path  # skill-uplift: lock-checked, never through a link
+
+            with report_append_path(log).open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
 
 

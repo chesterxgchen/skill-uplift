@@ -799,7 +799,4 @@ def _build_result_root(run_dir: Path) -> Path:
         shutil.rmtree(result_root / scratch, ignore_errors=True)
     replay_result_root(result_root)
     write_benchmark_reports(result_root)
-    from skill_uplift.diagnostics import append_attempt_diagnostics
-
-    append_attempt_diagnostics(result_root)
     return result_root

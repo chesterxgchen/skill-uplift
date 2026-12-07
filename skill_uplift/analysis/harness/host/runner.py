@@ -72,6 +72,14 @@ from .common import (
     write_runtime_image,
 )
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import refuse_managed_destination as _refuse_managed_destination  # noqa: E402
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+from skill_uplift.runlock import assert_may_write as _assert_may_write  # noqa: E402
+from skill_uplift.runlock import write_report_file as _write_report_file  # noqa: E402
+
+
 STALE_RESULT_FILES = (
     "comprehensive_report.json",
     "comprehensive_report.md",
@@ -517,6 +525,8 @@ def reject_parallel_comparison_runs(command: str) -> None:
 
 def clean_pair_result_root(result_root: Path) -> None:
     """Remove generated artifacts from older harness layouts before a fresh pair run."""
+
+    _refuse_managed_destination(result_root, "A pair result root")  # skill-uplift: never inside a run's report
 
     for spec in PAIR_RUNS:
         path = result_root / spec.mode
@@ -1148,6 +1158,7 @@ def refresh_replayed_usage_artifacts(record_dir: Path, mode: str, usage: dict[st
 
 
 def replay_result_root(result_root: Path, *, logs: Iterable[Path] = ()) -> dict[str, object]:
+    _assert_may_write(result_root)  # skill-uplift: under the run lock
     replay_metadata = {
         "schema_version": "1",
         "replayed": True,
@@ -1192,6 +1203,7 @@ def write_report_generator_status(result_root: Path, statuses: dict[str, int]) -
 
 
 def write_benchmark_reports(result_root: Path, *, logs: Iterable[Path] = ()) -> dict[str, int]:
+    _assert_may_write(result_root)  # skill-uplift: under the run lock
     statuses: dict[str, int] = {}
     try:
         try:
@@ -1212,10 +1224,7 @@ def write_benchmark_reports(result_root: Path, *, logs: Iterable[Path] = ()) -> 
             # the report.
             with suppress(Exception):
                 benchmark_insights.persist_quality_summary(result_root, runs)
-            (result_root / "benchmark_insights.md").write_text(
-                benchmark_insights.benchmark_report(result_root, runs),
-                encoding="utf-8",
-            )
+            _write_report_file(result_root / "benchmark_insights.md", benchmark_insights.benchmark_report(result_root, runs))
         except Exception as exc:
             write_host_error(result_root / "benchmark_insights_error.json", exc)
             emit(f"Benchmark insights report failed: {type(exc).__name__}: {exc}", logs=logs, stderr=True)
@@ -1504,11 +1513,12 @@ def run_pair(argv: list[str]) -> int:
     reject_parallel_comparison_runs("pair")
     options = parse_host_cli_options(argv, "pair")
     result_root = comparison_result_root(options)
+    _refuse_managed_destination(result_root, "The pair result root")  # skill-uplift: before any cleanup
     result_root.mkdir(parents=True, exist_ok=True)
     clean_pair_result_root(result_root)
     write_host_environment(result_root)
     console_log = result_root / "console_output.log"
-    console_log.write_text("", encoding="utf-8")
+    _write_report_file(console_log, "")
     logs = (console_log,)
     try:
         adapter = agent_adapter_from_options(options)
@@ -1572,10 +1582,11 @@ def run_scenario(argv: list[str]) -> int:
     except ScenarioValidationError as exc:
         return emit_scenario_validation_error(exc)
     result_root = scenario_result_root(options, compilation)
+    _refuse_managed_destination(result_root, "The scenario result root")  # skill-uplift: before any write
     result_root.mkdir(parents=True, exist_ok=True)
     write_host_environment(result_root)
     console_log = result_root / "console_output.log"
-    console_log.write_text("", encoding="utf-8")
+    _write_report_file(console_log, "")
     logs = (console_log,)
 
     emit(f"Result root: {result_root}", logs=logs)
@@ -1609,29 +1620,30 @@ def run_scenario(argv: list[str]) -> int:
 
 def run_report(argv: list[str]) -> int:
     options = parse_report_cli_options(argv)
-    console_log = options.result_root / "report_console_output.log"
-    console_log.write_text("", encoding="utf-8")
-    logs = (console_log,)
-    emit(f"Report result root: {options.result_root}", logs=logs)
-    summary = replay_result_root(options.result_root, logs=logs)
-    emit(f"Scenario summary: {options.result_root / 'scenario_summary.json'}", logs=logs)
-    emit(f"Scenario report: {options.result_root / 'reports' / 'scenario_report.md'}", logs=logs)
-    report_statuses = write_benchmark_reports(options.result_root, logs=logs)
-    if options.diagnostics:
-        # Backfill ONLY missing diagnostics (a killed/skipped auto-RCA or
-        # code-eval); existing outputs are kept, and each hook regenerates the
-        # reports when it produced something new.
-        autorun_rca_investigations(options.result_root, logs=logs, only_missing=True)
-        autorun_code_quality_evaluations(options.result_root, logs=logs, only_missing=True)
-    emit_benchmark_report_paths(options.result_root, logs=logs)
-    write_host_report_status(options.result_root, report_statuses)
-    # Report regenerates artifacts from an existing result tree; it preserves
-    # degraded benchmark status instead of re-asserting pass/fail.
-    return (
-        0
-        if summary.get("status") in {"passed", "degraded"} and all(status == 0 for status in report_statuses.values())
-        else 1
-    )
+    with _report_lock(options.result_root, "regenerating the full report"):
+        console_log = options.result_root / "report_console_output.log"
+        _write_report_file(console_log, "")
+        logs = (console_log,)
+        emit(f"Report result root: {options.result_root}", logs=logs)
+        summary = replay_result_root(options.result_root, logs=logs)
+        emit(f"Scenario summary: {options.result_root / 'scenario_summary.json'}", logs=logs)
+        emit(f"Scenario report: {options.result_root / 'reports' / 'scenario_report.md'}", logs=logs)
+        report_statuses = write_benchmark_reports(options.result_root, logs=logs)
+        if options.diagnostics:
+            # Backfill ONLY missing diagnostics (a killed/skipped auto-RCA or
+            # code-eval); existing outputs are kept, and each hook regenerates the
+            # reports when it produced something new.
+            autorun_rca_investigations(options.result_root, logs=logs, only_missing=True)
+            autorun_code_quality_evaluations(options.result_root, logs=logs, only_missing=True)
+        emit_benchmark_report_paths(options.result_root, logs=logs)
+        write_host_report_status(options.result_root, report_statuses)
+        # Report regenerates artifacts from an existing result tree; it preserves
+        # degraded benchmark status instead of re-asserting pass/fail.
+        return (
+            0
+            if summary.get("status") in {"passed", "degraded"} and all(status == 0 for status in report_statuses.values())
+            else 1
+        )
 
 
 def run_interactive(argv: list[str]) -> int:
