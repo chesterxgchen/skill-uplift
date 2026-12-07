@@ -448,16 +448,20 @@ def main() -> None:
     delta.add_argument("runtime_artifact_root", type=Path)
 
     args = parser.parse_args()
-    if args.command == "baseline":
-        write_workspace_baseline(args.workspace_root, args.out)
-    elif args.command == "delta":
-        capture_workspace_delta(
-            args.workspace_root,
-            args.baseline_path,
-            args.delta_root,
-            args.manifest_path,
-            args.runtime_artifact_root,
-        )
+    # skill-uplift: hold the lock of any run whose RUN/bench/ a path argument points into.
+    from skill_uplift.runlock import command_lock
+
+    with command_lock(vars(args).values(), "capturing workspace artifacts"):
+        if args.command == "baseline":
+            write_workspace_baseline(args.workspace_root, args.out)
+        elif args.command == "delta":
+            capture_workspace_delta(
+                args.workspace_root,
+                args.baseline_path,
+                args.delta_root,
+                args.manifest_path,
+                args.runtime_artifact_root,
+            )
 
 
 if __name__ == "__main__":

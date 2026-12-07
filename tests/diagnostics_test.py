@@ -395,3 +395,68 @@ def _try_write(writer, target, outcome):
         outcome.append("written")
     except UnlockedWrite:
         outcome.append("refused")
+
+
+def _child_write(target, go, result):
+    from skill_uplift.analysis.harness.common import write_json_atomic
+    from skill_uplift.runlock import UnlockedWrite
+
+    go.wait(10)
+    try:
+        write_json_atomic(Path(target), {"child": 1})
+        result.put("written")
+    except UnlockedWrite:
+        result.put("refused")
+
+
+def test_a_forked_child_does_not_inherit_write_authorization(tmp_path):
+    import multiprocessing
+
+    from skill_uplift.runlock import run_lock
+
+    run = _managed_run(tmp_path)
+    target = run / "bench" / "records" / "x.json"
+    ctx = multiprocessing.get_context("fork")
+    go, result = ctx.Event(), ctx.Queue()
+    with run_lock(run, "parent"):
+        child = ctx.Process(target=_child_write, args=(str(target), go, result))
+        child.start()
+    with run_lock(run, "parent again"):  # released and re-acquired: the child holds nothing
+        go.set()
+        outcome = result.get(timeout=10)
+    child.join(10)
+    assert outcome == "refused" and not target.exists()
+
+
+def test_standalone_events_parser_takes_the_run_lock(tmp_path, monkeypatch):
+    import multiprocessing
+
+    from skill_uplift.analysis.harness import events
+
+    run = _managed_run(tmp_path)
+    record = run / "bench" / "records" / "mode=with_skills"
+    record.mkdir(parents=True)
+    (record / "agent_events.jsonl").write_text("")
+    usage = record / "agent_usage.json"
+    usage.write_text('{"kept": 1}')
+    ready, release = multiprocessing.Event(), multiprocessing.Event()
+    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
+    holder.start()
+    try:
+        assert ready.wait(10)
+        argv = ["events", "parse", str(record / "agent_events.jsonl"), str(usage), str(record / "agent_activity.json")]
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit, match="busy"):
+            events.main()
+        assert usage.read_text() == '{"kept": 1}'
+    finally:
+        release.set()
+        holder.join(10)
+    events.main()  # free now: written through the shared writer
+    assert json.loads(usage.read_text()) != {"kept": 1}
+
+
+def test_an_unreadable_run_plan_omits_only_the_attempts_footer(tmp_path):
+    run = _managed_run(tmp_path)
+    (run / "bench" / "run_plan.json").write_text('{"entries": [')  # truncated
+    assert diagnostics.attempt_diagnostics_section(run / "bench") == ""

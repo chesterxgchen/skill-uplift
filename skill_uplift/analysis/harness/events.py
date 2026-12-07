@@ -265,8 +265,11 @@ def parse_usage_and_activity_data(events_path: Path) -> tuple[dict[str, Any], di
 
 def parse_usage_and_activity(events_path: Path, usage_out: Path, activity_out: Path) -> None:
     usage, activity = parse_usage_and_activity_data(events_path)
-    usage_out.write_text(json.dumps(usage, indent=2, sort_keys=True), encoding="utf-8")
-    activity_out.write_text(json.dumps(activity, indent=2, sort_keys=True), encoding="utf-8")
+    # skill-uplift: the shared atomic writer (checks the run lock for a run's RUN/bench/).
+    from .common import write_json_atomic
+
+    write_json_atomic(usage_out, usage)
+    write_json_atomic(activity_out, activity)
 
 
 def main() -> None:
@@ -276,7 +279,11 @@ def main() -> None:
     parser.add_argument("usage_out", type=Path)
     parser.add_argument("activity_out", type=Path)
     args = parser.parse_args()
-    parse_usage_and_activity(args.events_path, args.usage_out, args.activity_out)
+    # skill-uplift: hold the lock of any run whose RUN/bench/ a path argument points into.
+    from skill_uplift.runlock import command_lock
+
+    with command_lock(vars(args).values(), "parsing agent events"):
+        parse_usage_and_activity(args.events_path, args.usage_out, args.activity_out)
 
 
 if __name__ == "__main__":

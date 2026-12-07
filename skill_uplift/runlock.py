@@ -93,8 +93,11 @@ def refuse_managed_destination(path: Path, what: str) -> None:
 
 
 def _held_runs() -> set:
-    if not hasattr(_holding, "runs"):
-        _holding.runs = set()
+    # Per thread and per process: a child forked while a lock is held inherits the
+    # parent's thread-local state, so ownership recorded under another pid is
+    # discarded and the child must take the lock itself.
+    if getattr(_holding, "pid", None) != os.getpid():
+        _holding.runs, _holding.pid = set(), os.getpid()
     return _holding.runs
 
 
@@ -111,3 +114,21 @@ def assert_may_write(path: Path) -> None:
             f"Refusing to write {path} without the run lock of {run}: hold skill_uplift.runlock.run_lock "
             "(bin/run.sh, skill_uplift report, and bin/diagnose.sh do)"
         )
+
+
+@contextmanager
+def command_lock(values, purpose: str):
+    """For a copied standalone command: hold the lock of every run whose
+    RUN/bench/ any of its path arguments points into (each run once)."""
+    from contextlib import ExitStack
+
+    runs = []
+    for value in values:
+        if isinstance(value, (str, Path)) and str(value):
+            run = managed_run_dir(Path(value))
+            if run is not None and run not in runs:
+                runs.append(run)
+    with ExitStack() as stack:
+        for run in sorted(runs):
+            stack.enter_context(run_lock(run, purpose))
+        yield
