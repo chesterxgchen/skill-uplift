@@ -13,7 +13,7 @@ Scores the run and snapshots evidence for the skill-uplift report:
   "Aggregator"), and a workflow in the server configuration binds it as its
   aggregator (an aggregator-named argument, resolved through component ids),
   matched as module.Class.
-- local_epochs (only with local_epochs = E): every site's training executor in the
+- local_epochs (only with local_epochs = E; reported, not scored): every site's training executor in the
   completed simulation was configured for E local epochs per round (script
   arguments, read as a command line where the last --epochs wins, or
   epoch-named settings in its client configuration; if none are set there,
@@ -31,6 +31,7 @@ copied to /logs/verifier/evidence/, which Harbor collects with the trial.
 """
 
 import ast
+import fnmatch
 import hashlib
 import json
 import os
@@ -352,8 +353,8 @@ def entry_point_default(site_dir: Path, scripts: list[str]) -> float | None:
 
 
 def training_task_names(sim_root: Path) -> set:
-    """Task names the simulation's workflows train with (train_task_name and the
-    like); "train" when the server configuration names none."""
+    """Task names the simulation's workflows train with (train_task_name, or
+    task_name such as FedAvg's "fit"); "train" when the configuration names none."""
     names = set()
     for path in sorted((sim_root / "server").rglob("config_fed_server.json")):
         try:
@@ -364,26 +365,32 @@ def training_task_names(sim_root: Path) -> set:
         for workflow in workflows if isinstance(workflows, list) else []:
             args = workflow.get("args") if isinstance(workflow, dict) else None
             for key, value in (args if isinstance(args, dict) else {}).items():
-                if "train" in str(key).lower() and "task" in str(key).lower() and isinstance(value, str):
+                if str(key).lower() in ("train_task_name", "task_name") and isinstance(value, str):
                     names.add(value)
     return names or {"train"}
 
 
 def training_executor_config(config: dict, task_names: set) -> object:
-    """The part of a client configuration that runs the training task: the
-    executors whose tasks include it (or "*"), plus components they reference
-    by id. Executors for other tasks (e.g. validation) are left out."""
+    """The part of a client configuration that runs the training task, as
+    NVFLARE selects it: executors listing the task name, or, only when none
+    does, executors whose task pattern ("*", "tr*") matches it; plus components referenced by id from those
+    executors' own settings (not from their task lists)."""
     executors = config.get("executors")
     if not isinstance(executors, list):
         return config
-    selected = [
+    entries = [e for e in executors if isinstance(e, dict)]
+    exact = [e for e in entries if task_names & set(e.get("tasks") or [])]
+    patterns = [
         e
-        for e in executors
-        if isinstance(e, dict) and ("tasks" not in e or {"*", *task_names} & set(e.get("tasks") or []))
+        for e in entries
+        if "tasks" not in e
+        or any(isinstance(t, str) and fnmatch.fnmatchcase(name, t) for t in e.get("tasks") or [] for name in task_names)
     ]
+    selected = exact or patterns
+    settings = [{k: v for k, v in e.items() if k != "tasks"} for e in selected]
     components = {c.get("id"): c for c in config.get("components") or [] if isinstance(c, dict)}
-    referenced = [components[v] for v in set(_strings(selected)) if v in components]
-    return selected + referenced
+    referenced = [components[v] for v in set(_strings(settings)) if v in components]
+    return settings + referenced
 
 
 def local_epochs(sim_root: Path) -> dict:
@@ -459,8 +466,8 @@ def main() -> None:
     classes = aggregator_classes(delta) if CUSTOM_AGGREGATOR else []
     graded = None
     if CUSTOM_AGGREGATOR or EXPECTED_LOCAL_EPOCHS is not None:
-        # Every enabled check is graded on ONE completed simulation: the first
-        # that passes them all, else the one that passes the most.
+        # Checks and reported facts come from ONE completed simulation: the first
+        # that passes the custom aggregator check (when enabled), else the first.
         candidates = []
         for sim in (s for s in simulations if s["completed"]):
             result = {"simulation": sim["path"]}
@@ -472,9 +479,7 @@ def main() -> None:
             candidates.append(result)
 
         def passed(result: dict) -> int:
-            return int(bool((result.get("custom_aggregator") or {}).get("server_configs"))) + int(
-                bool((result.get("local_epochs") or {}).get("matches"))
-            )
+            return int(bool((result.get("custom_aggregator") or {}).get("server_configs")))
 
         graded = max(candidates, key=passed, default=None)
         if CUSTOM_AGGREGATOR:
@@ -482,8 +487,9 @@ def main() -> None:
             scores["custom_aggregator"] = int(bool(custom["server_configs"]))
             expected["custom_aggregator"] = True
         if EXPECTED_LOCAL_EPOCHS is not None:
+            # Reported, not scored: reading the configuration cannot fully reproduce
+            # how NVFLARE resolves the epochs a client trains with.
             epochs = (graded or {}).get("local_epochs") or {"per_site": {}, "matches": False}
-            scores["local_epochs"] = int(epochs["matches"])
             expected["local_epochs"] = EXPECTED_LOCAL_EPOCHS
     scores["reward"] = int(all(scores.values()))
 

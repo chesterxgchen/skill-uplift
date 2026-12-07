@@ -261,13 +261,13 @@ def _simulation(root: Path, aggregator: str, epochs: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    "runs, reward, graded",
+    "runs, graded, epochs",
     [
-        ([("builtin.Avg", "3"), ("aggr.MeanAggregator", "1")], 0, None),  # each run meets one check only
-        ([("aggr.MeanAggregator", "1"), ("aggr.MeanAggregator", "3")], 1, 1),  # a later run meets both
+        ([("builtin.Avg", "3"), ("aggr.MeanAggregator", "1")], 1, [1.0]),  # the run that passes the scored check
+        ([("aggr.MeanAggregator", "1"), ("aggr.MeanAggregator", "3")], 0, [1.0]),  # the first such run
     ],
 )
-def test_one_simulation_must_pass_every_check(train, tmp_path, monkeypatch, runs, reward, graded):
+def test_one_simulation_is_graded_and_epochs_are_reported_not_scored(train, tmp_path, monkeypatch, runs, graded, epochs):
     (train.WORKSPACE / "source" / "aggr.py").write_text("class MeanAggregator(ModelAggregator):\n    pass\n")
     (train.WORKSPACE / "source" / "job.py").write_text("")
     sims = [_simulation(tmp_path / f"sim{i}", agg, ep) for i, (agg, ep) in enumerate(runs)]
@@ -282,9 +282,9 @@ def test_one_simulation_must_pass_every_check(train, tmp_path, monkeypatch, runs
     train.main()
     scores = json.loads((tmp_path / "out" / "reward.json").read_text())
     checks = json.loads((tmp_path / "out" / "checks.json").read_text())
-    assert scores["reward"] == reward
-    if graded is not None:
-        assert checks["graded_simulation"] == sims[graded]["path"]
+    assert scores["reward"] == 1 and "local_epochs" not in scores
+    assert checks["graded_simulation"] == sims[graded]["path"]
+    assert checks["local_epochs"]["per_site"]["site-1"] == epochs
 
 
 @pytest.mark.parametrize(
@@ -360,3 +360,55 @@ def test_epochs_come_from_the_training_task_executor(train, tmp_path, train_epoc
     for name, epochs in (("train_client.py", train_epochs), ("validate_client.py", validate_epochs)):
         (custom / name).write_text(f'import argparse\np = argparse.ArgumentParser()\np.add_argument("--epochs", default={epochs})\n')
     assert train.local_epochs(tmp_path)["matches"] is ok
+
+
+def test_blank_split_does_not_let_a_wrong_mean_pass(tmp_path):
+    check = _load("fedstats_blank_split", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site in ("site-1", "site-2"):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "train.csv").write_text("age,id\n10,a\n10,b\n")
+        (tmp_path / site / "valid.csv").write_text("age,id\n,c\n")  # rows present, age entirely blank
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    counts = {s: {"train": 2, "valid": 0} for s in ("site-1", "site-2", "Global")}
+    counts["Global"] = {"train": 4, "valid": 0}
+    wrong = _output(counts, {s: {"train": 999, "valid": 10} for s in ("site-1", "site-2", "Global")})
+    right = _output(counts, {s: {"train": 10.0} for s in ("site-1", "site-2", "Global")})
+    assert not check.check_tabular(wrong, truth)["correct"]
+    assert check.check_tabular(right, truth)["correct"]
+
+
+@pytest.mark.parametrize(
+    "workflow_args, executors, ok",
+    [
+        # FedAvg's task_name="fit" selects the fit executor, not one named train.
+        ({"task_name": "fit"}, [(["fit"], "3"), (["train"], "1")], True),
+        # An exact task match wins over a wildcard executor.
+        ({"train_task_name": "train"}, [(["train"], "3"), (["*"], "1")], True),
+        # A pattern such as tr* routes the train task when nothing matches exactly.
+        ({"train_task_name": "train"}, [(["tr*"], "3"), (["validate"], "1")], True),
+    ],
+)
+def test_epochs_follow_nvflare_task_routing(train, tmp_path, workflow_args, executors, ok):
+    train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
+    _config_with(tmp_path, {"components": [], "workflows": [{"id": "w", "args": workflow_args}]})
+    _client_config(
+        tmp_path,
+        "site-1",
+        {"executors": [{"tasks": tasks, "executor": {"args": {"task_script_args": f"--epochs {n}"}}} for tasks, n in executors]},
+    )
+    assert train.local_epochs(tmp_path)["matches"] is ok
+
+
+def test_task_names_are_not_component_references(train, tmp_path):
+    train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
+    _config_with(tmp_path, {"components": [], "workflows": [{"id": "w", "args": {"train_task_name": "train"}}]})
+    _client_config(
+        tmp_path,
+        "site-1",
+        {
+            "executors": [{"tasks": ["train"], "executor": {"args": {"task_script_args": "--epochs 1"}}}],
+            "components": [{"id": "train", "path": "unused.Thing", "args": {"max_epochs": 3}}],
+        },
+    )
+    assert train.local_epochs(tmp_path)["per_site"]["site-1"] == [1.0]

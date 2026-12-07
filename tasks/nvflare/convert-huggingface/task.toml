@@ -11,7 +11,7 @@ source = "./source"
 [checks]
 sites = 3
 rounds = 3
-local_epochs = 3
+local_epochs = 3  # reported in checks.json and the report, not scored
 
 [harbor.environment]
 # The prompt says "the training code in the current directory".
