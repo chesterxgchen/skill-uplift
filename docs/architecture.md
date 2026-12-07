@@ -290,6 +290,27 @@ run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
 spec and report plugin currently live in
 `skill_uplift/analysis/harness/sdks/nvflare/`.
 
+### Agent-driven diagnostics
+
+After a Claude or Codex run, `bin/run.sh` starts `bin/diagnose.sh RUN` in the
+background (`SKILL_UPLIFT_DIAGNOSTICS=0` skips it). It runs agent-skills-bench's
+two agent steps on the result root, unchanged:
+
+| Step | When | Output in `bench/` |
+|---|---|---|
+| Root-cause analysis | for each with-skills regression the report flags (failure, failed check, slowdown, more tokens, structure) | `rca/rca_report_<topic>.md` per arm, embedded in the Root Cause Analysis section |
+| Code-quality evaluation | for each arm whose run was fully captured, against the SDK plugin's criteria | the arm's code-quality assessment, shown in the quality sections |
+
+The evidence was written by the agent under test, so the investigator runs only
+in a container, `skill-uplift-investigator:<agent>` (`docker/investigator/`):
+the agent CLI at the host's version, a non-root user, the evidence mounted
+read-only, and the vendor key passed as an environment variable; no host files
+are mounted. The image is built on first use and rebuilt when the host CLI
+version changes. Only missing diagnostics run, so `bin/diagnose.sh RUN` can be
+repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
+The investigator defaults to Claude (`--agent codex` needs `OPENAI_API_KEY`,
+since a ChatGPT sign-in file is not mounted).
+
 ## Contracts
 
 ### SDK plugin: `sdks/{name}/`
@@ -358,6 +379,7 @@ jobs/{stamp}-{task}-{agent}-{id}/
 ├── task_input.json               which task input or pair produced this run
 ├── sdk.lock.json                 which SDK build it used, the analysis plugin, and which skills were injected or excluded
 ├── bench/                        full report (agent-skills-bench result root and reports)
+├── diagnostics.log               background diagnostics output (bench/diagnostics_status.json: running, done, failed)
 ├── skills/                       the skills given to the with_skills arm
 ├── task/{name}/                  the generated Harbor task, exactly as run
 ├── baseline/                     Harbor job

@@ -226,12 +226,13 @@ jobs/                 produced: one folder per run (git-ignored)
 Working: NVFLARE SDK builds, task generation, credential discovery,
 verifiers (conversion and federated statistics), paired runs with Claude Code
 and Codex, and agent-skills-bench's full report from those runs, including
-pass@k and paired deltas over `--attempts`. Not yet done:
+pass@k and paired deltas over `--attempts`, and agent-driven diagnostics
+(root-cause analysis of with-skills regressions and code-quality evaluation,
+run by `bin/diagnose.sh` in a sandbox container). Not yet done:
 
 - scenarios: one file for agents × models × tasks (repeated attempts of one
   pair already give pass@k and paired deltas)
 - capture inside the container with the SDK's capture spec
-- agent-driven RCA and code-quality evaluation
 - a second SDK
 
 ## Documentation

@@ -100,7 +100,7 @@ def test_scenario_reproducibility_records_profile_image_targets(tmp_path):
     assert scenario["reproducibility"]["image_targets"]["codex"] == {
         "skills": "agent-skills-benchmark:codex-skills",
         "baseline": "agent-skills-benchmark:codex-baseline",
-        "report": "agent-skills-benchmark:codex-skills",
+        "report": "skill-uplift-investigator:codex",  # skill-uplift: diagnostics image
     }
 
 

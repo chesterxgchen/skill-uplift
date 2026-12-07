@@ -489,6 +489,8 @@ def _make_container_invoker(
 
 
 def _select_agent(agent: str | None, sandbox: str) -> str:
+    # skill-uplift: the caller names the investigator (skill_uplift.diagnostics).
+    agent = agent or os.environ.get("SKILL_UPLIFT_INVESTIGATOR") or None
     if agent:
         if agent not in _AGENT_CLI:
             raise SystemExit(f"Unknown RCA agent {agent!r}; choose from {sorted(_AGENT_CLI)}.")

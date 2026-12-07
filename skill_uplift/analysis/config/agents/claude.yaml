@@ -34,7 +34,8 @@ container_home: /workspace/.claude
 images:
   skills: agent-skills-benchmark:{agent}-skills
   baseline: agent-skills-benchmark:{agent}-baseline
-  report: agent-skills-benchmark:{agent}-skills
+  # skill-uplift: the diagnostics investigator image (docker/investigator/), built by skill_uplift.diagnostics.
+  report: skill-uplift-investigator:{agent}
 
 # Docker build inputs for the agent CLI layer and SDK skills setup target.
 # default_cli_version is the fallback pin; the build tracks the host's installed
