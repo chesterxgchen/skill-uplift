@@ -306,7 +306,9 @@ def redact_credentials(result_root: Path, agent: str) -> int:
         for secret in secrets:
             redacted = redacted.replace(secret, "[REDACTED]")
         if redacted != text:
-            path.write_text(redacted)
+            from skill_uplift.runlock import write_report_file
+
+            write_report_file(path, redacted)
             changed += 1
     return changed
 
