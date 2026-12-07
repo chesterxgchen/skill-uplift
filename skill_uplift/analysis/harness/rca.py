@@ -153,17 +153,68 @@ Rules:
   or harness expectation) and whether following it was possible — that is what a fix proposal needs.
 - Revisit earlier hypotheses after discovering a later causal factor. Ruling out guidance for an early
   red herring does not rule it out for the actual cause.
-- Set "conclusion" only when a further question would not change the analysis.
+- Weigh competing explanations: name the plausible ones and test each against BOTH runs' evidence before
+  settling on one; say which are ruled out and why.
+- Set "conclusion" only when a further question would not change the analysis, and never while the answer
+  leaves a gap (something not inspected, not verified, or unexplained) that the evidence files could close.
 """
 
-_GUIDANCE_CAUSALITY_AUDIT_QUESTION = (
-    "Before finalizing, audit the proposed causal chain against the captured guidance. For every contributing "
-    "cause identified so far—especially any cause discovered after an earlier red herring—inspect the relevant "
-    "skill text, prompt, and harness contract. Did the guidance instruct, omit, or misstate the behavior? If you "
-    "recommend documenting a missing behavior, explicitly decide whether that omission contributed to the extra "
-    "work; do not also call the cause unrelated to guidance without evidence that reconciles those claims. Return "
-    "a revised final conclusion."
+# skill-uplift: follow-ups the harness asks itself after the investigation of a
+# with_skills observation concludes (or its step budget runs out), so the report
+# answers what a reader would otherwise ask by hand.
+FOLLOWUP_SKILL_GUIDANCE = (
+    "Audit the proposed causal chain against the guidance the agent had. The skills given to the with_skills run "
+    "are under `context/skills/` (each SKILL.md and its references) and the task prompt is `context/task_prompt.md`. "
+    "For every contributing cause found so far, especially one discovered after an earlier red herring: which skill "
+    "file and section, or prompt line, covers this behavior? Quote it. Is the instruction clear, complete, and correct "
+    "for this case, or missing, ambiguous, or wrong? Did the agent read it and follow it (cite the events)? If you "
+    "recommend documenting a missing behavior, explicitly decide whether that omission contributed; if no guidance "
+    "covers it, say so. Return a revised final conclusion."
 )
+FOLLOWUP_COST = (
+    "Where did the time and tokens go? From both runs' agent events, break each run down by phase (reading skills "
+    "or docs, exploring the project, writing code, running and retrying commands, training or simulation) with "
+    "command counts and timestamps, and attribute the with_skills difference (extra time, extra tokens, retries) to "
+    "specific phases and steps."
+)
+FOLLOWUP_FIX = (
+    "What change would have let the agent avoid this and get it right in one step, with no error or retry? Give the "
+    "exact edit: the file (a path under `context/skills/`, the task prompt, or the harness), the section, and the "
+    "wording to add or change. List each change if several are needed; if no change to the skills or prompt would "
+    "help, say why."
+)
+_COST_TOPICS = {"slowdown", "tokens", "retries", "no_uplift"}
+# An answer that leaves a gap: the harness asks the investigator to close it.
+_GAP_PATTERN = re.compile(
+    r"\b(?:did not|didn't|could not|couldn't|was not able to) (?:open|read|inspect|check|verify|determine|find|confirm)"
+    r"|\bunproven\b|no direct (?:proof|evidence)|\bnot (?:verified|confirmed)\b|\bunclear why\b|\bunknown why\b",
+    re.IGNORECASE,
+)
+MAX_GAP_FOLLOWUPS = 2
+
+
+def followup_questions(seed: dict[str, Any]) -> list[str]:
+    """The fixed follow-ups for a seed: guidance, cost (for cost topics), and the fix; with_skills only."""
+    if str(seed.get("mode") or "") != "with_skills":
+        return []
+    questions = [FOLLOWUP_SKILL_GUIDANCE]
+    if str(seed.get("topic") or "") in _COST_TOPICS:
+        questions.append(FOLLOWUP_COST)
+    questions.append(FOLLOWUP_FIX)
+    return questions
+
+
+def gap_question(step: "InvestigationStep") -> str | None:
+    """A follow-up that closes a gap the step admits (unproven, not inspected, ...), if any."""
+    for text in (step.conclusion or "", step.answer):
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            if _GAP_PATTERN.search(sentence):
+                return (
+                    f"Close this gap in the investigation: \"{sentence.strip()[:300]}\" Read the files needed (the "
+                    "skills under `context/skills/`, the task prompt, both runs' agent events and verifier results) "
+                    "and answer it with quoted evidence."
+                )
+    return None
 
 
 @dataclass
@@ -335,14 +386,18 @@ def _claude_cli_args(cwd: str, *, sandboxed: bool) -> list[str]:
     # variadic and would swallow a positional prompt). ``cwd`` is unused —
     # claude uses its process/-w working dir.
     if sandboxed:
+        # skill-uplift: read-only tools in the container too. The vendor key is
+        # in the CLI's environment; without Bash (or any write, web, or agent
+        # tool) nothing model-controlled can run a command that reads it and
+        # sends it out. Reads of /proc (the process environment) are denied.
         return [
             "claude",
             "-p",
             "--strict-mcp-config",
             "--allowedTools",
-            "Bash,Read,Grep,Glob,Write,Edit",
+            "Read,Grep,Glob",
             "--disallowedTools",
-            "WebFetch,WebSearch,Task",
+            "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch,Task,Read(//proc/**),Grep(//proc/**),Glob(//proc/**)",
         ]
     return [
         "claude",
@@ -489,6 +544,8 @@ def _make_container_invoker(
 
 
 def _select_agent(agent: str | None, sandbox: str) -> str:
+    # skill-uplift: the caller names the investigator (skill_uplift.diagnostics).
+    agent = agent or os.environ.get("SKILL_UPLIFT_INVESTIGATOR") or None
     if agent:
         if agent not in _AGENT_CLI:
             raise SystemExit(f"Unknown RCA agent {agent!r}; choose from {sorted(_AGENT_CLI)}.")
@@ -605,7 +662,11 @@ def _stage_evidence_copy(result_root: Path, exclude: Iterable[Path] = ()) -> Pat
     # DESCENDS INTO symlinked directories, so a planted `evidence -> /home`
     # symlink would copy host files (reached via the link, individually not
     # symlinks) into the staged tree — and a link cycle recurses unboundedly.
-    staged_root = Path(tempfile.mkdtemp(prefix="rca_evidence_"))
+    # skill-uplift: the copy lives in a private (0700) host folder, but the copy
+    # itself is world-readable so the container's own user (not the host's UID
+    # on native Linux Docker) can read the read-only bind mount.
+    staged_root = Path(tempfile.mkdtemp(prefix="rca_evidence_")) / "evidence"
+    staged_root.mkdir(mode=0o755)
     resolved_root = result_root.resolve()
     excluded = {path.resolve() for path in exclude}
     for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
@@ -618,7 +679,15 @@ def _stage_evidence_copy(result_root: Path, exclude: Iterable[Path] = ()) -> Pat
             if source in excluded or source.is_symlink() or not source.is_file():
                 continue
             shutil.copyfile(source, target_dir / name)
+            os.chmod(target_dir / name, 0o644)
+        os.chmod(target_dir, 0o755)
     return staged_root
+
+
+def _remove_staged_copy(staged_root: Path) -> None:
+    """Remove a staged evidence copy and its private parent folder."""
+    parent = staged_root.parent
+    shutil.rmtree(parent if parent.name.startswith("rca_evidence_") else staged_root, ignore_errors=True)
 
 
 def _plan_entries(result_root: Path) -> list[dict[str, Any]]:
@@ -669,16 +738,17 @@ def _peer_entry(result_root: Path, entry: dict[str, Any] | None, mode: str) -> d
     entries = _plan_entries(result_root)
     if entry is not None and entry.get("comparison_group_id"):
         group = entry.get("comparison_group_id")
-        peer = next(
-            (
-                item
-                for item in entries
-                if item is not entry
-                and item.get("comparison_group_id") == group
-                and str(item.get("mode")) != str(entry.get("mode"))
-            ),
-            None,
-        )
+        candidates = [
+            item
+            for item in entries
+            if item is not entry
+            and item.get("comparison_group_id") == group
+            and str(item.get("mode")) != str(entry.get("mode"))
+        ]
+        # skill-uplift: with repeats, every attempt shares the group; pair attempt k
+        # with the other arm's attempt k (same repeat_index), not the first one.
+        same_repeat = [item for item in candidates if item.get("repeat_index") == entry.get("repeat_index")]
+        peer = (same_repeat or candidates or [None])[0]
         if peer is not None:
             return peer
     return next((item for item in entries if str(item.get("mode")) != mode), None)
@@ -719,13 +789,42 @@ def _base_seed(result_root: Path, mode: str, topic: str, run_id: str | None = No
     return seed
 
 
+def _verifier_reward(mode_dir: Path | str | None) -> float | None:
+    """The task verifier's overall reward for a run (skill-uplift: <mode_dir>/verifier/reward.json)."""
+    if not mode_dir:
+        return None
+    reward = (load_json(Path(mode_dir) / "verifier" / "reward.json", {}) or {}).get("reward")
+    return float(reward) if isinstance(reward, (int, float)) and not isinstance(reward, bool) else None
+
+
+def _failed_commands(mode_dir: Path | str | None) -> list[str]:
+    """Commands in a run's event stream that exited nonzero."""
+    events_path = Path(mode_dir) / "agent_events.jsonl" if mode_dir else None
+    if events_path is None or not events_path.is_file():
+        return []
+    with events_path.open("rb") as stream:
+        text = stream.read(MAX_AGENT_EVENTS_TEXT_BYTES).decode("utf-8", errors="replace")
+    return [
+        str(item.get("command") or "")
+        for item in event_timeline_from_text(text)
+        if item.get("kind") == "command" and item.get("exit_code") not in (None, 0)
+    ]
+
+
 def seed_failure_context(result_root: Path, mode: str, run_id: str | None = None) -> dict[str, Any] | None:
-    """Deterministic seed only: the terminal failure the agent will investigate."""
+    """Deterministic seed only: the terminal failure the agent will investigate.
+
+    skill-uplift: a failed command in a run the task verifier passed did not
+    decide the outcome (the agent recovered), so it is not investigated on its
+    own; the retries topic covers avoidable failures."""
 
     seed = _base_seed(result_root, mode, "failure", run_id)
     mode_dir = Path(seed["mode_dir"])
     events_path = mode_dir / "agent_events.jsonl"
     if not events_path.is_file():
+        return None
+    reward = _verifier_reward(mode_dir)
+    if reward is not None and reward >= 1:
         return None
     with events_path.open("rb") as stream:
         events_text = stream.read(MAX_AGENT_EVENTS_TEXT_BYTES).decode("utf-8", errors="replace")
@@ -900,12 +999,67 @@ def seed_custom_context(result_root: Path, mode: str, question: str, run_id: str
     return seed
 
 
+def seed_retry_context(result_root: Path, mode: str, run_id: str | None = None) -> dict[str, Any] | None:
+    """skill-uplift: why the with-skills run needed more failed-and-retried
+    commands than its peer, and which of them were avoidable."""
+
+    if mode != "with_skills":
+        return None
+    seed = _base_seed(result_root, mode, "retries", run_id)
+    failed = _failed_commands(seed["mode_dir"])
+    peer_failed = _failed_commands(seed.get("base_mode_dir"))
+    if not failed or len(failed) <= len(peer_failed):
+        return None
+    base = seed.get("base_mode") or "baseline"
+    shown = "; ".join(f"`{command[:120]}`" for command in failed[:5])
+    seed.update(
+        {
+            "headline": f"{mode} run recovered from {len(failed)} failed command(s) ({base}: {len(peer_failed)}): {shown}",
+            "seed_question": (
+                f"The {mode} run hit {len(failed)} failed command(s) it had to recover from (the {base} run: "
+                f"{len(peer_failed)}). For each, what was the agent trying to do, what went wrong, and what did it "
+                "do next? Which retries were avoidable, and what led the agent into them: a skill instruction, the "
+                "prompt, the environment, or guesswork?"
+            ),
+        }
+    )
+    return seed
+
+
+def seed_no_uplift_context(result_root: Path, mode: str, run_id: str | None = None) -> dict[str, Any] | None:
+    """skill-uplift: both arms reached the same verifier outcome, so the skills
+    did not change the result; ask why."""
+
+    if mode != "with_skills":
+        return None
+    seed = _base_seed(result_root, mode, "no_uplift", run_id)
+    reward, peer_reward = _verifier_reward(seed["mode_dir"]), _verifier_reward(seed.get("base_mode_dir"))
+    if reward is None or peer_reward is None or reward != peer_reward:
+        return None
+    base = seed.get("base_mode") or "baseline"
+    outcome = "passed" if reward >= 1 else "failed"
+    seed.update(
+        {
+            "headline": f"{mode} and {base} both {outcome} the task verifier (reward {reward:g}): the skills did not change the outcome",
+            "seed_question": (
+                f"Both arms {outcome} the task. What did the {mode} agent do differently from the {base} agent "
+                "(skill files read, steps taken, commands run, files produced), and why did the skills not change "
+                "the outcome? Did the agent load the skill that covers this task, and does that skill cover it?"
+                + (" Did the skills at least make the run faster or cheaper, and if not, why not?" if reward >= 1 else "")
+            ),
+        }
+    )
+    return seed
+
+
 _TOPIC_SEEDERS: dict[str, Callable[..., dict[str, Any] | None]] = {
     "failure": seed_failure_context,
     "quality": seed_quality_context,
     "slowdown": seed_slowdown_context,
     "tokens": seed_token_context,
     "structure": seed_structure_context,
+    "retries": seed_retry_context,
+    "no_uplift": seed_no_uplift_context,
 }
 
 # ``auto`` scans these in order, each gated by a deterministic observation read
@@ -915,7 +1069,7 @@ _TOPIC_SEEDERS: dict[str, Callable[..., dict[str, Any] | None]] = {
 # separately after this list: it has no cheap numeric gate in this SDK-agnostic
 # loop, so auto fires it only when the host-persisted quality_summary.json
 # shows a real regression (see resolve_seed / _structure_regressed).
-_AUTO_TOPICS = ("failure", "quality", "slowdown", "tokens")
+_AUTO_TOPICS = ("failure", "quality", "slowdown", "tokens", "retries", "no_uplift")
 
 
 def _score_number(value: Any) -> float | None:
@@ -1019,12 +1173,20 @@ def _step_prompt(seed: dict[str, Any], steps: list[InvestigationStep], question:
             f" The comparison baseline ({seed['base_mode']}) evidence is under "
             f"`{Path(seed['base_mode_dir']).relative_to(result_root)}/` — contrast against it where relevant."
         )
+    context_pointer = ""
+    if (result_root / "context").is_dir():
+        # skill-uplift: the guidance the agent had and each run's verifier verdict.
+        context_pointer = (
+            " The guidance the agent had is under `context/`: the skills given to the with_skills run in "
+            "`context/skills/` and the task prompt in `context/task_prompt.md`. Each run's task verifier result "
+            "(the scores and the facts behind them) is in `verifier/checks.json` under its record folder."
+        )
     return (
         "You are investigating the root cause of a benchmark observation. "
         f"Your working directory is the benchmark result root; the investigated run's captured evidence is under "
         f"`{Path(seed['mode_dir']).relative_to(result_root)}/` "
         f"(agent event stream: `{seed['events_file']}`; the agent's input prompt: prompt.txt; "
-        f"generated/changed files: workspace_delta/).{base_pointer}\n\n"
+        f"generated/changed files: workspace_delta/).{base_pointer}{context_pointer}\n\n"
         f"{_UNTRUSTED_DATA_PREAMBLE}\n\n"
         "Observation under investigation:\n"
         f"{_captured_block(seed['headline'])}\n\n"
@@ -1056,8 +1218,14 @@ def _synthesis_prompt(seed: dict[str, Any], steps: list[InvestigationStep]) -> s
         "excludes (omit the section if none were ruled out).\n"
         "- `### Evidence` — bullets, each ONE finding with its file reference in backticks and a "
         "SHORT quote (trim quotes to the decisive fragment, under ~25 words).\n"
-        "- `### Recommendation` — bullets, one per actionable change, each starting with the owner "
-        "in bold (e.g. **Prompt:**, **Skill:**, **Harness:**).\n"
+        "- `### Skill guidance` — which skill file and section (or prompt line) covers the behavior, with a "
+        "short quote; whether it is clear, complete, and correct for this case; and whether the agent read and "
+        "followed it. Omit only when the trail has no guidance findings.\n"
+        "- `### Where the time and tokens went` — per-phase comparison of both runs (omit when the trail has "
+        "no cost findings).\n"
+        "- `### Fix` — bullets, one per exact edit that would let the agent get it right in one step, each "
+        "starting with the owner in bold (**Skill:**, **Prompt:**, **Harness:**), then the file and section in "
+        "backticks, then the wording to add or change.\n"
         "For slowdown reports, separate measured provider/API time, captured command time, and unsupported "
         "causal hypotheses. Do not infer that tokens, response gaps, skill loading, or reasoning caused latency "
         "from correlation alone. Count full and smoke executions in both modes, and do not call outcomes "
@@ -1071,6 +1239,23 @@ def _synthesis_prompt(seed: dict[str, Any], steps: list[InvestigationStep]) -> s
         f"Observation investigated:\n{_captured_block(seed['headline'])}\n\n"
         f"Investigation trail:\n{_captured_block(qa)}\n"
     )
+
+
+def _rca_dir(mode_dir: Path) -> Path:
+    """skill-uplift: the run's rca/ folder, refused when it is a link (or not a
+    folder), so investigation output is never written through a planted link."""
+    rca_dir = mode_dir / "rca"
+    if rca_dir.is_symlink() or (rca_dir.exists() and not rca_dir.is_dir()):
+        raise RuntimeError(f"Refusing to write RCA output through a symlink or non-folder: {rca_dir}")
+    rca_dir.mkdir(parents=True, exist_ok=True)
+    return rca_dir
+
+
+def _drop_link(path: Path) -> Path:
+    """Remove a link planted at an output path so writing creates a regular file."""
+    if path.is_symlink():
+        path.unlink()
+    return path
 
 
 def _topic_slug(topic: Any) -> str:
@@ -1125,10 +1310,9 @@ def load_investigation_trail(mode_dir: Path, topic: str) -> tuple[dict[str, Any]
 def _write_rca_report(
     mode_dir: Path, seed: dict[str, Any], steps: list[InvestigationStep], report_markdown: str, agent_name: str
 ) -> Path:
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True, exist_ok=True)
+    rca_dir = _rca_dir(mode_dir)
     topic_slug = _topic_slug(seed["topic"])
-    report_path = rca_dir / f"rca_report_{topic_slug}.md"
+    report_path = _drop_link(rca_dir / f"rca_report_{topic_slug}.md")
     conclusion = next((step.conclusion for step in reversed(steps) if step.conclusion), "")
     header = (
         f"**{seed['headline']}** — investigated by `{agent_name}` over {len(steps)} question(s); "
@@ -1183,7 +1367,7 @@ def resynthesize_report(
     try:
         report_markdown = invoker(_synthesis_prompt(seed, steps), staged_root).strip()
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _remove_staged_copy(staged_root)
     return _write_rca_report(mode_dir, seed, steps, report_markdown, agent_name)
 
 
@@ -1204,15 +1388,12 @@ def run_investigation(
         return None
     max_steps = max(1, min(int(max_steps), MAX_INVESTIGATION_STEPS_CAP))
     mode_dir = _contained_mode_dir(result_root, Path(seed["mode_dir"]))
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True, exist_ok=True)
-    trail_path = rca_dir / f"investigation_{_topic_slug(seed['topic'])}.jsonl"
-    partial_path = trail_path.with_name(trail_path.name + ".partial")
+    rca_dir = _rca_dir(mode_dir)
+    trail_path = _drop_link(rca_dir / f"investigation_{_topic_slug(seed['topic'])}.jsonl")
+    partial_path = _drop_link(trail_path.with_name(trail_path.name + ".partial"))
     steps: list[InvestigationStep] = []
     question = str(seed["seed_question"])
     asked = {question}
-    guidance_causality_audited = False
-    guidance_audit_pending = False
     # The prior run's RCA outputs stay on disk until the first new step
     # completes (an immediate invoker failure must not discard them), but a
     # fresh investigation must not read its own predecessor's conclusions as
@@ -1233,16 +1414,12 @@ def run_investigation(
         with partial_path.open("w", encoding="utf-8") as stream:
             stream.write(json.dumps({"seed": seed, "agent": agent_name}) + "\n")
             stream.flush()
-            investigation_steps = 0
-            while investigation_steps < max_steps or guidance_audit_pending:
-                is_guidance_audit = guidance_audit_pending
-                guidance_audit_pending = False
-                if not is_guidance_audit:
-                    investigation_steps += 1
-                raw = invoker(_step_prompt(seed, steps, question, result_root), staged_root)
+
+            def ask(current: str) -> InvestigationStep:
+                raw = invoker(_step_prompt(seed, steps, current, result_root), staged_root)
                 payload = parse_agent_answer(raw)
                 step = InvestigationStep(
-                    question=question,
+                    question=current,
                     answer=str(payload.get("answer") or "").strip(),
                     evidence=[item for item in payload.get("evidence") or [] if isinstance(item, dict)],
                     next_question=(str(payload["next_question"]).strip() if payload.get("next_question") else None),
@@ -1270,24 +1447,23 @@ def run_investigation(
                     os.replace(partial_path, trail_path)
                     with suppress(OSError):
                         (rca_dir / f"rca_report_{_topic_slug(seed['topic'])}.md").unlink()
-                if (
-                    step.conclusion
-                    and str(seed.get("mode") or "") == "with_skills"
-                    and str(seed.get("topic") or "") in {"slowdown", "tokens"}
-                    and not guidance_causality_audited
-                    and _GUIDANCE_CAUSALITY_AUDIT_QUESTION not in asked
-                ):
-                    # Comparative regressions are especially prone to anchoring:
-                    # an investigator can rule out a first hypothesis, discover
-                    # the real cause later, and never re-check that cause against
-                    # the skill. The deterministic audit is supplemental to the
-                    # normal investigation-step budget so even a conclusion on
-                    # its final step is audited before synthesis.
-                    guidance_causality_audited = True
-                    guidance_audit_pending = True
-                    question = _GUIDANCE_CAUSALITY_AUDIT_QUESTION
-                    asked.add(question)
-                    continue
+                return step
+
+            gaps_asked = 0
+
+            def close_gap(step: InvestigationStep) -> None:
+                # skill-uplift: an admitted gap ("unproven", "did not inspect") gets
+                # a follow-up instead of ending the investigation, within a budget.
+                nonlocal gaps_asked
+                gap = gap_question(step)
+                if gap and gap not in asked and gaps_asked < MAX_GAP_FOLLOWUPS:
+                    gaps_asked += 1
+                    asked.add(gap)
+                    close_gap(ask(gap))
+
+            for _ in range(max_steps):
+                step = ask(question)
+                close_gap(step)
                 if step.conclusion or not step.next_question:
                     break
                 if step.next_question in asked:
@@ -1295,9 +1471,17 @@ def run_investigation(
                     break
                 asked.add(step.next_question)
                 question = step.next_question
+            # skill-uplift: the follow-ups a reader would otherwise ask by hand
+            # (what the skill says, where the time and tokens went, the exact
+            # fix), supplemental to the step budget so a conclusion on the last
+            # step still gets them.
+            for followup in followup_questions(seed):
+                if followup not in asked:
+                    asked.add(followup)
+                    close_gap(ask(followup))
         report_markdown = invoker(_synthesis_prompt(seed, steps), staged_root).strip()
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _remove_staged_copy(staged_root)
         with suppress(OSError):
             partial_path.unlink()
     return _write_rca_report(mode_dir, seed, steps, report_markdown, agent_name)
@@ -1321,7 +1505,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--topic",
         default="auto",
-        choices=["auto", "failure", "quality", "slowdown", "tokens", "structure", "custom"],
+        choices=["auto", "failure", "quality", "slowdown", "tokens", "structure", "retries", "no_uplift", "custom"],
         help="What to investigate: a terminal failure, a failed quality check on a completed run ('quality', "
         "from the persisted quality_summary.json), the elapsed-time delta, the token-usage delta, or a "
         "'structure' regression (why this mode's converted-file structure is worse than its peer, and whether "

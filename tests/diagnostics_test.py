@@ -1,0 +1,164 @@
+"""Agent-driven diagnostics: investigator image, credentials, and selection."""
+
+import subprocess
+
+import pytest
+
+from skill_uplift import diagnostics
+from skill_uplift.analysis.harness import rca
+
+
+def test_investigator_image_and_install_follow_the_host_cli(monkeypatch):
+    monkeypatch.setattr(diagnostics, "host_cli_version", lambda agent: "9.9.9")
+    build = diagnostics.investigator_build("claude")
+    assert build["image"] == "skill-uplift-investigator:claude"
+    assert build["install"] == 'npm install -g "@anthropic-ai/claude-code@9.9.9"'
+    assert build["home"] == "/workspace/.claude"
+
+
+def test_existing_image_with_the_same_install_is_not_rebuilt(monkeypatch):
+    monkeypatch.setattr(
+        diagnostics,
+        "investigator_build",
+        lambda agent: {"image": "skill-uplift-investigator:claude", "install": "npm install -g x@1", "home": "/h"},
+    )
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd[:2])
+        return subprocess.CompletedProcess(cmd, 0, stdout="npm install -g x@1\n")
+
+    monkeypatch.setattr(diagnostics.subprocess, "run", fake_run)
+    assert diagnostics.ensure_investigator_image("claude") == "skill-uplift-investigator:claude"
+    assert calls == [["docker", "image"]]  # inspected, not built
+
+
+def test_changed_cli_version_rebuilds(monkeypatch):
+    monkeypatch.setattr(
+        diagnostics,
+        "investigator_build",
+        lambda agent: {"image": "skill-uplift-investigator:claude", "install": "npm install -g x@2", "home": "/h"},
+    )
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="npm install -g x@1\n")
+
+    monkeypatch.setattr(diagnostics.subprocess, "run", fake_run)
+    diagnostics.ensure_investigator_image("claude")
+    build = calls[-1]
+    assert build[:2] == ["docker", "build"] and "AGENT_INSTALL_COMMAND=npm install -g x@2" in build
+    assert str(diagnostics.INVESTIGATOR_DOCKERFILE_DIR) == build[-1]
+
+
+def test_missing_credentials_stop_before_any_work(monkeypatch, tmp_path):
+    for name in diagnostics.CREDENTIAL_ENV["claude"]:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit, match="bin/diagnose.sh"):
+        diagnostics.diagnose(tmp_path, agent="claude")
+    assert not (tmp_path / "bench").exists()
+
+
+def test_investigator_is_chosen_by_the_caller(monkeypatch):
+    monkeypatch.setenv("SKILL_UPLIFT_INVESTIGATOR", "codex")
+    assert rca._select_agent(None, "docker") == "codex"
+
+
+# ---------- deeper root-cause analysis ----------
+
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+
+def _codex_command(command: str, exit_code: int, output: str = "") -> dict:
+    return {
+        "type": "item.completed",
+        "item": {"type": "command_execution", "command": command, "exit_code": exit_code, "aggregated_output": output},
+    }
+
+
+def _two_arm_root(tmp_path: Path, events: dict, rewards: dict) -> Path:
+    from skill_uplift.analysis.harness.common import write_json
+
+    entries = []
+    for mode in ("with_skills", "without_skills"):
+        mode_dir = tmp_path / "records" / f"mode={mode}"
+        (mode_dir / "verifier").mkdir(parents=True)
+        (mode_dir / "agent_events.jsonl").write_text("\n".join(json.dumps(e) for e in events[mode]))
+        write_json(mode_dir / "run_summary.json", {"mode": mode})
+        if rewards.get(mode) is not None:
+            write_json(mode_dir / "verifier" / "reward.json", {"reward": rewards[mode]})
+        entries.append({"mode": mode, "record_dir": str(mode_dir.relative_to(tmp_path))})
+    write_json(tmp_path / "run_plan.json", {"entries": entries})
+    return tmp_path
+
+
+def test_recovered_failures_are_not_a_failure_topic_but_retries_are(tmp_path):
+    failing = _codex_command("ls /mnt/data", 2, "ls: cannot access '/mnt/data': No such file or directory")
+    root = _two_arm_root(
+        tmp_path,
+        {"with_skills": [failing, _codex_command("python job.py", 0)], "without_skills": [_codex_command("python job.py", 0)]},
+        {"with_skills": 1, "without_skills": 1},
+    )
+    assert rca.seed_failure_context(root, "with_skills") is None  # the run passed: the agent recovered
+    retry = rca.seed_retry_context(root, "with_skills")
+    assert retry is not None and "1 failed command" in retry["headline"] and "/mnt/data" in retry["headline"]
+    assert rca.seed_retry_context(root, "without_skills") is None
+
+
+def test_no_uplift_topic_when_both_arms_reach_the_same_outcome(tmp_path):
+    ok = [_codex_command("python job.py", 0)]
+    same = _two_arm_root(tmp_path / "same", {"with_skills": ok, "without_skills": ok}, {"with_skills": 0, "without_skills": 0})
+    seed = rca.seed_no_uplift_context(same, "with_skills")
+    assert seed is not None and "both failed" in seed["headline"]
+    differ = _two_arm_root(tmp_path / "differ", {"with_skills": ok, "without_skills": ok}, {"with_skills": 1, "without_skills": 0})
+    assert rca.seed_no_uplift_context(differ, "with_skills") is None
+
+
+def test_follow_ups_and_gap_closing_deepen_the_investigation(tmp_path):
+    root = _two_arm_root(
+        tmp_path,
+        {"with_skills": [_codex_command("python job.py", 0)] * 2, "without_skills": [_codex_command("python job.py", 0)]},
+        {"with_skills": 1, "without_skills": 1},
+    )
+    (root / "context" / "skills").mkdir(parents=True)
+    answers = iter(
+        [
+            # The first answer admits a gap; the harness asks to close it before following up.
+            {"answer": "The agent guessed the path. I did not open the skill files.", "conclusion": "Guesswork."},
+            {"answer": "No skill mentions /mnt/data.", "conclusion": "Guesswork, not guidance."},
+            {"answer": "SKILL.md says nothing about data paths; unclear for this case.", "conclusion": None},
+            {"answer": "Exploration 40s vs 10s.", "conclusion": None},
+            {"answer": "Add to SKILL.md: data lives under ./data.", "conclusion": None},
+        ]
+    )
+    prompts = []
+
+    def invoker(prompt, cwd):
+        prompts.append(prompt)
+        if "Write the final root-cause analysis" in prompt:
+            return "### Verdict\n\nGuesswork.\n\n### Fix\n\n- **Skill:** `SKILL.md` — say where the data is."
+        return json.dumps({"evidence": [], "next_question": None, **next(answers)})
+
+    report = rca.run_investigation(root, "with_skills", invoker, topic="no_uplift", agent_name="fake")
+    assert report is not None
+    assert "Close this gap" in prompts[1] and "I did not open the skill files." in prompts[1]
+    assert "Audit the proposed causal chain" in prompts[2]
+    assert "Where did the time and tokens go" in prompts[3]
+    assert "exact edit" in prompts[4]
+    assert "### Fix" in prompts[5] and "### Skill guidance" in prompts[5]
+    assert "context/skills/" in prompts[0]  # the investigator is pointed at the skills
+
+
+def test_gap_follow_ups_are_bounded():
+    step = rca.InvestigationStep(question="q", answer="This is unproven.")
+    assert rca.gap_question(step) is not None
+    assert rca.gap_question(rca.InvestigationStep(question="q", answer="Verified in both runs.")) is None
+    assert rca.MAX_GAP_FOLLOWUPS == 2
+
+
+def test_follow_ups_only_for_the_with_skills_run():
+    assert rca.followup_questions({"mode": "without_skills", "topic": "slowdown"}) == []
+    assert len(rca.followup_questions({"mode": "with_skills", "topic": "failure"})) == 2
+    assert len(rca.followup_questions({"mode": "with_skills", "topic": "tokens"})) == 3

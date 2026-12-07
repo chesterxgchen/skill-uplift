@@ -11883,7 +11883,10 @@ def test_rca_investigation_loop_follows_agent_questions(tmp_path):
                 "conclusion": "Instruction present but not followed: the agent misread the supply-chain gate as a prohibition.",
             }
         ),
-        "### Root cause\n\nInstruction present but not followed.\n\n### Evidence\n\n- events\n\n### Recommendation\n\nTighten skill wording.",
+        # skill-uplift follow-ups: what the skill says, then the exact fix.
+        json.dumps({"answer": "dependency-install.md says to install in a venv; clear.", "evidence": [], "conclusion": "Instruction present but not followed: the agent misread the supply-chain gate as a prohibition."}),
+        json.dumps({"answer": "Add to dependency-install.md: install torch before running job.py.", "evidence": [], "conclusion": None}),
+        "### Root cause\n\nInstruction present but not followed.\n\n### Evidence\n\n- events\n\n### Fix\n\nTighten skill wording.",
     ]
     prompts = []
 
@@ -11896,8 +11899,11 @@ def test_rca_investigation_loop_follows_agent_questions(tmp_path):
 
     # The second call's question came from the agent's own next_question.
     assert "Was an install instruction present" in prompts[1]
+    # skill-uplift: the harness then asks what the skill says and for the exact fix.
+    assert "Audit the proposed causal chain against the guidance" in prompts[2]
+    assert "exact edit" in prompts[3]
     # The synthesis prompt carries the full Q/A trail.
-    assert "Instruction present but not followed" in prompts[2]
+    assert "Instruction present but not followed" in prompts[4]
 
     trail = [
         json.loads(line)
@@ -11907,7 +11913,7 @@ def test_rca_investigation_loop_follows_agent_questions(tmp_path):
     assert trail[2]["conclusion"].startswith("Instruction present but not followed")
     report = report_path.read_text(encoding="utf-8")
     assert "### Root cause" in report
-    assert "investigated by `fake` over 2 question(s)" in report
+    assert "investigated by `fake` over 4 question(s)" in report
     assert report.startswith("**command `python3 job.py` failed")
 
 
@@ -12470,16 +12476,16 @@ def test_rca_cli_sandbox_posture_is_runnable_and_hardened():
     host_codex = rca._codex_cli_args("/x", sandboxed=False)
     assert "read-only" in host_codex and "--dangerously-bypass-approvals-and-sandbox" not in host_codex
 
-    # CONTAINER (claude): the mount confines reads, so the investigator gets
-    # working tools (shell, searches, scratch writes) via an allowlist — but
-    # never --dangerously-skip-permissions: the container still holds the vendor
-    # key + network egress, so the direct network tools stay disallowed.
+    # CONTAINER (claude), skill-uplift: read-only tools there too. The container
+    # holds the vendor key and network egress, so no shell, write, web, or agent
+    # tool is allowed, and reads of /proc (the process environment) are denied.
     box_claude = rca._claude_cli_args("/evidence", sandboxed=True)
     assert "--dangerously-skip-permissions" not in box_claude and "bypassPermissions" not in box_claude
     assert "--strict-mcp-config" in box_claude
-    assert "Bash" in box_claude[box_claude.index("--allowedTools") + 1]
+    assert box_claude[box_claude.index("--allowedTools") + 1] == "Read,Grep,Glob"
     disallowed = box_claude[box_claude.index("--disallowedTools") + 1]
-    assert "WebFetch" in disallowed and "WebSearch" in disallowed and "Task" in disallowed
+    for tool in ("Bash", "Write", "Edit", "WebFetch", "WebSearch", "Task", "Read(//proc/**)"):
+        assert tool in disallowed
 
     # CONTAINER (codex): codex's own sandbox uses bubblewrap, which cannot
     # create a user namespace inside the unprivileged container, so any
@@ -12655,9 +12661,12 @@ def test_rca_slowdown_topic_seeds_comparative_question(tmp_path):
     assert "+300s" in prompts[0]
     assert "what did this run spend time doing that without_skills did not" in prompts[0]
     assert "records/mode=without_skills" in prompts[0]
-    assert "audit the proposed causal chain" in prompts[1]
+    assert "Audit the proposed causal chain" in prompts[1]
     assert "recommend documenting a missing behavior" in prompts[1]
-    assert len(prompts) == 3  # investigation, supplemental audit, synthesis
+    assert "Where did the time and tokens go" in prompts[2]
+    assert "exact edit" in prompts[3]
+    # investigation, then skill-uplift's follow-ups (guidance, cost, fix), then synthesis
+    assert len(prompts) == 5
 
 
 def test_rca_resynthesize_rewrites_report_from_saved_trail(tmp_path):

@@ -4,6 +4,7 @@
   python3 -m skill_uplift materialize --run-dir DIR (--task TASK_DIR | --sdk NAME --prompt FILE --job DIR [--template T])
                                       [--check KEY=VALUE ...] [--ref REF] [--sdk-repo PATH]
   python3 -m skill_uplift report RUN_DIR [--out report.md]
+  python3 -m skill_uplift diagnose RUN_DIR [--agent claude|codex]
 """
 
 import argparse
@@ -72,6 +73,12 @@ def main() -> None:
         action="store_true",
         help="Skip the full agent-skills-bench report (<run_dir>/bench/), written by default for Claude and Codex runs",
     )
+    d = sub.add_parser(
+        "diagnose",
+        help="Agent-driven root-cause analysis and code-quality evaluation for a run's full report (RUN_DIR/bench/)",
+    )
+    d.add_argument("run_dir", type=Path)
+    d.add_argument("--agent", default="claude", choices=["claude", "codex"], help="Investigator agent (default: claude)")
 
     args = parser.parse_args()
     if args.command == "prepare":
@@ -98,6 +105,11 @@ def main() -> None:
         print(f"Summary: {out}")
         if not args.no_bench:
             _write_bench_report(args.run_dir)
+    elif args.command == "diagnose":
+        from skill_uplift.diagnostics import diagnose
+
+        root = diagnose(args.run_dir, agent=args.agent)
+        print(f"Diagnostics: done; reports refreshed under {root}")
 
 
 if __name__ == "__main__":

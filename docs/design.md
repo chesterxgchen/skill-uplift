@@ -246,16 +246,16 @@ section matches.
 3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
    report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
    id, so one folder holds everything for an SDK.
-4. **Agent-driven diagnostics.** agent-skills-bench's optional RCA and
-   code-quality evaluation (an agent reads the captured run).
-5. **Native analysis (after parity).** Reimplement each report section on
+4. **Native analysis (after parity).** Reimplement each report section on
    Harbor's trial results, verifier evidence, and agent trajectories, verified
    section by section against the copied report on the same runs; then remove
    `skill_uplift/analysis/` and the adapter.
-6. **A second SDK** to prove the plugin boundary.
-7. **Infrastructure-stall detection** from Harbor trial timing and errors, so
+5. **A second SDK** to prove the plugin boundary.
+6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 federated statistics tasks with ground-truth checks; agent-skills-bench's full
-report from Harbor runs, with repeats (pass@k, paired deltas) from `--attempts`.
+report from Harbor runs, with repeats (pass@k, paired deltas) from `--attempts`;
+agent-driven diagnostics (root-cause analysis, code-quality evaluation) in a
+sandbox container.

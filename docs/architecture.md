@@ -290,6 +290,57 @@ run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
 spec and report plugin currently live in
 `skill_uplift/analysis/harness/sdks/nvflare/`.
 
+### Agent-driven diagnostics
+
+`bin/diagnose.sh RUN` runs agent-skills-bench's two agent steps on the result
+root; with `SKILL_UPLIFT_DIAGNOSTICS=1`, `bin/run.sh` starts it in the background
+after a Claude or Codex run. It is opt-in because an investigator agent reads
+evidence written by the agent under test, with the investigator's API key.
+Each trial is investigated with its own peer (attempt k of each arm) and has its
+code quality evaluated; the full report's sections show each arm's first
+attempt, and a "Diagnostics for other attempts" list links the rest. And
+`bench/diagnostics_status.json` is `done` only when every step succeeded and
+the final reports are written (otherwise `failed`, listing each failure).
+Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
+describe the evidence the rebuild replaces; rerun `bin/diagnose.sh RUN` after it.
+
+| Step | When | Output in `bench/` |
+|---|---|---|
+| Root-cause analysis | for each observation the report flags: a failure the run did not recover from, failed checks, slowdown, more tokens, worse structure, and (skill-uplift) more failed-and-retried commands than the baseline, or both arms reaching the same verifier outcome | `rca/rca_report_<topic>.md` per arm, embedded in the Root Cause Analysis section |
+| Code-quality evaluation | for each arm whose run was fully captured, against the SDK plugin's criteria | the arm's code-quality assessment, shown in the quality sections |
+
+Each root-cause analysis is a question loop: the investigator answers from the
+evidence and proposes the next question until it reaches a conclusion. To
+answer what a reader would otherwise ask by hand, skill-uplift adds:
+
+- **Guidance in the evidence.** `bench/context/` holds the skills given to the
+  with_skills run and the task prompt; each record folder holds its run's
+  verifier `checks.json` and `reward.json`.
+- **Gap follow-ups.** An answer that admits a gap ("did not open the skill
+  files", "unproven", "could not determine") gets a follow-up to close it
+  (at most two per investigation).
+- **Fixed follow-ups** for with_skills observations, after the loop concludes:
+  what the skill says (file, section, quote; clear or not; followed or not),
+  where the time and tokens went by phase in both runs (cost topics), and the
+  exact edit to the skill, prompt, or harness that gets it right in one step.
+- **Report sections**: Skill guidance, Where the time and tokens went, and Fix
+  (exact edits by owner).
+
+The evidence was written by the agent under test, so the investigator runs only
+in a container, `skill-uplift-investigator:<agent>` (`docker/investigator/`):
+the agent CLI at the host's version, a non-root user, a world-readable copy of
+the evidence (in a private host folder) mounted read-only, and the vendor key
+passed as an environment variable; no host files are mounted. The Claude
+investigator has read-only tools only (no shell, write, web, or agent tools;
+`/proc` denied), so nothing model-controlled can send the key out, and
+credential values are redacted from every diagnostics output. Codex reads files
+through its shell, so a Codex investigator (`--agent codex`) does not have
+that isolation. The image is built on first use and rebuilt when the host CLI
+version changes. Only missing diagnostics run (an assessment counts only with a verdict for
+every criterion), so `bin/diagnose.sh RUN` can be repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
+The investigator defaults to Claude (`--agent codex` needs `OPENAI_API_KEY`,
+since a ChatGPT sign-in file is not mounted).
+
 ## Contracts
 
 ### SDK plugin: `sdks/{name}/`
@@ -358,6 +409,7 @@ jobs/{stamp}-{task}-{agent}-{id}/
 ├── task_input.json               which task input or pair produced this run
 ├── sdk.lock.json                 which SDK build it used, the analysis plugin, and which skills were injected or excluded
 ├── bench/                        full report (agent-skills-bench result root and reports)
+├── diagnostics.log               background diagnostics output, when enabled (bench/diagnostics_status.json: running, finalizing, done, failed)
 ├── skills/                       the skills given to the with_skills arm
 ├── task/{name}/                  the generated Harbor task, exactly as run
 ├── baseline/                     Harbor job
