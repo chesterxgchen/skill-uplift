@@ -65,6 +65,11 @@ from .evidence import RunEvidence, _run_evidence_from_bundle
 from .insights._diagnostics import command_failure_diagnostics_table
 from .insights._structure import run_host_os_display
 
+# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
+# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+
+
 
 def _insights_context(root: Path, insight_runs: dict[str, Any]) -> ReportContext:
     """Resolve the captured plugin and build the render context (Inversion 3).
@@ -884,8 +889,9 @@ def main() -> None:
         "--plots", action="store_true", help="accepted for compatibility; HTML report is always written"
     )
     args = parser.parse_args()
-    write_reports(args.root, args.title)
-    print(args.root / "metrics_report.html")
+    with _report_lock(args.root, "writing the metrics report"):
+        write_reports(args.root, args.title)
+        print(args.root / "metrics_report.html")
 
 
 if __name__ == "__main__":

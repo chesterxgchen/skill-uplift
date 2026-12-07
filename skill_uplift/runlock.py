@@ -42,3 +42,27 @@ def run_lock(run_dir: Path, purpose: str):
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def managed_run_dir(path: Path) -> Path | None:
+    """The run folder when the path is, or is inside, a run's full report
+    folder RUN/bench/ (recognized by the run layout: a folder named bench whose
+    parent holds the run's task_input.json, written when the task is generated,
+    before any report exists)."""
+    resolved = Path(path).resolve()
+    for folder in (resolved, *resolved.parents):
+        if folder.name == "bench" and (folder.parent / "task_input.json").is_file():
+            return folder.parent
+    return None
+
+
+@contextmanager
+def report_lock(path: Path, purpose: str):
+    """The run lock when the path is in a run's RUN/bench/; nothing otherwise
+    (a plain agent-skills-bench result root has no run folder to lock)."""
+    run = managed_run_dir(path)
+    if run is None:
+        yield
+        return
+    with run_lock(run, purpose):
+        yield

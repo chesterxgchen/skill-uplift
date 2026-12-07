@@ -229,7 +229,7 @@ def test_report_out_inside_bench_is_rejected_before_writing(tmp_path, monkeypatc
     for source, target in (("run", "run"), ("run_a", "run_b")):
         (tmp_path / source).mkdir(exist_ok=True)
         (tmp_path / target / "bench").mkdir(parents=True, exist_ok=True)
-        (tmp_path / target / "bench" / "run_plan.json").write_text("{}")
+        (tmp_path / target / "task_input.json").write_text("{}")  # a skill-uplift run folder
         full = tmp_path / target / "bench" / "benchmark_insights.md"
         full.write_text("full report")
         monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path / source), "--out", str(full)])
@@ -248,3 +248,51 @@ def test_a_linked_lock_file_is_refused(tmp_path):
         with run_lock(tmp_path, "x"):
             pass
     assert target.read_text() == "keep"
+
+
+def test_out_is_rejected_in_a_report_being_built_but_not_elsewhere(tmp_path, monkeypatch):
+    from skill_uplift import __main__ as cli
+
+    run = tmp_path / "run"
+    (run / "bench" / "context").mkdir(parents=True)  # mid-build: staged, no run_plan.json yet
+    (run / "task_input.json").write_text("{}")
+    prompt = run / "bench" / "context" / "task_prompt.md"
+    prompt.write_text("the prompt")
+    monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(run), "--out", str(prompt)])
+    with pytest.raises(SystemExit, match="must not be inside"):
+        cli.main()
+    assert prompt.read_text() == "the prompt"
+
+    # An unrelated folder holding some experiment's run_plan.json is not a managed report.
+    other = tmp_path / "exports"
+    other.mkdir()
+    (other / "run_plan.json").write_text("{}")
+    rendered = []
+    monkeypatch.setattr(cli, "render", lambda run_dir: rendered.append(run_dir) or "summary")
+    monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(run), "--out", str(other / "summary.md"), "--no-bench"])
+    cli.main()
+    assert (other / "summary.md").read_text() == "summary"
+
+
+def test_harness_report_writers_hold_the_run_lock(tmp_path):
+    import multiprocessing
+
+    from skill_uplift.analysis.harness.host import runner
+    from skill_uplift.runlock import managed_run_dir
+
+    run = tmp_path / "run"
+    (run / "bench").mkdir(parents=True)
+    (run / "bench" / "run_plan.json").write_text('{"entries": []}')
+    (run / "task_input.json").write_text("{}")
+    assert managed_run_dir(run / "bench") == run.resolve()
+    assert managed_run_dir(tmp_path / "plain-result-root") is None  # agent-skills-bench layout: no lock
+    ready, release = multiprocessing.Event(), multiprocessing.Event()
+    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
+    holder.start()
+    try:
+        assert ready.wait(10)
+        with pytest.raises(SystemExit, match="busy"):
+            runner.run_report([str(run / "bench")])
+    finally:
+        release.set()
+        holder.join(10)

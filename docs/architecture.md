@@ -305,8 +305,11 @@ Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
 describe the evidence the rebuild replaces; rerun `bin/diagnose.sh RUN` after it.
 A rebuild and diagnostics never run at the same time on one run: each holds
 `RUN/.skill-uplift.lock` (the full report is always `RUN/bench/`), and the
-other stops at once with a message naming it. `report --out` may not point
-inside any run's full report folder.
+other stops at once with a message naming it. The copied report tools that
+write into a result root (`host.runner report`, the RCA, insights, and metrics
+commands) take the same lock when the root is a run's `RUN/bench/` (a folder
+named `bench` next to the run's `task_input.json`). `report --out` may not point
+inside any run's full report folder, recognized the same way.
 
 | Step | When | Output in `bench/` |
 |---|---|---|
