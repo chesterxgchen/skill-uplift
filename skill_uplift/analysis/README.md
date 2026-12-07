@@ -33,6 +33,10 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   Record synthesis uses the verifier's source policy when the adapter provides
   it. The NVFLARE plugin cites the statistics JSON selected by the verifier.
 
+- The agent profiles' `images.report` names skill-uplift's diagnostics image
+  (`skill-uplift-investigator:{agent}`), and `rca._select_agent` takes the
+  investigator from `SKILL_UPLIFT_INVESTIGATOR` (set by `skill_uplift.diagnostics`).
+
 The report imports helpers from the copied runner. Harbor runs the agents.
 
 ## Tests
