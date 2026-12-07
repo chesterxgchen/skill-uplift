@@ -222,30 +222,20 @@ def test_the_lock_is_not_shared_with_other_threads(tmp_path):
     assert outcome and "busy" in outcome[0]
 
 
-def test_an_explicit_destination_uses_the_destination_runs_lock(tmp_path, monkeypatch):
-    from skill_uplift.adapters import bench
-    from skill_uplift.runlock import run_lock
-
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
-    monkeypatch.setattr(bench, "_build_result_root", lambda *a: pytest.fail("rebuilt while the destination was held"))
-    with run_lock(destination, "running claude diagnostics"):
-        with pytest.raises(SystemExit, match="busy"):
-            bench.build_result_root(source, destination / "bench")
-
-
 def test_report_out_inside_bench_is_rejected_before_writing(tmp_path, monkeypatch):
     from skill_uplift import __main__ as cli
 
-    run = tmp_path / "run"
-    (run / "bench").mkdir(parents=True)
-    full = run / "bench" / "benchmark_insights.md"
-    full.write_text("full report")
-    monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(run), "--out", str(full)])
-    with pytest.raises(SystemExit, match="must not be inside"):
-        cli.main()
-    assert full.read_text() == "full report"
+    # This run's full report, and another run's: --out may point into neither.
+    for source, target in (("run", "run"), ("run_a", "run_b")):
+        (tmp_path / source).mkdir(exist_ok=True)
+        (tmp_path / target / "bench").mkdir(parents=True, exist_ok=True)
+        (tmp_path / target / "bench" / "run_plan.json").write_text("{}")
+        full = tmp_path / target / "bench" / "benchmark_insights.md"
+        full.write_text("full report")
+        monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path / source), "--out", str(full)])
+        with pytest.raises(SystemExit, match="must not be inside"):
+            cli.main()
+        assert full.read_text() == "full report"
 
 
 def test_a_linked_lock_file_is_refused(tmp_path):
@@ -258,13 +248,3 @@ def test_a_linked_lock_file_is_refused(tmp_path):
         with run_lock(tmp_path, "x"):
             pass
     assert target.read_text() == "keep"
-
-
-def test_an_explicit_destination_may_not_exist_yet(tmp_path, monkeypatch):
-    from skill_uplift.adapters import bench
-
-    built = []
-    monkeypatch.setattr(bench, "_build_result_root", lambda run, root: built.append(root) or root)
-    destination = tmp_path / "new" / "sub" / "bench"
-    bench.build_result_root(tmp_path / "source", destination)
-    assert built == [destination] and (destination.parent / ".skill-uplift.lock").is_file()

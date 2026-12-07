@@ -708,32 +708,22 @@ def _stage_evaluation_criteria(
 
 
 
-def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
-    """Write the full report (RUN/bench/ by default) from the run's Harbor trials.
+def build_result_root(run_dir: Path) -> Path:
+    """Write the full report, RUN/bench/, from the run's Harbor trials.
 
-    Holds the lock of the folder that will hold the report (skill_uplift.runlock),
-    so it never interleaves with diagnostics writing to that report; for an
-    explicit result_root that is the destination's folder, not the source run."""
+    Holds the run's lock (skill_uplift.runlock), so it never interleaves with
+    diagnostics writing to the same report."""
     from skill_uplift.runlock import run_lock
 
-    output = result_root if result_root is not None else Path(run_dir) / "bench"
-    output.parent.mkdir(parents=True, exist_ok=True)  # an explicit destination may not exist yet
-    with run_lock(output.parent, "rebuilding the full report"):
-        return _build_result_root(Path(run_dir), result_root)
+    with run_lock(Path(run_dir), "rebuilding the full report"):
+        return _build_result_root(Path(run_dir))
 
 
-def _build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
+def _build_result_root(run_dir: Path) -> Path:
     run_dir = run_dir.resolve()
-    output = result_root if result_root is not None else run_dir / "bench"
-    if output.is_symlink():
-        raise SystemExit(f"Refusing to write a report through a symlink: {output}")
-    if output.name in ("", ".."):
-        raise SystemExit(f"Give a dedicated report directory: {output}")
-    # Resolve the parent but keep the leaf as supplied. rmtree refuses a leaf
-    # symlink even if the path has changed since the check above.
-    result_root = output.parent.resolve() / output.name
-    if run_dir.is_relative_to(result_root):
-        raise SystemExit(f"The report directory cannot contain the run directory: {result_root}")
+    result_root = run_dir / "bench"
+    if result_root.is_symlink():
+        raise SystemExit(f"Refusing to write a report through a symlink: {result_root}")
     task_input = _load(run_dir / "task_input.json", {}) or {}
     lock = _load(run_dir / "sdk.lock.json", {}) or {}
     profile = load_profile(lock["sdk"]) if lock.get("sdk") else None
