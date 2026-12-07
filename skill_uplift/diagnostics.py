@@ -87,7 +87,7 @@ def ensure_investigator_image(agent: str) -> str:
 def _write_status(result_root: Path, payload: dict) -> None:
     """Write diagnostics_status.json without following a link planted at that path."""
     target = result_root / STATUS_FILE
-    # mkstemp creates the temp file exclusively (O_EXCL), so a planted link is never
+    # The temp file is created exclusively (O_EXCL|O_NOFOLLOW), so a planted link is never
     # followed; os.replace then replaces any link at the target instead of writing through it.
     from skill_uplift.runlock import replacement_temp
 
