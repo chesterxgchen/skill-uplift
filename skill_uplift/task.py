@@ -313,7 +313,10 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
     (out / "environment" / "task_setup.sh").write_text(setup)
 
     (out / "tests").mkdir(exist_ok=True)
-    (out / "tests" / "task_checks.json").write_text(json.dumps(task.checks, indent=2) + "\n")
+    checks_path = out / "tests" / "task_checks.json"
+    defaults = json.loads(checks_path.read_text()) if checks_path.is_file() else {}
+    checks = {**defaults, **task.checks}
+    checks_path.write_text(json.dumps(checks, indent=2) + "\n")
     if task.tests_dir:
         shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=COPY_IGNORE)
     if task.solution_dir:
@@ -333,7 +336,7 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
             else str(task.source_path) if task.source_path else None
         ),
         "setup": task.setup,
-        "checks": task.checks,
+        "checks": checks,
         "harbor_overrides": task.harbor,
         "source_files_not_copied": skipped_secrets,
         "source_files_excluded": excluded,

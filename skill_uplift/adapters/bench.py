@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -354,6 +354,12 @@ def _selected_result_artifact(checks: dict) -> str | None:
     return None
 
 
+def _read_verifier_checks(trial_dir: Path) -> dict:
+    path = _unlinked_path(trial_dir, "verifier/checks.json")
+    checks = _load(path) if path is not None and path.is_file() else None
+    return checks if isinstance(checks, dict) else {}
+
+
 def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, record_dir: Path, scratch: Path) -> None:
     """Rebuild the workspace before and after the agent, rooted at the project folder.
 
@@ -366,8 +372,7 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
     - input: the project's original files only. Edits to or deletions of them
       are input changes; new files next to them are not.
     """
-    checks_path = _unlinked_path(trial_dir, "verifier/checks.json")
-    checks = (_load(checks_path, {}) or {}) if checks_path is not None and checks_path.is_file() else {}
+    checks = _read_verifier_checks(trial_dir)
     delta = checks.get("workspace_delta") or {}
     evidence = _unlinked_path(trial_dir, "verifier/evidence")
     source = task_dir / "environment" / "source"
@@ -507,6 +512,25 @@ def _verifier_source_policy(rewards: dict, valid: bool) -> tuple[str, str]:
     if "source_unmodified" not in rewards or rewards.get("reward") == 1:
         return "not_required", "The task verifier's verdict governs changes to the starting project."
     return "fail", "The task verifier rejected changes to the starting project."
+
+
+def _fedstats_csv_selectors(checks: dict, trials: Iterable[Path]) -> dict[str, str] | None:
+    if checks.get("kind", "tabular") != "tabular":
+        return None
+    csv_format = checks.get("csv_format")
+    if csv_format is None:
+        # Runs saved before materialization recorded defaults can still name
+        # the effective format in the verifier's own checks.
+        for trial in trials:
+            expected = _read_verifier_checks(trial).get("expected")
+            if isinstance(expected, dict) and expected.get("csv_format") in ("header", "no_header"):
+                csv_format = expected["csv_format"]
+                break
+    if csv_format == "no_header":
+        return {"data-format": "no_header"}
+    if csv_format == "header":
+        return {}
+    return None
 
 
 def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, sdk: str, identity: dict) -> dict:
@@ -713,7 +737,8 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
     # One repeat per attempt: agent-skills-bench pairs repeat k of both arms
     # for pass@k and paired deltas with bootstrap confidence intervals.
-    attempts = max(len(arm_trials(run_dir, arm)) for arm in ARM_FOR_MODE.values())
+    trial_lists = [arm_trials(run_dir, arm) for arm in ARM_FOR_MODE.values()]
+    attempts = max(map(len, trial_lists))
     options = HostCliOptions(
         job_input=job_input,
         prompt_path=task_dir / "instruction.md",
@@ -724,14 +749,8 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         repeats=attempts,
     )
     selectors = None
-    checks = task_input.get("checks") or {}
-    if evaluation_task == "federated-statistics" and checks.get("kind", "tabular") == "tabular":
-        # Explicit verifier settings take precedence over prompt or README text.
-        csv_format = checks.get("csv_format")
-        if csv_format == "no_header":
-            selectors = {"data-format": "no_header"}
-        elif csv_format == "header":
-            selectors = {}
+    if evaluation_task == "federated-statistics":
+        selectors = _fedstats_csv_selectors(task_input.get("checks") or {}, (trial for arm in trial_lists for trial in arm))
     compilation = pair_compilation_from_options(options, evaluation_task=evaluation_task, evaluation_selectors=selectors)
     for entry in compilation.run_plan.get("entries", []):
         entry["acceptance_checks"] = {"script": str(VERIFIER_CHECKS_SCRIPT), "timeout_seconds": 60}

@@ -221,6 +221,7 @@ def verifier_result_status(run: RunEvidence) -> str | None:
         for check in checks
         if isinstance(check, Mapping)
         and str(check.get("id", "")).startswith("skill_uplift.")
+        and check.get("id") != "skill_uplift.trial_completed"
         and check.get("severity") == "critical"
     ]
     if not verifier_checks:
