@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -550,12 +551,15 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     reward_valid = rewards_valid(result)
     _write(record_dir / "sdk_wheel_metadata.json", identity)
-    # The task verifier's verdict for this run, for the diagnostics investigator.
-    for name in ("checks.json", "reward.json"):
-        verdict = _unlinked_path(trial, f"verifier/{name}")
-        if verdict is not None and verdict.is_file():
-            (record_dir / "verifier").mkdir(exist_ok=True)
-            shutil.copyfile(verdict, record_dir / "verifier" / name)
+    # The task verifier's verdict for this run, for the diagnostics investigator:
+    # the facts behind each score, and the scores Harbor recorded. A reward Harbor
+    # marked invalid is left out, so nothing compares it as an outcome.
+    (record_dir / "verifier").mkdir(exist_ok=True)
+    checks = _unlinked_path(trial, "verifier/checks.json")
+    if checks is not None and checks.is_file():
+        shutil.copyfile(checks, record_dir / "verifier" / "checks.json")
+    if reward_valid and rewards:
+        _write(record_dir / "verifier" / "reward.json", rewards)
     staged_rules = result_root / "_criteria" / "evaluation_rules"
     if staged_rules.is_dir():
         shutil.copytree(staged_rules, record_dir / "evaluation_rules", dirs_exist_ok=True)
@@ -705,6 +709,41 @@ def _stage_evaluation_criteria(
 
 
 
+_DIAGNOSTIC_FILES = ("diagnostics_status.json", "diagnostics_console.log", "code_quality_assessment.json")
+
+
+def _is_diagnostic(rel: Path) -> bool:
+    return "rca" in rel.parts[:-1] or rel.name in _DIAGNOSTIC_FILES
+
+
+def _save_diagnostics(result_root: Path) -> Path:
+    """Copy the agent-driven diagnostics (RCA folders, code-quality assessments,
+    diagnostics status) out of a result root about to be rebuilt; they cost an
+    agent run each and the trial records they describe do not change."""
+    saved = Path(tempfile.mkdtemp(prefix="skill_uplift_diagnostics_"))
+    for path in iter_files_no_symlink_dirs(result_root):
+        rel = path.relative_to(result_root)
+        if _is_diagnostic(rel) and not path.is_symlink() and path.is_file():
+            (saved / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, saved / rel)
+    return saved
+
+
+def _restore_diagnostics(saved: Path, result_root: Path) -> None:
+    """Put saved diagnostics back where their record folder still exists."""
+    try:
+        for path in iter_files_no_symlink_dirs(saved):
+            rel = path.relative_to(saved)
+            parts = rel.parts
+            record = Path(*parts[: parts.index("rca")]) if "rca" in parts[:-1] else rel.parent
+            dst = _contained(result_root, rel.as_posix())
+            if dst is not None and (result_root / record).is_dir():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dst)
+    finally:
+        shutil.rmtree(saved, ignore_errors=True)
+
+
 def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     run_dir = run_dir.resolve()
     output = result_root if result_root is not None else run_dir / "bench"
@@ -735,6 +774,7 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     if model and "/" in model:
         model = model.split("/", 1)[1]
 
+    saved_diagnostics = _save_diagnostics(result_root) if result_root.exists() else None
     if result_root.exists():
         shutil.rmtree(result_root)
     result_root.mkdir(parents=True)
@@ -788,6 +828,8 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         write_record(entry, result_root, run_dir, task_dir, sdk, identity)
     for scratch in ("_reconstructed", "_criteria"):
         shutil.rmtree(result_root / scratch, ignore_errors=True)
+    if saved_diagnostics is not None:
+        _restore_diagnostics(saved_diagnostics, result_root)
     replay_result_root(result_root)
     write_benchmark_reports(result_root)
     return result_root

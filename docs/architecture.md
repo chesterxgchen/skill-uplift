@@ -292,9 +292,14 @@ spec and report plugin currently live in
 
 ### Agent-driven diagnostics
 
-After a Claude or Codex run, `bin/run.sh` starts `bin/diagnose.sh RUN` in the
-background (`SKILL_UPLIFT_DIAGNOSTICS=0` skips it). It runs agent-skills-bench's
-two agent steps on the result root, unchanged:
+`bin/diagnose.sh RUN` runs agent-skills-bench's two agent steps on the result
+root; with `SKILL_UPLIFT_DIAGNOSTICS=1`, `bin/run.sh` starts it in the background
+after a Claude or Codex run. It is opt-in because an investigator agent reads
+evidence written by the agent under test, with the investigator's API key.
+Each trial is investigated with its own peer (attempt k of each arm), and
+`bench/diagnostics_status.json` is `done` only when every step succeeded and
+the final reports are written (otherwise `failed`, listing each failure).
+Diagnostics already on disk are kept when the report is rebuilt.
 
 | Step | When | Output in `bench/` |
 |---|---|---|
@@ -320,9 +325,14 @@ answer what a reader would otherwise ask by hand, skill-uplift adds:
 
 The evidence was written by the agent under test, so the investigator runs only
 in a container, `skill-uplift-investigator:<agent>` (`docker/investigator/`):
-the agent CLI at the host's version, a non-root user, the evidence mounted
-read-only, and the vendor key passed as an environment variable; no host files
-are mounted. The image is built on first use and rebuilt when the host CLI
+the agent CLI at the host's version, a non-root user, a world-readable copy of
+the evidence (in a private host folder) mounted read-only, and the vendor key
+passed as an environment variable; no host files are mounted. The Claude
+investigator has read-only tools only (no shell, write, web, or agent tools;
+`/proc` denied), so nothing model-controlled can send the key out, and
+credential values are redacted from every diagnostics output. Codex reads files
+through its shell, so a Codex investigator (`--agent codex`) does not have
+that isolation. The image is built on first use and rebuilt when the host CLI
 version changes. Only missing diagnostics run, so `bin/diagnose.sh RUN` can be
 repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
 The investigator defaults to Claude (`--agent codex` needs `OPENAI_API_KEY`,
@@ -396,7 +406,7 @@ jobs/{stamp}-{task}-{agent}-{id}/
 ├── task_input.json               which task input or pair produced this run
 ├── sdk.lock.json                 which SDK build it used, the analysis plugin, and which skills were injected or excluded
 ├── bench/                        full report (agent-skills-bench result root and reports)
-├── diagnostics.log               background diagnostics output (bench/diagnostics_status.json: running, done, failed)
+├── diagnostics.log               background diagnostics output, when enabled (bench/diagnostics_status.json: running, finalizing, done, failed)
 ├── skills/                       the skills given to the with_skills arm
 ├── task/{name}/                  the generated Harbor task, exactly as run
 ├── baseline/                     Harbor job
