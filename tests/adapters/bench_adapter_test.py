@@ -798,3 +798,41 @@ def test_a_failed_rebuild_keeps_the_saved_diagnostics(run_dir: Path, monkeypatch
     monkeypatch.undo()
     build_result_root(run_dir)  # the next rebuild still has them
     assert (root / record / "rca" / "rca_report_tokens.md").read_text() == "saved"
+
+
+def test_every_attempt_is_evaluated_and_later_attempts_are_listed_in_the_report(run_dir: Path, monkeypatch):
+    from skill_uplift import diagnostics
+    from skill_uplift.analysis.harness import code_eval
+    from skill_uplift.analysis.harness.sdks import report_registry
+
+    _make_trial(run_dir, "baseline", modified=[], created=["job.py"], rewards={"reward": 1}, name="task__b2", start=100)
+    _make_trial(run_dir, "with_skills", modified=[], created=["job.py"], rewards={"reward": 1}, name="task__w2", start=100)
+    root = build_result_root(run_dir)
+
+    class Plugin:
+        def code_quality_criteria(self, run):
+            return [{"key": "k", "label": "K"}]
+
+    evaluated = []
+
+    def fake_evaluate(result_root, mode, invoker, criteria, *, agent_name, task, mode_dir):
+        evaluated.append(mode_dir.relative_to(result_root).as_posix())
+        out = mode_dir / "code_quality_assessment.json"
+        out.write_text(json.dumps({"agent": agent_name, "assessments": {"k": {"verdict": "met", "evidence": ""}}}))
+        return out
+
+    monkeypatch.setattr(report_registry, "resolve_from_result_root", lambda root: Plugin())
+    monkeypatch.setattr(code_eval, "evaluate_code_quality", fake_evaluate)
+    outcome = diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
+    plan = json.loads((root / "run_plan.json").read_text())["entries"]
+    assert outcome["failed"] == [] and sorted(evaluated) == sorted(e["record_dir"] for e in plan)
+    monkeypatch.undo()  # the real report plugin renders the rebuilt report
+
+    later = next(e for e in plan if e["mode"] == "with_skills" and e.get("repeat_index") == 2)
+    (root / later["record_dir"] / "rca").mkdir()
+    (root / later["record_dir"] / "rca" / "rca_report_no_uplift.md").write_text("**x**\n\n### Verdict\n\nSame outcome both ways.\n")
+    build_result_root(run_dir)  # evidence unchanged: diagnostics kept and listed
+    insights = (root / "benchmark_insights.md").read_text()
+    assert "## Diagnostics for other attempts" in insights
+    assert "with_skills, attempt 2" in insights and "rca_report_no_uplift.md" in insights
+    assert "Same outcome both ways." in insights and "met: 1" in insights
