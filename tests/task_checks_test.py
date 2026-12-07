@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from skill_uplift import __main__ as cli
+from skill_uplift import sdk
 from skill_uplift import task as tasks
 
 
@@ -24,6 +25,7 @@ def materialize_args(tmp_path):
 @pytest.mark.parametrize(
     "overrides,error",
     [
+        (["kind=tablur", "csv_format=no-header"], "kind must be"),
         (["csv_format=no_header", "columns=age,visits"], "ordered array of names"),
         (["csv_format=no-header"], "csv_format must be"),
         (['columns=["age","visits"]'], "columns is only supported"),
@@ -80,6 +82,51 @@ def test_verifier_still_rejects_invalid_checks(monkeypatch):
 
     with pytest.raises(ValueError, match="ordered array of names"):
         tabular_truth()
+
+
+def test_verifier_rejects_unknown_fedstats_kind_before_reading_workspace(tmp_path, monkeypatch):
+    tests_dir = Path(__file__).resolve().parents[1] / "sdks/nvflare/templates/fedstats/tests"
+    monkeypatch.syspath_prepend(str(tests_dir))
+    main = runpy.run_path(str(tests_dir / "check.py"))["main"]
+    main.__globals__.update(CONFIG={"kind": "tablur", "csv_format": "no-header"}, OUT=tmp_path / "verifier")
+
+    def unexpected_workspace_read():
+        pytest.fail("invalid kind reached verifier workspace inspection")
+
+    monkeypatch.setitem(main.__globals__, "workspace_delta", unexpected_workspace_read)
+
+    with pytest.raises(ValueError, match="kind must be"):
+        main()
+
+
+def test_materialize_loads_validator_helpers_from_each_template(tmp_path, monkeypatch):
+    sdks = tmp_path / "sdks"
+    profile = sdks / "custom"
+    profile.mkdir(parents=True)
+    (profile / "profile.toml").write_text('name = "custom"\n')
+    monkeypatch.setattr(sdk, "SDKS_DIR", sdks)
+    monkeypatch.setattr(tasks, "SDKS_DIR", sdks)
+
+    prepared = tmp_path / "prepared"
+    (prepared / "skills").mkdir(parents=True)
+    (prepared / "lock.json").write_text("{}")
+    validators = {
+        "first": "from settings_helper import check\n\ndef validate_checks(checks):\n    check(checks)\n",
+        "second": "def validate_checks(checks):\n    from settings_helper import check\n    check(checks)\n",
+    }
+    for name, validator in validators.items():
+        template = profile / "templates" / name
+        (template / "tests").mkdir(parents=True)
+        (template / "task.toml").write_text("")
+        (template / "tests" / "check_settings.py").write_text(validator)
+        (template / "tests" / "settings_helper.py").write_text(
+            f"def check(checks):\n    if checks.get('name') != {name!r}:\n        raise ValueError('wrong name')\n"
+            "    checks['validated'] = True\n"
+        )
+        checks = {"name": name}
+        task = tasks.TaskInput(name, "custom", "Example", template=name, checks=checks)
+        generated, _ = tasks.materialize(task, prepared, tmp_path / name)
+        assert json.loads((generated / "tests" / "task_checks.json").read_text()) == {**checks, "validated": True}
 
 
 def test_materialize_does_not_execute_check_validator_outside_sdk_templates(tmp_path):

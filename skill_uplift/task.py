@@ -23,8 +23,9 @@ prompt.md) or an ad hoc pair: an SDK, a prompt file, and a job folder.
 from __future__ import annotations
 
 import json
-import runpy
 import shutil
+import subprocess
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -264,6 +265,27 @@ def _select_skills(prepared_sdk: Path, exclude: tuple[str, ...], dst: Path) -> l
     return selected
 
 
+# A fresh interpreter keeps sibling modules local to the template being validated.
+_CHECK_SETTINGS_RUNNER = """
+import json
+import runpy
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+checks = json.load(sys.stdin)
+validator = Path(sys.argv[1])
+sys.path.insert(0, str(validator.parent))
+with redirect_stdout(sys.stderr):
+    validate = runpy.run_path(str(validator))["validate_checks"]
+    try:
+        validate(checks)
+    except ValueError as exc:
+        raise SystemExit(f"invalid [checks]: {exc}") from None
+json.dump(checks, sys.stdout)
+"""
+
+
 def _validated_checks(task: TaskInput, template: Path) -> dict:
     checks_path = template / "tests" / "task_checks.json"
     defaults = json.loads(checks_path.read_text()) if checks_path.is_file() else {}
@@ -274,11 +296,18 @@ def _validated_checks(task: TaskInput, template: Path) -> dict:
         validator = validator.resolve()
         if not resolved_template.is_relative_to(SDKS_DIR.resolve()) or not validator.is_relative_to(resolved_template):
             raise SystemExit(f"{task.name}: check settings validator must be inside a local SDK template")
-        validate = runpy.run_path(str(validator))["validate_checks"]
-        try:
-            validate(checks)
-        except ValueError as exc:
-            raise SystemExit(f"{task.name}: invalid [checks]: {exc}") from None
+        result = subprocess.run(
+            [sys.executable, "-B", "-P", "-c", _CHECK_SETTINGS_RUNNER, str(validator)],
+            input=json.dumps(checks),
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode:
+            detail = result.stderr.strip() or f"check settings validator exited with status {result.returncode}"
+            raise SystemExit(f"{task.name}: {detail}")
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        checks = json.loads(result.stdout)
     return checks
 
 

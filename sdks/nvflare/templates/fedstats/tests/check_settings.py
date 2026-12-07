@@ -1,4 +1,11 @@
-"""FedStats CSV settings shared by task generation and the verifier."""
+"""FedStats settings shared by task generation and the verifier."""
+
+
+def stats_kind(checks: dict) -> str:
+    kind = checks.get("kind", "tabular")
+    if kind not in ("tabular", "image"):
+        raise ValueError(f'kind must be "tabular" or "image", got {kind!r}')
+    return kind
 
 
 def tabular_fieldnames(checks: dict) -> list[str] | None:
@@ -26,5 +33,5 @@ def tabular_fieldnames(checks: dict) -> list[str] | None:
 
 
 def validate_checks(checks: dict) -> None:
-    if checks.get("kind", "tabular") == "tabular":
+    if stats_kind(checks) == "tabular":
         tabular_fieldnames(checks)
