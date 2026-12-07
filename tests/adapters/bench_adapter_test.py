@@ -563,3 +563,12 @@ def test_codex_times_follow_rollout_order(tmp_path: Path):
     ]
     times = [t.strftime("%M:%S") if t else None for t in _codex_times(events, tmp_path)]
     assert times == ["00:00", "00:05", "00:07", "00:09", "00:10"]
+
+
+def test_result_root_carries_the_guidance_and_verifier_verdicts(run_dir: Path):
+    root = build_result_root(run_dir)
+    assert (root / "context" / "skills" / "demo-skill" / "SKILL.md").is_file()
+    assert (root / "context" / "task_prompt.md").read_text() == (run_dir / "task" / "demo-task" / "instruction.md").read_text()
+    plan = json.loads((root / "run_plan.json").read_text())
+    for entry in plan["entries"]:
+        assert (root / entry["record_dir"] / "verifier" / "checks.json").is_file()

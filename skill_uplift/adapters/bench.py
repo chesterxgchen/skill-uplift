@@ -550,6 +550,12 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     reward_valid = rewards_valid(result)
     _write(record_dir / "sdk_wheel_metadata.json", identity)
+    # The task verifier's verdict for this run, for the diagnostics investigator.
+    for name in ("checks.json", "reward.json"):
+        verdict = _unlinked_path(trial, f"verifier/{name}")
+        if verdict is not None and verdict.is_file():
+            (record_dir / "verifier").mkdir(exist_ok=True)
+            shutil.copyfile(verdict, record_dir / "verifier" / name)
     staged_rules = result_root / "_criteria" / "evaluation_rules"
     if staged_rules.is_dir():
         shutil.copytree(staged_rules, record_dir / "evaluation_rules", dirs_exist_ok=True)
@@ -735,6 +741,13 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     # The job is named after the task; its folder is the task's starting project.
     job_input = result_root / "job_input" / task_input["name"]
     shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
+    # The guidance the agent had, for the diagnostics investigator: the skills
+    # given to the with_skills run and the task prompt both runs received.
+    context = result_root / "context"
+    if (run_dir / "skills").is_dir():
+        shutil.copytree(run_dir / "skills", context / "skills", symlinks=True)
+    context.mkdir(exist_ok=True)
+    shutil.copyfile(task_dir / "instruction.md", context / "task_prompt.md")
     # One repeat per attempt: agent-skills-bench pairs repeat k of both arms
     # for pass@k and paired deltas with bootstrap confidence intervals.
     trial_lists = [arm_trials(run_dir, arm) for arm in ARM_FOR_MODE.values()]
