@@ -66,10 +66,14 @@ def managed_run_dir(path: Path) -> Path | None:
     folder RUN/bench/ (recognized by the run layout: a folder named bench whose
     parent holds the run's task_input.json, written when the task is generated,
     before any report exists)."""
-    resolved = Path(path).resolve()
-    for folder in (resolved, *resolved.parents):
-        if folder.name == "bench" and (folder.parent / RUN_MARKER).is_file():
-            return folder.parent
+    # A write can land in either place when the leaf is a link: os.replace (the
+    # atomic writer) replaces the link entry in its own folder, while a plain
+    # write follows it to the target. Both are checked.
+    path = Path(path)
+    for candidate in (path.parent.resolve() / path.name, path.resolve()):
+        for folder in (candidate, *candidate.parents):
+            if folder.name == "bench" and (folder.parent / RUN_MARKER).is_file():
+                return folder.parent
     return None
 
 
@@ -119,12 +123,13 @@ def assert_may_write(path: Path) -> None:
 @contextmanager
 def command_lock(values, purpose: str):
     """For a copied standalone command: hold the lock of every run whose
-    RUN/bench/ any of its path arguments points into (each run once)."""
+    RUN/bench/ any of its path arguments points into (each run once). Only
+    Path values count (argparse type=Path), never subcommands or other strings."""
     from contextlib import ExitStack
 
     runs = []
     for value in values:
-        if isinstance(value, (str, Path)) and str(value):
+        if isinstance(value, Path):
             run = managed_run_dir(Path(value))
             if run is not None and run not in runs:
                 runs.append(run)

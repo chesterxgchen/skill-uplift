@@ -237,6 +237,8 @@ def attempt_diagnostics_section(result_root: Path) -> str:
         return ""
     first_seen, lines = set(), []
     for entry in plan.get("entries") or []:
+        if not isinstance(entry, dict):  # as the report loader does: skip malformed entries
+            continue
         mode, record = str(entry.get("mode")), entry.get("record_dir")
         if not record or mode not in first_seen:
             first_seen.add(mode)
