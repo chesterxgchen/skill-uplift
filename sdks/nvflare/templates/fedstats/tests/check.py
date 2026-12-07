@@ -257,19 +257,20 @@ def _close(value, expected, tolerance=0.0) -> bool:
 
 def _is_pooled(entry, site_datasets: list) -> bool:
     """A pooled result for a site: any entry when the site has one dataset;
-    with several, a single value not labelled with one of the site's
-    recognized split names (train, valid, test and their aliases):
-    {"valid": 10} is split output, while {"data": 10} (NVFLARE's default
-    label) or {"all": 10} is a pooled value."""
+    with several, a single value not labelled with one of the site's file
+    names or their aliases: {"valid": 10} or {"holdout": 10} is split
+    output. NVFLARE's default label "data" is always a pooled value, as is
+    any other label ({"all": 10})."""
     if len(site_datasets) < 2:
         return True
     if not isinstance(entry, dict):
         return True
     if len(entry) != 1:
         return False
-    recognized = {name for group in SPLIT_ALIASES for name in group}
-    splits = {_split_key(name) for name in site_datasets if str(name).lower() in recognized}
-    return _split_key(next(iter(entry))) not in splits
+    label = _split_key(next(iter(entry)))
+    if label == POOLED_LABEL:
+        return True
+    return label not in {_split_key(name) for name in site_datasets}
 
 
 def _blank(value) -> bool:
@@ -294,6 +295,10 @@ def _numbers(entry) -> dict | None:
 
 # Fixed alternative names for split files; names are never inferred from values.
 SPLIT_ALIASES = ({"train", "training"}, {"valid", "validation", "val"}, {"test", "testing"})
+
+
+# NVFLARE's default dataset label; with several files at a site it means the pooled data.
+POOLED_LABEL = "data"
 
 
 def _split_key(name: str) -> str:
