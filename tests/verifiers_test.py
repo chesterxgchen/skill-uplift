@@ -467,3 +467,42 @@ def test_epoch_reporting_never_blocks_the_reward(train, tmp_path, monkeypatch):
     checks = json.loads((tmp_path / "out" / "checks.json").read_text())
     assert json.loads((tmp_path / "out" / "reward.json").read_text())["reward"] == 1
     assert checks["local_epochs"]["error"].startswith("ZeroDivisionError")
+
+
+def test_site_with_no_values_must_leave_its_mean_blank(tmp_path):
+    check = _load("fedstats_empty_site", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site, train, valid in (("site-1", "10,a\n20,b\n", "30,c\n"), ("site-2", ",a\n", ",b\n")):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "train.csv").write_text("age,id\n" + train)
+        (tmp_path / site / "valid.csv").write_text("age,id\n" + valid)
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    counts = {"site-1": {"train": 2, "valid": 1}, "site-2": {"train": 0, "valid": 0}, "Global": {"train": 2, "valid": 1}}
+    for site2_mean, ok in (({"train": None, "valid": None}, True), (None, True), ({"train": 5.0, "valid": 7.0}, False)):
+        means = {"site-1": {"train": 15.0, "valid": 30.0}, "Global": {"train": 15.0, "valid": 30.0}}
+        if site2_mean is not None:
+            means["site-2"] = site2_mean
+        assert check.check_tabular(_output(counts, means), truth)["correct"] is ok, site2_mean
+
+
+def test_only_the_deployed_server_config_counts(train, tmp_path):
+    builtin = "nvflare.app_common.aggregators.intime_accumulate_model_aggregator.InTimeAccumulateWeightedAggregator"
+    _config_with(tmp_path, {"components": [{"id": "aggregator", "path": builtin}], "workflows": [{"id": "w", "args": {"aggregator_id": "aggregator"}}]})
+    packaged = tmp_path / "server" / "simulate_job" / "app_server" / "custom" / "export" / "config" / "config_fed_server.json"
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(json.dumps({"components": [{"id": "agg", "path": "aggr.MeanAggregator"}], "workflows": [{"id": "w", "args": {"aggregator_id": "agg"}}]}))
+    assert not train.server_configs_naming(tmp_path, ["aggr.MeanAggregator"])
+
+
+def test_one_labelled_split_is_not_a_pooled_value(tmp_path):
+    check = _load("fedstats_one_label", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site in ("site-1", "site-2"):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "train.csv").write_text("age,id\n10,a\n10,b\n")
+        (tmp_path / site / "valid.csv").write_text("age,id\n,c\n")
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    counts = {s: {"train": 2, "valid": 0} for s in ("site-1", "site-2")} | {"Global": {"train": 4, "valid": 0}}
+    for label, ok in (("valid", False), ("validation", False), ("all", True)):
+        means = {s: {label: 10.0} for s in ("site-1", "site-2", "Global")}
+        assert check.check_tabular(_output(counts, means), truth)["correct"] is ok, label
