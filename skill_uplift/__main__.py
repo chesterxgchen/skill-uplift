@@ -101,8 +101,9 @@ def main() -> None:
         out = args.out or args.run_dir / "report.md"
         # Any run's full report folder (RUN/bench/, known by the run layout even while
         # it is being built) is managed under the run lock: the summary never goes there.
-        from skill_uplift.runlock import managed_run_dir
+        from skill_uplift.runlock import managed_run_dir, refuse_lock_file
 
+        refuse_lock_file(out)
         managed = managed_run_dir(out)
         if managed is not None:
             raise SystemExit(f"--out must not be inside {managed / 'bench'}: that full report is managed by skill-uplift")

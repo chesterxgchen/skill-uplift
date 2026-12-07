@@ -91,9 +91,13 @@ def _write_status(result_root: Path, payload: dict) -> None:
     target = result_root / STATUS_FILE
     # mkstemp creates the temp file exclusively (O_EXCL), so a planted link is never
     # followed; os.replace then replaces any link at the target instead of writing through it.
+    from skill_uplift.runlock import file_mode_for
+
+    mode = file_mode_for(target)
     fd, tmp = tempfile.mkstemp(prefix=f".{STATUS_FILE}.", suffix=".tmp", dir=result_root)
     with os.fdopen(fd, "w") as stream:
         stream.write(json.dumps(payload) + "\n")
+    os.chmod(tmp, mode)
     os.replace(tmp, target)
 
 
