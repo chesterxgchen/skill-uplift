@@ -51,6 +51,13 @@ def _run_identity(run_dir: Path) -> tuple[int, int]:
 @contextmanager
 def run_lock(run_dir: Path, purpose: str):
     key = str(Path(run_dir).resolve())
+    # A run inside another run's bench/ would be deleted by that run's rebuild,
+    # which holds only the outer lock: refuse it before any work starts.
+    enclosing = managed_run_dirs(Path(key))
+    if enclosing:
+        raise SystemExit(
+            f"{key} is inside the full report {enclosing[0] / 'bench'}, which a rebuild replaces; move the run out first."
+        )
     path = Path(key) / LOCK_FILE
     # O_NOFOLLOW: a link planted at the lock path is refused, never followed.
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
