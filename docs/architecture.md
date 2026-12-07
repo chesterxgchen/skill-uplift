@@ -301,7 +301,8 @@ code quality evaluated; the full report's sections show each arm's first
 attempt, and a "Diagnostics for other attempts" list links the rest. And
 `bench/diagnostics_status.json` is `done` only when every step succeeded and
 the final reports are written (otherwise `failed`, listing each failure).
-Diagnostics already on disk are kept when the report is rebuilt.
+Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
+describe the evidence the rebuild replaces; rerun `bin/diagnose.sh RUN` after it.
 
 | Step | When | Output in `bench/` |
 |---|---|---|
@@ -335,8 +336,8 @@ investigator has read-only tools only (no shell, write, web, or agent tools;
 credential values are redacted from every diagnostics output. Codex reads files
 through its shell, so a Codex investigator (`--agent codex`) does not have
 that isolation. The image is built on first use and rebuilt when the host CLI
-version changes. Only missing diagnostics run, so `bin/diagnose.sh RUN` can be
-repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
+version changes. Only missing diagnostics run (an assessment counts only with a verdict for
+every criterion), so `bin/diagnose.sh RUN` can be repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
 The investigator defaults to Claude (`--agent codex` needs `OPENAI_API_KEY`,
 since a ChatGPT sign-in file is not mounted).
 

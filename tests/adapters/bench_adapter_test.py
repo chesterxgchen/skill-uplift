@@ -577,19 +577,6 @@ def test_result_root_carries_the_guidance_and_verifier_verdicts(run_dir: Path):
 # ---------- agent-driven diagnostics on the result root ----------
 
 
-def test_rebuilding_the_report_keeps_completed_diagnostics(run_dir: Path):
-    root = build_result_root(run_dir)
-    record = Path(json.loads((root / "run_plan.json").read_text())["entries"][0]["record_dir"])
-    (root / record / "rca").mkdir()
-    (root / record / "rca" / "rca_report_tokens.md").write_text("### Verdict\n\nsaved")
-    (root / record / "code_quality_assessment.json").write_text("{}")
-    (root / "diagnostics_status.json").write_text('{"status": "done"}')
-    build_result_root(run_dir)
-    assert (root / record / "rca" / "rca_report_tokens.md").read_text() == "### Verdict\n\nsaved"
-    assert (root / record / "code_quality_assessment.json").is_file()
-    assert json.loads((root / "diagnostics_status.json").read_text())["status"] == "done"
-
-
 def test_invalid_rewards_never_reach_the_rca_evidence(run_dir: Path):
     from skill_uplift.analysis.harness import rca
 
@@ -770,36 +757,6 @@ def test_rca_output_is_never_written_through_a_link(tmp_path: Path):
     assert target.read_text() == "keep" and not link.is_symlink()
 
 
-def test_changed_evidence_drops_earlier_diagnostics(run_dir: Path):
-    root = build_result_root(run_dir)
-    record = Path(json.loads((root / "run_plan.json").read_text())["entries"][1]["record_dir"])
-    (root / record / "rca").mkdir()
-    (root / record / "rca" / "rca_report_tokens.md").write_text("old")
-    (root / "diagnostics_status.json").write_text('{"status": "done"}')
-    trial = run_dir / "with_skills" / "task__abc"
-    result = json.loads((trial / "result.json").read_text())
-    result["verifier_result"]["rewards"]["reward"] = 0  # the trial's outcome changed
-    (trial / "result.json").write_text(json.dumps(result))
-    build_result_root(run_dir)
-    assert not (root / record / "rca").exists() and not (root / "diagnostics_status.json").exists()
-
-
-def test_a_failed_rebuild_keeps_the_saved_diagnostics(run_dir: Path, monkeypatch):
-    from skill_uplift.adapters import bench
-
-    root = build_result_root(run_dir)
-    record = Path(json.loads((root / "run_plan.json").read_text())["entries"][0]["record_dir"])
-    (root / record / "rca").mkdir()
-    (root / record / "rca" / "rca_report_tokens.md").write_text("saved")
-    monkeypatch.setattr(bench, "write_record", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("malformed trial")))
-    with pytest.raises(RuntimeError, match="malformed trial"):
-        build_result_root(run_dir)
-    assert (root / record / "rca" / "rca_report_tokens.md").read_text() == "saved"
-    monkeypatch.undo()
-    build_result_root(run_dir)  # the next rebuild still has them
-    assert (root / record / "rca" / "rca_report_tokens.md").read_text() == "saved"
-
-
 def test_every_attempt_is_evaluated_and_later_attempts_are_listed_in_the_report(run_dir: Path, monkeypatch):
     from skill_uplift import diagnostics
     from skill_uplift.analysis.harness import code_eval
@@ -831,8 +788,77 @@ def test_every_attempt_is_evaluated_and_later_attempts_are_listed_in_the_report(
     later = next(e for e in plan if e["mode"] == "with_skills" and e.get("repeat_index") == 2)
     (root / later["record_dir"] / "rca").mkdir()
     (root / later["record_dir"] / "rca" / "rca_report_no_uplift.md").write_text("**x**\n\n### Verdict\n\nSame outcome both ways.\n")
-    build_result_root(run_dir)  # evidence unchanged: diagnostics kept and listed
+    diagnostics.append_attempt_diagnostics(root)
     insights = (root / "benchmark_insights.md").read_text()
     assert "## Diagnostics for other attempts" in insights
     assert "with_skills, attempt 2" in insights and "rca_report_no_uplift.md" in insights
     assert "Same outcome both ways." in insights and "met: 1" in insights
+
+
+def test_rebuilding_the_report_clears_diagnostics(run_dir: Path):
+    root = build_result_root(run_dir)
+    record = Path(json.loads((root / "run_plan.json").read_text())["entries"][0]["record_dir"])
+    (root / record / "rca").mkdir()
+    (root / record / "rca" / "rca_report_tokens.md").write_text("old")
+    (root / "diagnostics_status.json").write_text('{"status": "done"}')
+    build_result_root(run_dir)
+    assert not (root / record / "rca").exists() and not (root / "diagnostics_status.json").exists()
+
+
+def test_the_attempts_list_reads_only_inside_bench(run_dir: Path, tmp_path: Path):
+    from skill_uplift import diagnostics
+
+    root = build_result_root(run_dir)
+    outside = tmp_path / "outside"
+    (outside / "rca").mkdir(parents=True)
+    (outside / "rca" / "rca_report_tokens.md").write_text("### Verdict\n\nSECRET-OUTSIDE\n")
+    plan = json.loads((root / "run_plan.json").read_text())
+    plan["entries"].append({"mode": "with_skills", "run_id": "run_x", "record_dir": str(outside)})
+    plan["entries"].append({"mode": "with_skills", "run_id": "run_y", "record_dir": "../outside"})
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+    plan["entries"].append({"mode": "with_skills", "run_id": "run_z", "record_dir": "linked"})
+    (root / "run_plan.json").write_text(json.dumps(plan))
+    assert "SECRET-OUTSIDE" not in diagnostics.attempt_diagnostics_section(root)
+
+
+def test_investigator_startup_failure_is_recorded_as_failed(run_dir: Path, monkeypatch):
+    from skill_uplift.analysis.harness import rca
+
+    diagnostics = _fake_diagnose_env(monkeypatch, {"investigated": [], "failed": []}, {"evaluated": [], "failed": []})
+
+    def no_image(*a, **k):
+        raise SystemExit("--sandbox docker requested but no built image for 'claude' was found")
+
+    monkeypatch.setattr(rca, "resolve_invoker", no_image)
+    build_result_root(run_dir)
+    with pytest.raises(SystemExit, match="no built image"):
+        diagnostics.diagnose(run_dir)
+    assert json.loads((run_dir / "bench" / "diagnostics_status.json").read_text())["status"] == "failed"
+
+
+def test_partial_assessments_fail_and_are_retried(run_dir: Path, monkeypatch):
+    from skill_uplift import diagnostics
+    from skill_uplift.analysis.harness import code_eval
+    from skill_uplift.analysis.harness.sdks import report_registry
+
+    root = build_result_root(run_dir)
+
+    class Plugin:
+        def code_quality_criteria(self, run):
+            return [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}]
+
+    calls = []
+
+    def partial(result_root, mode, invoker, criteria, *, agent_name, task, mode_dir):
+        calls.append(mode_dir)
+        out = mode_dir / "code_quality_assessment.json"
+        out.write_text(json.dumps({"assessments": {"a": {"verdict": "met"}}}))  # b missing
+        return out
+
+    monkeypatch.setattr(report_registry, "resolve_from_result_root", lambda root: Plugin())
+    monkeypatch.setattr(code_eval, "evaluate_code_quality", partial)
+    first = diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
+    assert first["failed"] and all("only some of the 2 criteria" in f for f in first["failed"])
+    assert not any((d / "code_quality_assessment.json").exists() for d in calls)
+    diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
+    assert len(calls) == 2 * len(first["failed"])  # retried, not skipped
