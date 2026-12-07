@@ -29,7 +29,11 @@ def describe_trial(checks: dict) -> str:
     expected = checks.get("expected") or {}
     want = f"want {len(expected.get('sites', []))} sites x {expected.get('rounds')} rounds"
     simulations = checks.get("simulations") or []
-    sim = next((s for s in simulations if s.get("completed")), simulations[0] if simulations else None)
+    # The simulation the verifier graded, so every detail below comes from one run.
+    graded = checks.get("graded_simulation")
+    sim = next((s for s in simulations if graded and s.get("path") == graded), None) or next(
+        (s for s in simulations if s.get("completed")), simulations[0] if simulations else None
+    )
     if sim is None:
         return f"{jobs}; no simulation found ({want})"
     custom = checks.get("custom_aggregator")

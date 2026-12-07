@@ -15,8 +15,9 @@ Scores the run and snapshots evidence for the skill-uplift report:
   matched as module.Class.
 - local_epochs (only with local_epochs = E): every site's client in the
   completed simulation was configured for E local epochs per round (script
-  arguments or epoch-named settings in its client configuration; if none are
-  set there, the epoch counts in the agent's own code).
+  arguments, read as a command line where the last --epochs wins, or
+  epoch-named settings in its client configuration; if none are set there,
+  the epoch counts in the agent's own code).
 
 custom_aggregator and local_epochs are graded on one completed simulation
 that passes both (else the one passing more), never combined across runs.
@@ -34,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -248,7 +250,34 @@ def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
 
 
 _EPOCH_KEYS = {"epochs", "epoch", "local_epochs", "num_epochs", "num_train_epochs", "max_epochs", "epochs_per_round"}
-_EPOCH_FLAG = re.compile(r"--(local[_-]?epochs?|num[_-]?(?:train[_-]?)?epochs|max[_-]?epochs|epochs?)[= ]+(\d+(?:\.\d+)?)")
+_EPOCH_FLAG = re.compile(r"--(?:local[_-]?epochs?|num[_-]?(?:train[_-]?)?epochs|max[_-]?epochs|epochs?)")
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def epochs_from_argv(tokens: list) -> float | None:
+    """The epoch count a command line sets, as argparse reads it: each token is
+    one argument, a flag takes the next token (or its =value), and the last
+    occurrence wins. Text inside another argument's value is not a flag."""
+    value = None
+    for index, token in enumerate(tokens):
+        if not isinstance(token, str):
+            continue
+        flag, sep, inline = token.partition("=")
+        if not _EPOCH_FLAG.fullmatch(flag):
+            continue
+        raw = inline if sep else (tokens[index + 1] if index + 1 < len(tokens) else None)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            raw = str(raw)
+        if isinstance(raw, str) and _NUMBER.fullmatch(raw):
+            value = float(raw)
+    return value
+
+
+def _command_line(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:  # unbalanced quotes
+        return text.split()
 
 
 def _epoch_values_in_config(value) -> list[float]:
@@ -260,20 +289,23 @@ def _epoch_values_in_config(value) -> list[float]:
             else:
                 found += _epoch_values_in_config(item)
     elif isinstance(value, list):
-        if value and all(isinstance(item, str) for item in value):
-            # An exported argument array ("--epochs", "3") is one command line.
-            found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(" ".join(value))]
+        if value and all(isinstance(item, (str, int, float)) for item in value) and any(isinstance(i, str) for i in value):
+            # An exported argument array ("--epochs", "3") is one command line, one token per element.
+            argv = epochs_from_argv(value)
+            found += [argv] if argv is not None else []
         else:
             for item in value:
                 found += _epoch_values_in_config(item)
     elif isinstance(value, str):
-        found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(value)]
+        argv = epochs_from_argv(_command_line(value))
+        found += [argv] if argv is not None else []
     return found
 
 
 def _epoch_values_in_code(delta: dict) -> list[float]:
     """Epoch counts the agent wrote in its own Python: assignments and keyword
-    arguments named like epochs, and --epochs flags in strings or argument lists."""
+    arguments named like epochs, and --epochs flags in command-line strings or
+    argument lists (read as command lines)."""
     found = []
     for rel in delta["created"] + delta["modified"]:
         if not rel.endswith(".py"):
@@ -282,6 +314,13 @@ def _epoch_values_in_code(delta: dict) -> list[float]:
             tree = ast.parse((WORKSPACE / rel).read_text(errors="replace"))
         except (OSError, SyntaxError, ValueError):
             continue
+        in_lists = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.List, ast.Tuple)):
+                items = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+                in_lists.update(id(e) for e in node.elts)
+                argv = epochs_from_argv(items)
+                found += [argv] if argv is not None else []
         for node in ast.walk(tree):
             pairs = []
             if isinstance(node, ast.Assign):
@@ -291,13 +330,9 @@ def _epoch_values_in_code(delta: dict) -> list[float]:
             for name, value in pairs:
                 if name.lower() in _EPOCH_KEYS and isinstance(value, ast.Constant) and isinstance(value.value, (int, float)):
                     found.append(float(value.value))
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(node.value)]
-            if isinstance(node, (ast.List, ast.Tuple)):
-                items = [e.value for e in node.elts if isinstance(e, ast.Constant)]
-                for flag, value in zip(items, items[1:]):
-                    if isinstance(flag, str) and _EPOCH_FLAG.fullmatch(f"{flag} {value}"):
-                        found.append(float(value))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in in_lists:
+                argv = epochs_from_argv(_command_line(node.value))
+                found += [argv] if argv is not None else []
     return found
 
 

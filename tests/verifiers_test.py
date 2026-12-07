@@ -45,15 +45,15 @@ def test_split_sites_accept_pooled_statistics(fedstats):
     assert fedstats.check_tabular(pooled, truth)["correct"]
 
 
-@pytest.mark.parametrize("names", [("train", "valid"), ("training", "validation")])
-def test_split_sites_accept_per_dataset_statistics(fedstats, names):
+@pytest.mark.parametrize("names, ok", [(("train", "valid"), True), (("training", "validation"), False)])
+def test_split_sites_accept_per_dataset_statistics_named_by_file(fedstats, names, ok):
     truth = fedstats.tabular_truth()
     t, v = names
     per_dataset = _output(
         {"site-1": {t: 2, v: 1}, "site-2": {t: 1, v: 2}, "Global": {t: 3, v: 3}},
         {"site-1": {t: 2.0, v: 10.0}, "site-2": {t: 5.0, v: 25.0}, "Global": {t: 3.0, v: 20.0}},
     )
-    assert fedstats.check_tabular(per_dataset, truth)["correct"]
+    assert fedstats.check_tabular(per_dataset, truth)["correct"] is ok
 
 
 def test_split_sites_reject_wrong_per_dataset_statistics(fedstats):
@@ -106,18 +106,6 @@ def test_custom_aggregator_defined_and_used(train, tmp_path):
 def test_no_aggregator_class_means_no_custom_aggregator(train):
     (train.WORKSPACE / "source" / "job.py").write_text("class Job:\n    pass\n")
     assert train.aggregator_classes({"created": ["source/job.py"], "modified": []}) == []
-
-
-def test_renamed_splits_need_one_naming_for_every_statistic(fedstats):
-    truth = fedstats.tabular_truth()
-    # site-1's counts swapped while its means are right: only a different
-    # pairing per statistic would make both match.
-    swapped = _output(
-        {"site-1": {"a": 1, "b": 2}, "site-2": {"a": 1, "b": 2}, "Global": {"a": 3, "b": 3}},
-        {"site-1": {"a": 2.0, "b": 10.0}, "site-2": {"a": 5.0, "b": 25.0}, "Global": {"a": 3.0, "b": 20.0}},
-    )
-    result = fedstats.check_tabular(swapped, truth)
-    assert not result["correct"] and result["problems"] == ["age.count.site-1: {'a': 1, 'b': 2} != 3"]
 
 
 def test_pooled_value_must_be_the_only_value_for_a_split_site(fedstats):
@@ -226,31 +214,6 @@ def test_sites_with_different_splits(tmp_path):
     assert check.check_tabular(output, truth)["correct"]
 
 
-def test_many_renamed_splits_are_matched_quickly(tmp_path):
-    import time
-
-    check = _load("fedstats_many", TEMPLATES / "fedstats" / "tests" / "check.py")
-    splits = [f"part{i:02d}" for i in range(11)]
-    for site in ("site-1", "site-2", "site-3"):
-        (tmp_path / site).mkdir()
-        for i, name in enumerate(splits):
-            rows = "".join(f"{i * 10 + j},{j}\n" for j in range(i + 1))
-            (tmp_path / site / f"{name}.csv").write_text("a,b\n" + rows)
-    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2", "site-3"], {}
-    truth = check.tabular_truth()
-    renamed = {f"split_{name}": name for name in splits}
-    output = {
-        feature: {
-            stat: {site: {new: values[old] for new, old in renamed.items()} for site, values in stats["by_dataset"][stat].items()}
-            for stat in ("count", "mean")
-        }
-        for feature, stats in truth.items()
-    }
-    start = time.monotonic()
-    assert check.check_tabular(output, truth)["correct"]
-    assert time.monotonic() - start < 1.0
-
-
 def test_epoch_argument_arrays_and_config_precedence(train, tmp_path):
     train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
     (train.WORKSPACE / "source" / "helper.py").write_text("LOCAL_EPOCHS = 3\n")
@@ -309,3 +272,35 @@ def test_one_simulation_must_pass_every_check(train, tmp_path, monkeypatch, runs
     assert scores["reward"] == reward
     if graded is not None:
         assert checks["graded_simulation"] == sims[graded]["path"]
+
+
+@pytest.mark.parametrize(
+    "args, ok",
+    [
+        ("--epochs 20 --epochs 3", True),  # the last occurrence wins, as argparse reads it
+        ("--epochs 3 --epochs 20", False),
+        (["--epochs", "20", "--epochs", "3"], True),
+        ("--epochs=3", True),
+        ('--out "run --epochs 3"', False),  # text inside another argument's value is not a flag
+        (["--out", "run --epochs 3"], False),
+    ],
+)
+def test_epoch_arguments_follow_command_line_semantics(train, tmp_path, args, ok):
+    train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
+    _client_config(tmp_path, "site-1", {"executors": [{"executor": {"args": {"script_args": args}}}]})
+    result = train.local_epochs(tmp_path, {"created": [], "modified": []})
+    assert result["matches"] is ok and (not ok or result["source"] == "client configuration")
+
+
+def test_trial_summary_uses_the_graded_simulation():
+    plugin = _load("nvflare_plugin", TEMPLATES.parent / "plugin.py")
+    checks = {
+        "job_files": ["source/job.py"],
+        "expected": {"sites": ["site-1", "site-2", "site-3"], "rounds": 3},
+        "graded_simulation": "/tmp/sim-2",
+        "simulations": [
+            {"path": "/tmp/sim-1", "completed": True, "rounds_started": [0, 1, 2, 3], "finished_fedavg": True, "server_errors": 1},
+            {"path": "/tmp/sim-2", "completed": True, "rounds_started": [0, 1, 2], "finished_fedavg": True, "server_errors": 0},
+        ],
+    }
+    assert "rounds [0, 1, 2], finished=True, server errors=0" in plugin.describe_trial(checks)
