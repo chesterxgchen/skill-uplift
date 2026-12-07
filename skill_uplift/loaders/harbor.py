@@ -17,6 +17,14 @@ from pathlib import Path
 ARMS = ("baseline", "with_skills")
 
 
+def rewards_valid(result: dict) -> bool:
+    """Harbor's reward_valid for a trial result; older results without the
+    field are valid when the verifier wrote scores."""
+    if result.get("reward_valid") is None:
+        return bool((result.get("verifier_result") or {}).get("rewards"))
+    return bool(result["reward_valid"])
+
+
 @dataclass(frozen=True)
 class TrialEvidence:
     arm: str
@@ -77,9 +85,7 @@ def load_trial(arm: str, trial_dir: Path) -> TrialEvidence:
         model=model_info.get("name") or agent_cfg.get("model_name"),
         skills=tuple(agent_cfg.get("skills") or ()),
         rewards={k: float(v) for k, v in (verifier.get("rewards") or {}).items()},
-        reward_valid=(
-            bool(verifier.get("rewards")) if result.get("reward_valid") is None else bool(result["reward_valid"])
-        ),
+        reward_valid=rewards_valid(result),
         agent_seconds=_seconds(result.get("agent_execution")),
         total_seconds=_seconds({"started_at": result.get("started_at"), "finished_at": result.get("finished_at")}),
         input_tokens=usage.get("n_input_tokens"),

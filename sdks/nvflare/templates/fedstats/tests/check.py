@@ -10,8 +10,8 @@ Scores the run against ground truth computed from the task's own data:
   {feature: {statistic: {site: {dataset: value}}}} and a Global entry.
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
-             feature, per site and Global. A column with any blank or
-             non-numeric value is treated as non-numeric and not checked.
+             feature, per site and Global. Blank cells are skipped, and
+             columns with non-numeric values are not checked.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
              Global whose bin counts match the pixels of the readable images,
@@ -23,6 +23,8 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
   data_dir = "data"            relative to /workspace/source
   sites = 2                    expected site-1..site-N
   mean_tolerance = 0.002
+  csv_format = "header" | "no_header"  (default "header", tabular only)
+  columns = ["age", "visits"]          required for "no_header", in CSV order
 """
 
 import csv
@@ -32,9 +34,10 @@ import os
 import shutil
 from pathlib import Path
 
+from check_settings import stats_kind, tabular_fieldnames
+
 _CONFIG_PATH = Path("/tests/task_checks.json")
 CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
-KIND = CONFIG.get("kind", "tabular")
 SOURCE = Path("/workspace/source")
 DATA_DIR = SOURCE / CONFIG.get("data_dir", "data")
 SITES = [f"site-{i}" for i in range(1, int(CONFIG.get("sites", 2)) + 1)]
@@ -78,10 +81,14 @@ def workspace_delta() -> dict:
 def tabular_truth() -> dict:
     """{feature: {"count": {site|Global: n}, "mean": {site|Global: m}}} for numeric columns."""
     columns: dict[str, dict[str, list[str]]] = {}
+    fieldnames = tabular_fieldnames(CONFIG)
     for site in SITES:
         for path in sorted((DATA_DIR / site).rglob("*.csv")):
             with path.open(newline="") as stream:
-                for row in csv.DictReader(stream):
+                rows = csv.DictReader(stream, fieldnames=fieldnames)
+                for row in rows:
+                    if fieldnames is not None and None in row:
+                        raise ValueError(f"{path}:{rows.line_num}: CSV row has more fields than declared column names")
                     for name, raw in row.items():
                         columns.setdefault(name, {}).setdefault(site, []).append(raw)
     truth = {}
@@ -344,21 +351,24 @@ def check_image(output: dict, truth: dict) -> dict:
 
 
 def main() -> None:
+    kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
     job_files = [rel for rel in delta["created"] if Path(rel).name == "job.py"]
-    truth = tabular_truth() if KIND == "tabular" else image_truth()
+    truth = tabular_truth() if kind == "tabular" else image_truth()
     outputs = find_stats_outputs()
 
     results = []
     for path in outputs:
         output = json.loads(path.read_text())
         try:
-            result = check_tabular(output, truth) if KIND == "tabular" else check_image(output, truth)
+            result = check_tabular(output, truth) if kind == "tabular" else check_image(output, truth)
         except Exception as exc:  # malformed output must fail the check, not the verifier
             result = {"correct": False, "problems": [f"could not score this output: {type(exc).__name__}: {exc}"]}
         results.append({"path": str(path), **result})
-    best = next((r for r in results if r["correct"]), results[0] if results else None)
+    best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
+    best = results[best_index] if results else None
+    artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
     scores = {
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
@@ -368,20 +378,29 @@ def main() -> None:
     }
     scores["reward"] = int(all(scores.values()))
 
+    expected = {"sites": SITES, "data_dir": str(DATA_DIR.relative_to(SOURCE))}
+    if kind == "tabular":
+        expected["csv_format"] = CONFIG.get("csv_format", "header")
+        if "columns" in CONFIG:
+            expected["columns"] = CONFIG["columns"]
     checks = {
-        "kind": KIND,
+        "kind": kind,
         "scores": scores,
         "job_files": job_files,
         "workspace_delta": delta,
-        "expected": {"sites": SITES, "data_dir": str(DATA_DIR.relative_to(SOURCE))},
+        "expected": expected,
         "truth": truth,
         "stats_outputs": results,
         "best_output": best,
+        "selected_result_artifact": artifacts[best_index] if best is not None else None,
     }
 
     EVIDENCE.mkdir(parents=True, exist_ok=True)
-    for index, path in enumerate(outputs):
-        shutil.copy2(path, EVIDENCE / f"stats-output-{index}.json")
+    # Template contract: runtime output goes under evidence/runtime/<label>/.
+    for path, artifact in zip(outputs, artifacts):
+        dst = EVIDENCE / "runtime" / artifact
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dst)
     for rel in delta["created"] + delta["modified"]:
         src = WORKSPACE / rel
         if src.is_file() and src.stat().st_size <= MAX_FILE_BYTES:

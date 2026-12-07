@@ -28,7 +28,7 @@ import tarfile
 import tempfile
 import threading
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,7 +45,10 @@ class Profile:
     skills_path: str
     skills_exclude: tuple[str, ...]
     default_template: str
+    analysis_plugin: str  # SDK id for the copied agent-skills-bench analysis (capture and report rules)
+    evaluation_criteria: str | None  # path in the SDK source to evaluation criteria for the report
     folder: Path
+    template_evaluation_tasks: dict[str, str] = field(default_factory=dict)
 
     def template_dir(self, name: str | None = None) -> Path:
         template = self.folder / "templates" / (name or self.default_template)
@@ -70,7 +73,10 @@ def load_profile(name: str) -> Profile:
         skills_path=data.get("skills", {}).get("path", "skills"),
         skills_exclude=tuple(data.get("skills", {}).get("exclude", [])),
         default_template=data.get("default_template", "default"),
+        analysis_plugin=data.get("analysis_plugin", data["name"]),
+        evaluation_criteria=data.get("evaluation_criteria"),
         folder=folder,
+        template_evaluation_tasks=data.get("template_evaluation_tasks", {}),
     )
 
 
@@ -190,6 +196,7 @@ def _write_lock(out: Path, profile: Profile, source: dict, wheels: list[Path]) -
     lock = {
         "sdk": profile.name,
         "display_name": profile.display_name,
+        "analysis_plugin": profile.analysis_plugin,
         "source": source,
         "wheels": [{"name": w.name, "sha256": _sha256(w)} for w in wheels],
         "skills": _skill_names(out / "skills"),

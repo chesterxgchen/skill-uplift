@@ -1,0 +1,16 @@
+# skill-uplift runs from this folder with `uv run` (bin/run.sh and
+# bin/prepare-sdk.sh do this); it is not installed as a package.
+[project]
+name = "skill-uplift"
+version = "0.1.0"
+description = "Measure whether an SDK's agent skills improve coding agents on real tasks, with Harbor."
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# PyYAML: the full report's evaluation rules and capture specs (skill_uplift/analysis).
+dependencies = ["PyYAML>=6.0"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false

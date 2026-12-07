@@ -1,0 +1,565 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The Harbor -> agent-skills-bench adapter on synthetic Harbor trials.
+
+Builds a minimal skill-uplift run folder (generated task, two Harbor trials
+with Claude stream-json output and verifier evidence) and checks that the
+full report is produced with the expected identity, activity, workspace
+changes, and quality gate.
+"""
+
+import json
+import os
+import runpy
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from skill_uplift.adapters.bench import _codex_times, arm_trials, build_result_root, has_agent_events, write_agent_events
+from skill_uplift.task import TaskInput, materialize
+
+T0 = "2026-12-06T22:00:00.000Z"
+
+
+def _ts(seconds: int) -> str:
+    return f"2026-12-06T22:{seconds // 60:02d}:{seconds % 60:02d}.000Z"
+
+
+def _claude_stream(with_skill: bool) -> list[dict]:
+    events = [
+        {"type": "system", "subtype": "init", "session_id": "s", "uuid": "u0", "written_at": _ts(1)},
+        {
+            "type": "assistant",
+            "uuid": "u1",
+            "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls -la"}}]},
+        },
+        {"type": "user", "uuid": "u2", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "train.py"}]}},
+    ]
+    if with_skill:
+        events.append(
+            {
+                "type": "assistant",
+                "uuid": "u3",
+                "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": {"skill": "demo-skill"}}]},
+            }
+        )
+    events.append(
+        {
+            "type": "result",
+            "subtype": "success",
+            "result": "Converted and validated.",
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+            "total_cost_usd": 0.01,
+            "written_at": _ts(30),
+        }
+    )
+    return events
+
+
+def _make_trial(
+    run_dir: Path, arm: str, *, modified: list[str], created: list[str], rewards: dict, name: str = "task__abc", start: int = 0
+) -> None:
+    trial = run_dir / arm / name
+    (trial / "agent" / "sessions" / "projects" / "-workspace").mkdir(parents=True)
+    stream = _claude_stream(arm == "with_skills")
+    (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in stream) + "\nnot json\n")
+    (trial / "agent" / "sessions" / "projects" / "-workspace" / "s.jsonl").write_text(
+        "\n".join(json.dumps({"uuid": f"u{i}", "timestamp": _ts(2 + i)}) for i in range(4)) + "\n"
+    )
+    (trial / "config.json").write_text(json.dumps({"agent": {"name": "claude-code", "model_name": None}}))
+    span = {"started_at": T0, "finished_at": _ts(40)}
+    (trial / "result.json").write_text(
+        json.dumps(
+            {
+                "started_at": _ts(start),
+                "finished_at": _ts(start + 50),
+                "environment_setup": span,
+                "agent_setup": span,
+                "agent_execution": {"started_at": _ts(1), "finished_at": _ts(31)},
+                "verifier": {"started_at": _ts(41), "finished_at": _ts(45)},
+                "agent_info": {"name": "claude-code", "model_info": None},
+                "verifier_result": {"rewards": rewards},
+                "exception_info": None,
+            }
+        )
+    )
+    evidence = trial / "verifier" / "evidence" / "workspace" / "source"
+    evidence.mkdir(parents=True)
+    for name in created + modified:
+        (evidence / name).write_text(f"# {name}\n")
+    (trial / "verifier" / "checks.json").write_text(
+        json.dumps(
+            {
+                "workspace_delta": {
+                    "created": [f"source/{n}" for n in created],
+                    "modified": [f"source/{n}" for n in modified],
+                    "deleted": [],
+                }
+            }
+        )
+    )
+
+
+@pytest.fixture
+def run_dir(tmp_path: Path) -> Path:
+    run = tmp_path / "run"
+    task = run / "task" / "demo-task"
+    (task / "environment" / "source").mkdir(parents=True)
+    (task / "environment" / "source" / "train.py").write_text("print('train')\n")
+    (task / "environment" / "source" / "README.md").write_text("Train a model.\n")
+    (task / "instruction.md").write_text("Convert ./source to a federated job.\n")
+    (run / "task_input.json").write_text(json.dumps({"name": "demo-task", "sdk": "demo"}))
+    (run / "sdk.lock.json").write_text(json.dumps({"sdk": None, "skills": ["demo-skill"]}))
+    (run / "skills" / "demo-skill").mkdir(parents=True)
+    (run / "skills" / "demo-skill" / "SKILL.md").write_text("---\nname: demo-skill\n---\n")
+    _make_trial(
+        run,
+        "baseline",
+        modified=["train.py"],
+        created=["job.py"],
+        rewards={"source_unmodified": 0, "job_generated": 1, "reward": 0},
+    )
+    _make_trial(
+        run,
+        "with_skills",
+        modified=[],
+        created=["job.py", "client.py"],
+        rewards={"source_unmodified": 1, "job_generated": 1, "reward": 1},
+    )
+    return run
+
+
+def test_has_agent_events(run_dir: Path, tmp_path: Path):
+    assert has_agent_events(run_dir)
+    assert not has_agent_events(tmp_path / "empty")
+
+
+def test_build_result_root_writes_full_report(run_dir: Path):
+    root = build_result_root(run_dir)
+
+    status = json.loads((root / "report_generator_status.json").read_text())
+    assert status["status"] == "ok", status
+    assert (root / "benchmark_insights.md").is_file()
+    assert (root / "metrics_report.md").is_file()
+    assert (root / "reports" / "scenario_report.md").is_file()
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    runs = {run["mode"]: run for run in summary["runs"]}
+    # The job is named after the task, not the project folder.
+    assert {run["job_name"] for run in runs.values()} == {"demo-task"}
+    # The baseline edited an original file and failed a verifier check; the
+    # with-skills run only added files and passed every check.
+    assert runs["without_skills"]["quality_gate_passed"] is False
+    assert "source_input_modified" in runs["without_skills"]["quality_gate_failures"]
+    assert runs["with_skills"]["quality_gate_passed"] is True
+
+    record = root / runs["with_skills"]["record_dir"]
+    activity = json.loads((record / "agent_activity.json").read_text())
+    assert activity["command_count"] == 1  # the Bash tool_use, via the Claude event normalizer
+    assert activity["tool_counts"].get("Skill") == 1
+    events = [json.loads(line) for line in (record / "agent_events.jsonl").read_text().splitlines()]
+    assert all(e.get("harness_timestamp") for e in events)
+    assert (record / "agent_last_message.txt").read_text() == "Converted and validated."
+    assert "not json" in (record / "agent_stderr.txt").read_text()
+    manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
+    added = sorted(item["path"] if isinstance(item, dict) else item for item in manifest["workspace_added_files"])
+    assert added == ["client.py", "job.py"]
+    assert json.loads((record / "skills_list.json").read_text())["available"] == ["demo-skill"]
+    # Scratch folders are removed.
+    assert not (root / "_reconstructed").exists()
+
+
+@pytest.mark.parametrize(
+    "selection_metadata,selected_available", [("current", True), ("legacy", True), ("current", False), ("absent", True)]
+)
+def test_fedstats_report_uses_task_type_and_verifier_result(
+    run_dir: Path, selection_metadata: str, selected_available: bool
+):
+    legacy_task_input = selection_metadata == "legacy"
+    prepared = run_dir.parent / "prepared"
+    (prepared / "skills").mkdir(parents=True)
+    (prepared / "lock.json").write_text(json.dumps({"sdk": "nvflare", "skills": []}))
+    materialize(TaskInput("demo-task", "nvflare", "Summarize the data.", template="fedstats"), prepared, run_dir)
+    task_input = run_dir / "task_input.json"
+    metadata = json.loads(task_input.read_text())
+    assert metadata["evaluation_task"] == "federated-statistics"
+    if legacy_task_input:
+        del metadata["evaluation_task"]
+        del metadata["checks"]["csv_format"]
+        task_input.write_text(json.dumps(metadata))
+        task_dir = run_dir / "task" / "demo-task"
+        (task_dir / "instruction.md").write_text("Compute federated statistics for the headerless CSVs.")
+        for name in ("site-1", "site-2"):
+            site = task_dir / "environment" / "source" / "data" / name
+            site.mkdir(parents=True)
+            (site / "data.csv").write_text("1,2\n3,4\n")
+
+    trial = run_dir / "with_skills" / "task__abc"
+    result_file = trial / "result.json"
+    result = json.loads(result_file.read_text())
+    result["verifier_result"]["rewards"] = {"reward": 1, "stats_correct": 1, "source_unmodified": 1}
+    result_file.write_text(json.dumps(result))
+    verifier = trial / "verifier"
+    stats_dir = verifier / "evidence"
+    if not legacy_task_input:
+        stats_dir = stats_dir / "runtime" / "stats-output"
+    stats_dir.mkdir(parents=True, exist_ok=True)
+    (stats_dir / "stats-output-0.json").write_text(json.dumps({"value": {"count": {"Global": {"data": 999}}}}))
+    if selected_available:
+        (stats_dir / "stats-output-1.json").write_text(json.dumps({"value": {"count": {"Global": {"data": 2}}}}))
+    if selection_metadata == "current":
+        # A leftover legacy copy must not replace the current verifier's artifact.
+        (verifier / "evidence" / "stats-output-1.json").write_text("{}\n")
+    checks_path = verifier / "checks.json"
+    checks = json.loads(checks_path.read_text())
+    incorrect = {"path": "/workspace/incorrect.json", "correct": False}
+    correct = {"path": "/workspace/correct.json", "correct": True}
+    selected = "stats-output/stats-output-1.json"
+    if selection_metadata != "absent":
+        checks.update(stats_outputs=[incorrect, correct], best_output=correct)
+    if selection_metadata == "current":
+        checks["selected_result_artifact"] = selected
+    checks_path.write_text(json.dumps(checks))
+
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    assert {entry["evaluation_task"] for entry in plan["entries"]} == {"federated-statistics"}
+    selectors = {"data-format": "no_header"} if legacy_task_input else {}
+    assert all(entry["evaluation_selectors"] == selectors for entry in plan["entries"])
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    scored = next(run for run in summary["runs"] if run["mode"] == "with_skills")
+    assert scored["quality_gate_passed"]
+    record = root / scored["record_dir"]
+    manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
+    assert manifest.get("selected_result_artifact") == (None if selection_metadata == "absent" else selected)
+    insights = (root / "benchmark_insights.md").read_text()
+    assert "Required federated-statistics job files" in insights
+    assert "result artifact `stats-output/stats-output-0.json`" not in insights
+    expected_citation = selected_available and selection_metadata != "absent"
+    assert (f"result artifact `{selected}`" in insights) is expected_citation
+    if expected_citation:
+        assert "pass: declared federated-statistics result gate satisfied" in insights
+        captured = json.loads((record / "workspace_delta" / "runtime_artifacts" / selected).read_text())
+        assert captured["value"]["count"]["Global"]["data"] == 2
+
+
+@pytest.mark.parametrize(
+    "csv_format,accepted,legacy_default",
+    [("no_header", True, False), ("no_header", False, False), ("header", True, False), (None, True, False), (None, True, True)],
+)
+def test_fedstats_csv_settings_and_verdict_reach_the_report(
+    run_dir: Path, csv_format: str | None, accepted: bool, legacy_default: bool, monkeypatch: pytest.MonkeyPatch
+):
+    work = run_dir.parent / "workspace"
+    source = work / "source"
+    data = source / "data"
+    names = ["age", "visits"]
+    effective_format = csv_format or "header"
+    for label, rows in (("site-1", "20,1\n40,3\n"), ("site-2", "60,5\n80,7\n")):
+        site = data / label
+        site.mkdir(parents=True)
+        header = "age,visits\n" if effective_format == "header" else ""
+        (site / "patients.csv").write_text(header + rows)
+    settings = {"csv_format": csv_format} if csv_format is not None else {}
+    if csv_format == "no_header":
+        settings["columns"] = names
+    # Old notes must not override a known headered format.
+    prompt = "Compute statistics for age and visits."
+    if effective_format == "header":
+        prompt = "Compute federated statistics for age and visits."
+        (source / "README.md").write_text("Older notes called these files headerless.\n")
+    prepared = run_dir.parent / "prepared"
+    (prepared / "skills").mkdir(parents=True)
+    (prepared / "lock.json").write_text(json.dumps({"sdk": "nvflare", "skills": []}))
+    task = TaskInput("demo-task", "nvflare", prompt, source_path=source, template="fedstats", checks=settings)
+    task_dir, _ = materialize(task, prepared, run_dir)
+    checks_file = task_dir / "tests" / "task_checks.json"
+    task_checks = json.loads(checks_file.read_text())
+    assert task_checks == {**settings, "csv_format": effective_format}
+    if legacy_default:
+        # The previous verifier recorded its default but the task snapshot did not.
+        del task_checks["csv_format"]
+        checks_file.write_text(json.dumps(task_checks))
+        snapshot = run_dir / "task_input.json"
+        metadata = json.loads(snapshot.read_text())
+        del metadata["checks"]["csv_format"]
+        snapshot.write_text(json.dumps(metadata))
+
+    monkeypatch.syspath_prepend(str(task_dir / "tests"))
+    script = task_dir / "tests" / "check.py"
+    verifier = runpy.run_path(str(script))
+    baseline = run_dir.parent / "baseline.json"
+    baseline.write_text(json.dumps({p.relative_to(work).as_posix(): verifier["sha256"](p) for p in data.rglob("*.csv")}))
+    os.utime(baseline, (1, 1))
+    (source / "job.py").write_text("# generated job\n")
+    stats = {
+        name: {
+            "count": {"site-1": 2, "site-2": 2, "Global": 4 if accepted else 3},
+            "mean": {"site-1": first, "site-2": second, "Global": (first + second) / 2},
+        }
+        for name, first, second in (("age", 30, 70), ("visits", 2, 6))
+    }
+    (work / "stats.json").write_text(json.dumps(stats))
+    trial_dir = run_dir / "with_skills" / "task__abc"
+    out = trial_dir / "verifier"
+    main = verifier["main"]
+    main.__globals__.update(
+        CONFIG=task_checks, WORKSPACE=work, SOURCE=source, DATA_DIR=data, BASELINE=baseline,
+        OUT=out, EVIDENCE=out / "evidence", SEARCH_ROOTS=(work,),
+    )
+    main()
+
+    checks = json.loads((out / "checks.json").read_text())
+    assert list(checks["truth"]) == names
+    assert checks["truth"]["age"]["count"]["site-1"] == 2
+    assert checks["truth"]["age"]["mean"]["Global"] == 50
+    assert checks["expected"]["csv_format"] == effective_format
+    if csv_format == "no_header":
+        assert checks["expected"]["columns"] == names
+    assert checks["scores"]["reward"] == int(accepted)
+
+    result_path = trial_dir / "result.json"
+    result = json.loads(result_path.read_text())
+    result["verifier_result"]["rewards"] = checks["scores"]
+    result_path.write_text(json.dumps(result))
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    selectors = {"data-format": "no_header"} if csv_format == "no_header" else {}
+    assert all(entry["evaluation_selectors"] == selectors for entry in plan["entries"])
+    report_input = json.loads((root / "skill_uplift_source.json").read_text())
+    assert report_input["task_input"]["checks"] == task_checks
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    trial_summary = next(trial for trial in summary["runs"] if trial["mode"] == "with_skills")
+    assert trial_summary["quality_gate_passed"] is accepted
+    insights = (root / "benchmark_insights.md").read_text()
+    status = "verifier passed" if accepted else "verifier failed"
+    assert f"{status}; captured result artifact: `stats-output/stats-output-0.json`" in insights
+    if not accepted:
+        assert "declared federated-statistics result gate satisfied" not in insights
+
+
+@pytest.mark.parametrize("reward_valid", [True, False])
+def test_timed_out_fedstats_trial_reports_verifier_verdict_separately(run_dir: Path, reward_valid: bool):
+    (run_dir / "task_input.json").write_text(
+        json.dumps({"name": "demo-task", "evaluation_task": "federated-statistics"})
+    )
+    (run_dir / "sdk.lock.json").write_text(json.dumps({"analysis_plugin": "nvflare", "skills": ["demo-skill"]}))
+    trial = run_dir / "with_skills" / "task__abc"
+    runtime = trial / "verifier" / "evidence" / "runtime" / "stats-output"
+    runtime.mkdir(parents=True)
+    (runtime / "stats-output-0.json").write_text("{}\n")
+    result_path = trial / "result.json"
+    result = json.loads(result_path.read_text())
+    result["reward_valid"] = reward_valid
+    result["exception_info"] = {"exception_type": "AgentTimeoutError", "exception_message": "Agent timed out."}
+    result_path.write_text(json.dumps(result))
+
+    root = build_result_root(run_dir)
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    timed_out = next(run for run in summary["runs"] if run["mode"] == "with_skills")
+    assert not timed_out["quality_gate_passed"]
+    insights = (root / "benchmark_insights.md").read_text()
+    status = "verifier passed" if reward_valid else "verifier verdict unavailable"
+    assert f"{status}; captured result artifact: `stats-output/stats-output-0.json`" in insights
+    assert "fail: container exit 1" in insights
+
+
+@pytest.mark.parametrize("source_score", [{}, {"source_unmodified": 0}])
+def test_report_accepts_in_place_edits_allowed_by_verifier(run_dir: Path, source_score: dict):
+    prompt = run_dir / "task" / "demo-task" / "instruction.md"
+    prompt.write_text("Edit train.py in place.")
+    result_path = run_dir / "baseline" / "task__abc" / "result.json"
+    result = json.loads(result_path.read_text())
+    result["verifier_result"]["rewards"] = {"job_generated": 1, "reward": 1, **source_score}
+    result_path.write_text(json.dumps(result))
+
+    root = build_result_root(run_dir)
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    edited = next(run for run in summary["runs"] if run["mode"] == "without_skills")
+    assert edited["quality_gate_passed"]
+    record = root / edited["record_dir"]
+    artifact = json.loads((record / "run_summary.json").read_text())
+    assert artifact["source_input_immutable_policy"]["status"] == "not_required"
+    assert artifact["source_input_immutable_policy"]["changed_files"][0]["path"] == "train.py"
+
+
+def test_legacy_statistics_files_are_isolated_per_attempt(run_dir: Path):
+    _make_trial(run_dir, "baseline", modified=[], created=[], rewards={"reward": 1}, name="task__second", start=60)
+    for name, filename in (("task__abc", "stats-output-first.json"), ("task__second", "stats-output-second.json")):
+        evidence = run_dir / "baseline" / name / "verifier" / "evidence"
+        (evidence / filename).write_text("{}\n")
+
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    baseline = [entry for entry in plan["entries"] if entry["mode"] == "without_skills"]
+    assert len(baseline) == 2
+    for entry in baseline:
+        record = root / entry["record_dir"]
+        manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
+        expected = "first" if entry["repeat_index"] == 1 else "second"
+        assert [item["path"] for item in manifest["runtime_artifacts"]] == [f"stats-output/stats-output-{expected}.json"]
+
+
+@pytest.mark.parametrize("target_exists", [True, False])
+def test_report_refuses_a_linked_output(run_dir: Path, target_exists: bool):
+    target = run_dir.parent / "other-output"
+    if target_exists:
+        target.mkdir()
+        (target / "keep.txt").write_text("keep")
+    output = run_dir / "bench"
+    output.symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(SystemExit, match="report through a symlink"):
+        build_result_root(run_dir)
+
+    assert output.is_symlink()
+    if target_exists:
+        assert (target / "keep.txt").read_text() == "keep"
+    else:
+        assert not target.exists()
+
+
+def test_report_cannot_replace_the_run(run_dir: Path):
+    with pytest.raises(SystemExit, match="cannot contain the run directory"):
+        build_result_root(run_dir, result_root=run_dir)
+
+    assert (run_dir / "task_input.json").is_file()
+
+
+@pytest.mark.parametrize("link_arm", [True, False])
+def test_linked_trials_do_not_count(tmp_path: Path, link_arm: bool):
+    run = tmp_path / "run"
+    _make_trial(run, "baseline", modified=[], created=[], rewards={"reward": 1})
+    arm = run / "baseline"
+    path = arm if link_arm else arm / "task__abc"
+    outside = path.rename(tmp_path / "outside")
+    path.symlink_to(outside, target_is_directory=True)
+
+    assert not arm_trials(run, "baseline")
+    assert not has_agent_events(run)
+
+
+@pytest.mark.parametrize("agent,stream_name", [("claude", "claude-code.txt"), ("codex", "codex.txt")])
+@pytest.mark.parametrize("link_agent_dir", [True, False])
+def test_linked_agent_streams_are_ignored(tmp_path: Path, agent: str, stream_name: str, link_agent_dir: bool):
+    trial = tmp_path / "trial"
+    agent_dir = trial / "agent"
+    agent_dir.mkdir(parents=True)
+    stream = agent_dir / stream_name
+    stream.write_text(json.dumps({"type": "result", "result": "example"}) + "\nexample stderr\n")
+    path = agent_dir if link_agent_dir else stream
+    outside = path.rename(tmp_path / "outside")
+    path.symlink_to(outside, target_is_directory=link_agent_dir)
+    record = tmp_path / "record"
+    record.mkdir()
+
+    info = write_agent_events(agent, trial, record, None, None)
+
+    assert info == {"event_count": 0, "timestamped_from_agent_logs": 0, "stderr_lines": 0}
+    for name in ("agent_events.jsonl", "agent_stderr.txt", "agent_last_message.txt"):
+        assert (record / name).read_text() == ""
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("link_at", ["none", "sessions", "subdirectory", "file"])
+def test_agent_timestamp_logs_must_be_regular_paths(tmp_path: Path, agent: str, link_at: str):
+    trial = tmp_path / "trial"
+    agent_dir = trial / "agent"
+    sessions = agent_dir / "sessions"
+    if agent == "claude":
+        stream_name = "claude-code.txt"
+        event = {"type": "result", "subtype": "success", "result": "Done", "uuid": "event-id"}
+        log = sessions / "projects" / "workspace" / "session.jsonl"
+        entry = {"uuid": "event-id", "timestamp": _ts(5)}
+    else:
+        stream_name = "codex.txt"
+        event = {"type": "thread.started", "thread_id": "fixture"}
+        log = sessions / "2026" / "12" / "06" / "rollout-example.jsonl"
+        entry = {"type": "session_meta", "timestamp": _ts(5)}
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps(entry) + "\n")
+    (agent_dir / stream_name).write_text(json.dumps(event) + "\n")
+    if link_at != "none":
+        path = {"sessions": sessions, "subdirectory": log.parent, "file": log}[link_at]
+        outside = path.rename(tmp_path / "outside")
+        path.symlink_to(outside, target_is_directory=link_at != "file")
+    record = tmp_path / "record"
+    record.mkdir()
+    start = datetime.fromisoformat(T0.replace("Z", "+00:00"))
+
+    info = write_agent_events(agent, trial, record, start, None)
+
+    assert info["event_count"] == 1
+    assert info["timestamped_from_agent_logs"] == int(link_at == "none")
+    event_record = json.loads((record / "agent_events.jsonl").read_text())
+    assert event_record["harness_timestamp"] == (_ts(5) if link_at == "none" else T0)
+
+
+def test_repeats_map_attempts_and_give_pass_at_k(run_dir: Path):
+    # Two more attempts per arm: baseline passes only attempt 2 (1 of 3), with skills 3 of 3.
+    for k, start in ((2, 100), (3, 200)):
+        passed = int(k == 2)
+        modified = [] if passed else ["train.py"]
+        rewards = {"source_unmodified": passed, "reward": passed}
+        _make_trial(run_dir, "baseline", modified=modified, created=[], rewards=rewards, name=f"task__b{k}", start=start)
+        _make_trial(run_dir, "with_skills", modified=[], created=["job.py"], rewards={"source_unmodified": 1, "reward": 1}, name=f"task__w{k}", start=start)
+    root = build_result_root(run_dir)
+    plan = json.loads((root / "run_plan.json").read_text())
+    assert sorted(e["repeat_index"] for e in plan["entries"]) == [1, 1, 2, 2, 3, 3]
+    assert all("/repeat=0" in e["record_dir"] for e in plan["entries"])
+    # Repeat k is the arm's k-th attempt by start time.
+    sources = {
+        (e["mode"], e["repeat_index"]): Path(json.loads((root / e["record_dir"] / "harbor_source.json").read_text())["trial_dir"]).name
+        for e in plan["entries"]
+    }
+    assert sources[("without_skills", 1)] == "task__abc" and sources[("with_skills", 3)] == "task__w3"
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    by_label = summary["aggregate_results"]["by_label"]
+    assert by_label["with_skills"]["pass_at_k"]["1"] == 1.0
+    assert abs(by_label["without_skills"]["pass_at_k"]["1"] - 1 / 3) < 1e-6
+    paired = summary["aggregate_results"]["paired_deltas"]
+    # pass@3: with skills always passes; baseline passed one of three attempts.
+    assert by_label["with_skills"]["pass_at_k"]["3"] == 1.0 and by_label["without_skills"]["pass_at_k"]["3"] == 1.0
+    assert paired, "paired deltas with confidence intervals are expected for repeated attempts"
+    assert (root / "reports" / "scenario_report.md").is_file()
+
+
+def test_codex_times_follow_rollout_order(tmp_path: Path):
+    sessions = tmp_path / "sessions" / "2026" / "12" / "06"
+    sessions.mkdir(parents=True)
+    rollout = [
+        {"timestamp": _ts(0), "type": "session_meta", "payload": {}},
+        {"timestamp": _ts(5), "type": "response_item", "payload": {"type": "custom_tool_call"}},
+        {"timestamp": _ts(7), "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution"}}},
+        {"timestamp": _ts(9), "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "AgentMessage"}}},
+        {"timestamp": _ts(10), "type": "event_msg", "payload": {"type": "task_complete"}},
+    ]
+    (sessions / "rollout-x.jsonl").write_text("\n".join(json.dumps(e) for e in rollout))
+    events = [
+        {"type": "thread.started"},
+        {"type": "item.started", "item": {"id": "item_1", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "item_1", "type": "command_execution"}},
+        {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message"}},
+        {"type": "turn.completed"},
+    ]
+    times = [t.strftime("%M:%S") if t else None for t in _codex_times(events, tmp_path)]
+    assert times == ["00:00", "00:05", "00:07", "00:09", "00:10"]

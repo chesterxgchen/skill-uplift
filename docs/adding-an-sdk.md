@@ -27,6 +27,10 @@ Build from a git checkout (read with `git archive`, never modified):
 ```toml
 name = "mysdk"
 display_name = "My SDK"
+default_template = "default"
+# analysis_plugin = "mysdk"          # id of the full report's capture spec and report plugin (default: name)
+# evaluation_criteria = "skills"     # path in the SDK source to evaluation criteria for the full report
+# template_evaluation_tasks = { stats = "federated-statistics" }  # report task by template name
 
 [source]
 type = "repo"
@@ -119,11 +123,21 @@ finishes. It must write `/logs/verifier/reward.json`:
 ```
 
 - Use 0/1 values. `reward` is the overall pass, normally all checks passing.
+- Report `source_unmodified` if the verifier checks whether the agent left the
+  starting project unchanged. The full report shows input edits and uses the
+  verifier's verdict to decide whether those edits fail the trial.
 - Every key becomes a report row, labelled by the plugin.
 - Read per-task settings from `/tests/task_checks.json`.
+- A local template can define `validate_checks(checks)` in
+  `tests/check_settings.py`. Task generation calls it with template defaults
+  and all overrides before preparing the SDK. The validator can import sibling
+  modules from the template's `tests/` directory. Raise `ValueError` with the
+  setting to fix.
 - Check what the agent produced (files, logs, outputs), not what it said.
 - Write `/logs/verifier/checks.json` with the facts behind each score, and copy
-  useful evidence (created files, SDK logs) into `/logs/verifier/evidence/`
+  useful evidence into `/logs/verifier/evidence/`: created and modified files
+  under `evidence/workspace/`, runtime output (run folders, logs, result files)
+  under `evidence/runtime/<label>/`, which the full report collects
   with a size cap. Harbor keeps both with the trial.
 - If the SDK lets the agent choose output locations, search for the output by
   its structure rather than a fixed path.
@@ -149,6 +163,16 @@ def describe_trial(checks: dict) -> str:
 ```
 
 Without a plugin, rows use the score keys and the per-trial summary is empty.
+
+### Full report (optional)
+
+The full report (`bench/`) works for any SDK with the generic rules. For
+SDK-specific capture (which runtime folders and files to collect) and
+interpretation (run status, metrics, structure), add a capture spec and a
+report plugin in agent-skills-bench's format and register them under your
+`analysis_plugin` id; NVFLARE's are in
+`skill_uplift/analysis/harness/sdks/nvflare/` (`capture.py`, `plugin.py`). These
+will move into `sdks/<name>/` (see the design roadmap).
 
 ## 4. Tasks
 

@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from skill_uplift.sdk import CACHE_DIR, ROOT, load_profile
+from skill_uplift.sdk import CACHE_DIR, ROOT, SDKS_DIR, load_profile, prepare
 
 COPY_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".venv", "*.pyc", ".DS_Store", ".ipynb_checkpoints")
 
@@ -263,12 +265,63 @@ def _select_skills(prepared_sdk: Path, exclude: tuple[str, ...], dst: Path) -> l
     return selected
 
 
-def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Path, Path]:
-    """Write the Harbor task and the skills for one run; return (task folder, skills folder)."""
+# A fresh interpreter keeps sibling modules local to the template being validated.
+_CHECK_SETTINGS_RUNNER = """
+import json
+import runpy
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+checks = json.load(sys.stdin)
+validator = Path(sys.argv[1])
+sys.path.insert(0, str(validator.parent))
+with redirect_stdout(sys.stderr):
+    validate = runpy.run_path(str(validator))["validate_checks"]
+    try:
+        validate(checks)
+    except ValueError as exc:
+        raise SystemExit(f"invalid [checks]: {exc}") from None
+json.dump(checks, sys.stdout)
+"""
+
+
+def _validated_checks(task: TaskInput, template: Path) -> dict:
+    checks_path = template / "tests" / "task_checks.json"
+    defaults = json.loads(checks_path.read_text()) if checks_path.is_file() else {}
+    checks = {**defaults, **task.checks}
+    validator = template / "tests" / "check_settings.py"
+    if validator.is_file():
+        resolved_template = template.resolve()
+        validator = validator.resolve()
+        if not resolved_template.is_relative_to(SDKS_DIR.resolve()) or not validator.is_relative_to(resolved_template):
+            raise SystemExit(f"{task.name}: check settings validator must be inside a local SDK template")
+        result = subprocess.run(
+            [sys.executable, "-B", "-P", "-c", _CHECK_SETTINGS_RUNNER, str(validator)],
+            input=json.dumps(checks),
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode:
+            detail = result.stderr.strip() or f"check settings validator exited with status {result.returncode}"
+            raise SystemExit(f"{task.name}: {detail}")
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        checks = json.loads(result.stdout)
+    return checks
+
+
+def materialize(
+    task: TaskInput, prepared_sdk: Path | None, run_dir: Path, *, ref: str | None = None, sdk_repo: str | None = None
+) -> tuple[Path, Path]:
+    """Validate and write a Harbor task, preparing the SDK on demand."""
     run_dir = run_dir.resolve()
     profile = load_profile(task.sdk)
     template_name = task.template or profile.default_template
     template = profile.template_dir(template_name)
+    checks = _validated_checks(task, template)
+    if prepared_sdk is None:
+        prepared_sdk = prepare(task.sdk, ref=ref, repo=sdk_repo)
 
     out = run_dir / "task" / task.name
     if out.exists():
@@ -313,7 +366,8 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
     (out / "environment" / "task_setup.sh").write_text(setup)
 
     (out / "tests").mkdir(exist_ok=True)
-    (out / "tests" / "task_checks.json").write_text(json.dumps(task.checks, indent=2) + "\n")
+    checks_path = out / "tests" / "task_checks.json"
+    checks_path.write_text(json.dumps(checks, indent=2) + "\n")
     if task.tests_dir:
         shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=COPY_IGNORE)
     if task.solution_dir:
@@ -333,13 +387,16 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
             else str(task.source_path) if task.source_path else None
         ),
         "setup": task.setup,
-        "checks": task.checks,
+        "checks": checks,
         "harbor_overrides": task.harbor,
         "source_files_not_copied": skipped_secrets,
         "source_files_excluded": excluded,
     }
+    if evaluation_task := profile.template_evaluation_tasks.get(template_name):
+        record["evaluation_task"] = evaluation_task
     (run_dir / "task_input.json").write_text(json.dumps(record, indent=2) + "\n")
     lock = json.loads((prepared_sdk / "lock.json").read_text())
+    lock["analysis_plugin"] = profile.analysis_plugin
     lock["skills_injected"] = selected
     lock["skills_excluded"] = [name for name in lock.get("skills", []) if name not in selected]
     (run_dir / "sdk.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
