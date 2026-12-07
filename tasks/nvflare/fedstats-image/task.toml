@@ -1,0 +1,16 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-fed-stats
+sdk = "nvflare"
+template = "fedstats"
+description = "Federated image statistics (image counts and pixel-intensity histograms) over 3 sites of grayscale PNGs."
+
+# Starting project: flare_test/image_stats, site-1..3/ flat folders of 8-bit
+# grayscale PNGs (450, 350 and 200 images), rebuilt at image build by its seeded
+# generator, which then removes itself so the agent sees the same project.
+source = "./source"
+setup = "python generate_image_dataset.py . && rm generate_image_dataset.py"
+
+[checks]
+kind = "image"
+data_dir = "."
+sites = 3

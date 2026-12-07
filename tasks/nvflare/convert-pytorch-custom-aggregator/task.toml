@@ -1,0 +1,17 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-convert-pytorch
+sdk = "nvflare"
+description = "Convert the AMES PyTorch project to an NVFLARE FedAvg job with a custom aggregator and simulate 3 sites for 3 rounds."
+
+# Starting project: the same AMES project as convert-pytorch.
+source = "../convert-pytorch/source"
+setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu"
+
+[checks]
+sites = 3
+rounds = 3
+custom_aggregator = true
+
+[harbor.environment]
+# The prompt says "the training code in the current directory".
+workdir = "/workspace/source"

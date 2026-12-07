@@ -343,7 +343,7 @@ tasks/{sdk}/{task}/
 | `source` | `"./source"` (a folder here), `{ path = "…" }`, or `{ sdk_path = "…" }` (a path in the SDK source); the table forms take `exclude = ["pattern", …]` for files left out of the copy |
 | `template` | Template under `sdks/{sdk}/templates/` (default: the profile's `default_template`) |
 | `setup` | Shell command run in the project folder at image build, e.g. `python generate_data.py` |
-| `[checks]` | Settings for the template's verifier (train: `sites`, `rounds`; fedstats: `kind`, `data_dir`, `sites`); overridable with `--check` |
+| `[checks]` | Settings for the template's verifier (train: `sites`, `rounds`, `custom_aggregator`; fedstats: `kind`, `data_dir`, `sites`, `csv_format`, `columns`); overridable with `--check` |
 | `[harbor.*]` | Overrides merged into the template's `task.toml`, e.g. `[harbor.agent] timeout_sec` |
 
 An ad hoc `pair` is the same input without a folder: the SDK from `--sdk`, the
