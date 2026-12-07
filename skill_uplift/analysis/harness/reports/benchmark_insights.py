@@ -929,8 +929,18 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    runs = collect_benchmark_runs(args.root)
     output = args.output or args.root / "benchmark_insights.md"
-    with _report_lock(output, "writing benchmark_insights.md"):
+    # skill-uplift: hold the source run's lock while collecting and writing, so a
+    # rebuild cannot change the evidence in between; and the destination run's
+    # lock when --output writes into another run's report.
+    from contextlib import ExitStack
+
+    from skill_uplift.runlock import managed_run_dir
+
+    with ExitStack() as locks:
+        locks.enter_context(_report_lock(args.root, "writing benchmark_insights.md"))
+        if managed_run_dir(output) not in (None, managed_run_dir(args.root)):
+            locks.enter_context(_report_lock(output, "writing benchmark_insights.md"))
+        runs = collect_benchmark_runs(args.root)
         output.write_text(benchmark_report(args.root, runs), encoding="utf-8")
         print(output)

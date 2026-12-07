@@ -175,6 +175,7 @@ def test_a_rebuild_and_diagnostics_never_overlap(tmp_path, monkeypatch):
 
     run = tmp_path / "run"
     run.mkdir()
+    (run / "task_input.json").write_text("{}")  # a skill-uplift run folder
     ready, release = multiprocessing.Event(), multiprocessing.Event()
     holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
     holder.start()
@@ -296,3 +297,57 @@ def test_harness_report_writers_hold_the_run_lock(tmp_path):
     finally:
         release.set()
         holder.join(10)
+
+
+def _managed_run(tmp_path):
+    run = tmp_path / "run"
+    (run / "bench").mkdir(parents=True)
+    (run / "bench" / "run_plan.json").write_text('{"entries": []}')
+    (run / "bench" / "benchmark_insights.md").write_text("full report")
+    (run / "task_input.json").write_text("{}")
+    return run
+
+
+def test_harness_pair_refuses_a_managed_report_before_cleanup(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from skill_uplift.analysis.harness.host import runner
+
+    run = _managed_run(tmp_path)
+    monkeypatch.setattr(runner, "parse_host_cli_options", lambda argv, command: SimpleNamespace())
+    monkeypatch.setattr(runner, "comparison_result_root", lambda options: run / "bench")
+    monkeypatch.setattr(runner, "clean_pair_result_root", lambda root: pytest.fail("cleaned a managed report"))
+    with pytest.raises(SystemExit, match="must not be inside"):
+        runner.run_pair(["--output-dir", str(run / "bench")])
+    assert (run / "bench" / "run_plan.json").is_file() and (run / "bench" / "benchmark_insights.md").is_file()
+
+
+def test_diagnostics_refuse_a_saved_report_without_its_run_folder(tmp_path, monkeypatch):
+    archived = tmp_path / "archive"
+    (archived / "bench").mkdir(parents=True)
+    (archived / "bench" / "run_plan.json").write_text('{"entries": []}')
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test-token-0123456789")
+    with pytest.raises(SystemExit, match="not a skill-uplift run folder"):
+        diagnostics.diagnose(archived)
+
+
+def test_insights_collect_evidence_under_the_source_runs_lock(tmp_path, monkeypatch):
+    from skill_uplift.analysis.harness.reports import benchmark_insights
+    from skill_uplift.runlock import run_lock
+
+    run = _managed_run(tmp_path)
+    held = []
+
+    def collect(root):
+        try:
+            with run_lock(run, "probe"):
+                held.append(False)
+        except SystemExit:
+            held.append(True)  # the source run is locked while evidence is collected
+        return {}
+
+    monkeypatch.setattr(benchmark_insights, "collect_benchmark_runs", collect)
+    monkeypatch.setattr(benchmark_insights, "benchmark_report", lambda root, runs: "report")
+    monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run / "bench")])
+    benchmark_insights.main()
+    assert held == [True]
