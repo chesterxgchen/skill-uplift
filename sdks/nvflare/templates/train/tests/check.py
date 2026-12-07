@@ -237,10 +237,16 @@ def workflow_uses(config: dict, classes: list[str]) -> bool:
     return False
 
 
+def deployed_configs(root: Path, name: str) -> list[Path]:
+    """The deployed app configuration files (<app>/config/<name>), not copies
+    packaged with the job code (custom/) or elsewhere."""
+    return [p for p in sorted(root.rglob(name)) if p.parent.name == "config" and "custom" not in p.parts]
+
+
 def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
     """Server configuration files of a simulation whose workflow uses one of the classes."""
     found = []
-    for path in sorted((sim_root / "server").rglob("config_fed_server.json")):
+    for path in deployed_configs(sim_root / "server", "config_fed_server.json"):
         try:
             config = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -356,7 +362,7 @@ def training_task_names(sim_root: Path) -> set:
     """Task names the simulation's workflows train with (train_task_name, or
     task_name such as FedAvg's "fit"); "train" when the configuration names none."""
     names = set()
-    for path in sorted((sim_root / "server").rglob("config_fed_server.json")):
+    for path in deployed_configs(sim_root / "server", "config_fed_server.json"):
         try:
             config = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -407,10 +413,7 @@ def local_epochs(sim_root: Path) -> dict:
     per_site, sources = {}, {}
     for site in EXPECTED_SITES:
         values, scripts = [], []
-        # The deployed app configuration (<app>/config/), not copies in the job code (custom/).
-        for path in sorted((sim_root / site).rglob("config_fed_client.json")):
-            if path.parent.name != "config" or "custom" in path.parts:
-                continue
+        for path in deployed_configs(sim_root / site, "config_fed_client.json"):
             try:
                 config = json.loads(path.read_text())
             except (OSError, ValueError):
