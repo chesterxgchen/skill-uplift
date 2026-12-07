@@ -753,3 +753,44 @@ def test_a_failed_refresh_keeps_a_link_at_the_report_name(tmp_path, monkeypatch)
         runlock.write_report_file(link, "new\n")
     assert link.is_symlink() and real.read_text() == "old\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["report.md", "shared.md"]
+
+
+def _case_insensitive(folder):
+    probe = folder / "case-probe"
+    probe.write_text("")
+    try:
+        return (folder / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_case_alias_of_bench_still_needs_the_runs_lock(tmp_path):
+    from skill_uplift.runlock import UnlockedWrite, managed_run_dirs, run_lock, write_report_file
+
+    run = _managed_run(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("needs a case-insensitive filesystem")
+    alias = run / "BENCH" / "benchmark_insights.md"
+    assert managed_run_dirs(alias) == [run.resolve()]
+    with pytest.raises(UnlockedWrite):
+        write_report_file(alias, "unlocked\n")
+    assert (run / "bench" / "benchmark_insights.md").read_text() == "full report"
+    with run_lock(run, "test"):
+        write_report_file(alias, "locked\n")
+    assert (run / "bench" / "benchmark_insights.md").read_text() == "locked\n"
+
+
+def test_an_alias_of_the_lock_file_is_refused(tmp_path):
+    from skill_uplift.runlock import LOCK_FILE, UnlockedWrite, refuse_lock_file, run_lock
+
+    run = _managed_run(tmp_path)
+    with run_lock(run, "test"):
+        pass
+    # A second name for the same file (an uppercase spelling on a case-insensitive
+    # filesystem is one; a hard link is the portable equivalent).
+    os.link(run / LOCK_FILE, run / "lock-alias")
+    with pytest.raises(UnlockedWrite):
+        refuse_lock_file(run / "lock-alias")
+    if _case_insensitive(tmp_path):
+        with pytest.raises(UnlockedWrite):
+            refuse_lock_file(run / LOCK_FILE.upper())
