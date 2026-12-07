@@ -1,5 +1,16 @@
-"""One writer per run folder: a report rebuild and agent-driven diagnostics
-both write RUN/bench/, so they never run at the same time.
+"""One writer per run folder: everything that writes a run's RUN/bench/ holds
+the run's lock, so a rebuild, diagnostics, and the copied report tools never
+interleave.
+
+Write discipline (enforced, not only documented):
+
+- run_lock(): the lock; the holding thread is recorded so writers can check it.
+- assert_may_write(path): a write inside a run's RUN/bench/ by a thread that
+  does not hold that run's lock fails (UnlockedWrite) instead of racing. The
+  shared writers call it (the JSON writer, report rendering and replay, RCA
+  output), so a copied command that forgets the lock fails loudly.
+- refuse_managed_destination(path): a NEW result tree (a scenario or pair
+  result root) is never created inside a run's RUN/bench/, lock or not.
 
 A rebuild replaces bench/ (and clears diagnostics); diagnostics read a snapshot
 of it and write results back. Interleaved, a rebuild could delete results while
@@ -15,10 +26,12 @@ from __future__ import annotations
 
 import fcntl
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 LOCK_FILE = ".skill-uplift.lock"
+_holding = threading.local()  # run folders whose lock this thread holds
 RUN_MARKER = "task_input.json"  # a skill-uplift run folder: written when its task is generated
 
 
@@ -36,9 +49,12 @@ def run_lock(run_dir: Path, purpose: str):
             raise SystemExit(f"{key} is busy ({holder}); wait for it to finish, then retry.") from None
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{purpose}, pid {os.getpid()}".encode(), 0)
+        held = _held_runs()
+        held.add(key)
         try:
             yield
         finally:
+            held.discard(key)
             os.ftruncate(fd, 0)
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
@@ -74,3 +90,24 @@ def refuse_managed_destination(path: Path, what: str) -> None:
     run = managed_run_dir(path)
     if run is not None:
         raise SystemExit(f"{what} must not be inside {run / 'bench'}: that full report is managed by skill-uplift")
+
+
+def _held_runs() -> set:
+    if not hasattr(_holding, "runs"):
+        _holding.runs = set()
+    return _holding.runs
+
+
+class UnlockedWrite(RuntimeError):
+    """A write into a run's RUN/bench/ without holding that run's lock."""
+
+
+def assert_may_write(path: Path) -> None:
+    """Fail unless the current thread holds the lock of the run whose RUN/bench/
+    contains the path (paths outside any run's report are not restricted)."""
+    run = managed_run_dir(path)
+    if run is not None and str(run) not in _held_runs():
+        raise UnlockedWrite(
+            f"Refusing to write {path} without the run lock of {run}: hold skill_uplift.runlock.run_lock "
+            "(bin/run.sh, skill_uplift report, and bin/diagnose.sh do)"
+        )

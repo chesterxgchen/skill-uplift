@@ -37,9 +37,12 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   recovered failures skipped, the skills and verifier results in the evidence,
   gap follow-ups, fixed follow-ups (skill guidance, cost, exact fix), and
   matching report sections.
-- `host.runner report`, `rca`, `reports.benchmark_insights`, and
-  `reports.metrics_report` hold the run lock (`skill_uplift.runlock`) when they
-  write into a run's `RUN/bench/`.
+- Write discipline for a run's `RUN/bench/` (`skill_uplift.runlock`): the
+  report commands take the run lock; `common.write_json_atomic`,
+  `host.runner.write_benchmark_reports` and `replay_result_root`, `rca`'s output
+  folder, and `metrics_report.write_reports` require it; `ScenarioCompilation.write`
+  and `clean_pair_result_root` refuse such a folder; the insights renderer lists
+  later attempts' diagnostics.
 - The agent profiles' `images.report` names skill-uplift's diagnostics image
   (`skill-uplift-investigator:{agent}`), and `rca._select_agent` takes the
   investigator from `SKILL_UPLIFT_INVESTIGATOR` (set by `skill_uplift.diagnostics`).

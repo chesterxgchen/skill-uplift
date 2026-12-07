@@ -76,6 +76,7 @@ from .common import (
 # interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
 from skill_uplift.runlock import refuse_managed_destination as _refuse_managed_destination  # noqa: E402
 from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
+from skill_uplift.runlock import assert_may_write as _assert_may_write  # noqa: E402
 
 
 STALE_RESULT_FILES = (
@@ -523,6 +524,8 @@ def reject_parallel_comparison_runs(command: str) -> None:
 
 def clean_pair_result_root(result_root: Path) -> None:
     """Remove generated artifacts from older harness layouts before a fresh pair run."""
+
+    _refuse_managed_destination(result_root, "A pair result root")  # skill-uplift: never inside a run's report
 
     for spec in PAIR_RUNS:
         path = result_root / spec.mode
@@ -1154,6 +1157,7 @@ def refresh_replayed_usage_artifacts(record_dir: Path, mode: str, usage: dict[st
 
 
 def replay_result_root(result_root: Path, *, logs: Iterable[Path] = ()) -> dict[str, object]:
+    _assert_may_write(result_root)  # skill-uplift: under the run lock
     replay_metadata = {
         "schema_version": "1",
         "replayed": True,
@@ -1198,6 +1202,7 @@ def write_report_generator_status(result_root: Path, statuses: dict[str, int]) -
 
 
 def write_benchmark_reports(result_root: Path, *, logs: Iterable[Path] = ()) -> dict[str, int]:
+    _assert_may_write(result_root)  # skill-uplift: under the run lock
     statuses: dict[str, int] = {}
     try:
         try:

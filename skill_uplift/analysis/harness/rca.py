@@ -1250,6 +1250,9 @@ def _rca_dir(mode_dir: Path) -> Path:
     """skill-uplift: the run's rca/ folder, refused when it is a link (or not a
     folder), so investigation output is never written through a planted link."""
     rca_dir = mode_dir / "rca"
+    from skill_uplift.runlock import assert_may_write
+
+    assert_may_write(rca_dir)  # under the run lock
     if rca_dir.is_symlink() or (rca_dir.exists() and not rca_dir.is_dir()):
         raise RuntimeError(f"Refusing to write RCA output through a symlink or non-folder: {rca_dir}")
     rca_dir.mkdir(parents=True, exist_ok=True)

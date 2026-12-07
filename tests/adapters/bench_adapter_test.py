@@ -599,7 +599,10 @@ def test_diagnostics_handle_repeated_trials_by_run_id(run_dir: Path):
             return "### Verdict\n\nSame outcome."
         return json.dumps({"answer": "Both passed.", "evidence": [], "next_question": None, "conclusion": "Same."})
 
-    outcome = diagnostics.run_root_cause_analysis(root, invoker, "fake")
+    from skill_uplift.runlock import run_lock
+
+    with run_lock(run_dir, "test diagnostics"):  # writers of a run's report hold its lock
+        outcome = diagnostics.run_root_cause_analysis(root, invoker, "fake")
     assert outcome["failed"] == []
     # Repeat 2: both arms passed, so the with_skills attempt of that repeat is investigated.
     assert any(label.endswith(":no_uplift") for label in outcome["investigated"])
@@ -773,7 +776,11 @@ def test_every_attempt_is_evaluated_and_later_attempts_are_listed_in_the_report(
 
     monkeypatch.setattr(report_registry, "resolve_from_result_root", lambda root: Plugin())
     monkeypatch.setattr(code_eval, "evaluate_code_quality", fake_evaluate)
-    outcome = diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
+    from skill_uplift.analysis.harness.host.runner import write_benchmark_reports
+    from skill_uplift.runlock import run_lock
+
+    with run_lock(run_dir, "test diagnostics"):  # writers of a run's report hold its lock
+        outcome = diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
     plan = json.loads((root / "run_plan.json").read_text())["entries"]
     assert outcome["failed"] == [] and sorted(evaluated) == sorted(e["record_dir"] for e in plan)
     monkeypatch.undo()  # the real report plugin renders the rebuilt report
@@ -781,7 +788,8 @@ def test_every_attempt_is_evaluated_and_later_attempts_are_listed_in_the_report(
     later = next(e for e in plan if e["mode"] == "with_skills" and e.get("repeat_index") == 2)
     (root / later["record_dir"] / "rca").mkdir()
     (root / later["record_dir"] / "rca" / "rca_report_no_uplift.md").write_text("**x**\n\n### Verdict\n\nSame outcome both ways.\n")
-    diagnostics.append_attempt_diagnostics(root)
+    with run_lock(run_dir, "test render"):
+        write_benchmark_reports(root)  # the insights renderer itself lists later attempts
     insights = (root / "benchmark_insights.md").read_text()
     assert "## Diagnostics for other attempts" in insights
     assert "with_skills, attempt 2" in insights and "rca_report_no_uplift.md" in insights
