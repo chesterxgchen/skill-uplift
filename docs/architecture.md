@@ -298,8 +298,25 @@ two agent steps on the result root, unchanged:
 
 | Step | When | Output in `bench/` |
 |---|---|---|
-| Root-cause analysis | for each with-skills regression the report flags (failure, failed check, slowdown, more tokens, structure) | `rca/rca_report_<topic>.md` per arm, embedded in the Root Cause Analysis section |
+| Root-cause analysis | for each observation the report flags: a failure the run did not recover from, failed checks, slowdown, more tokens, worse structure, and (skill-uplift) more failed-and-retried commands than the baseline, or both arms reaching the same verifier outcome | `rca/rca_report_<topic>.md` per arm, embedded in the Root Cause Analysis section |
 | Code-quality evaluation | for each arm whose run was fully captured, against the SDK plugin's criteria | the arm's code-quality assessment, shown in the quality sections |
+
+Each root-cause analysis is a question loop: the investigator answers from the
+evidence and proposes the next question until it reaches a conclusion. To
+answer what a reader would otherwise ask by hand, skill-uplift adds:
+
+- **Guidance in the evidence.** `bench/context/` holds the skills given to the
+  with_skills run and the task prompt; each record folder holds its run's
+  verifier `checks.json` and `reward.json`.
+- **Gap follow-ups.** An answer that admits a gap ("did not open the skill
+  files", "unproven", "could not determine") gets a follow-up to close it
+  (at most two per investigation).
+- **Fixed follow-ups** for with_skills observations, after the loop concludes:
+  what the skill says (file, section, quote; clear or not; followed or not),
+  where the time and tokens went by phase in both runs (cost topics), and the
+  exact edit to the skill, prompt, or harness that gets it right in one step.
+- **Report sections**: Skill guidance, Where the time and tokens went, and Fix
+  (exact edits by owner).
 
 The evidence was written by the agent under test, so the investigator runs only
 in a container, `skill-uplift-investigator:<agent>` (`docker/investigator/`):
