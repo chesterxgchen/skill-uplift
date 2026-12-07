@@ -1,0 +1,410 @@
+{
+  "comparison": {
+    "elapsed_seconds_with_skills_minus_without_skills": 60,
+    "token_count_with_skills_minus_without_skills": 3000
+  },
+  "metric_name": "AUROC",
+  "result_root": "<RESULT_ROOT>",
+  "runs": [
+    {
+      "activity": {
+        "command_count": 4,
+        "unique_command_count": 3
+      },
+      "agent": "codex",
+      "agent_model": "default",
+      "available": true,
+      "capture_state": "complete",
+      "capture_state_reason": "terminal result captured in run_summary.json",
+      "dependency_prewarm": {},
+      "host_environment": {
+        "host_os": {
+          "display": "Ubuntu 24.04 LTS",
+          "distribution": {
+            "ID": "ubuntu",
+            "PRETTY_NAME": "Ubuntu 24.04 LTS"
+          },
+          "family": "ubuntu",
+          "machine": "x86_64",
+          "platform": "linux",
+          "release": "6.8.0-fixture",
+          "system": "Linux",
+          "version": "fixture"
+        },
+        "python": {
+          "implementation": "CPython",
+          "version": "3.12.0"
+        },
+        "schema_version": "1"
+      },
+      "host_os": "Ubuntu 24.04 LTS",
+      "label": "No skills baseline",
+      "metrics": {
+        "activity.command_count": 4,
+        "activity.unique_command_count": 3,
+        "record.final_container_exit_code": 0,
+        "record.reported_validation_metric.value": 0.7421,
+        "record.workspace_delta.changed_file_count": 3,
+        "record.workspace_delta.runtime_artifact_count": 1,
+        "summary.agent_exit_code": 0,
+        "summary.elapsed_seconds": 180,
+        "summary.final_container_exit_code": 0,
+        "summary.token_count": 12000,
+        "usage.input_tokens": 0,
+        "usage.output_tokens": 0,
+        "usage.token_count": 12000,
+        "validation_metric.reported_value_entries.0.value": 0.7421,
+        "validation_metric.reported_values.0": 0.7421,
+        "validation_metric.site_value_count": 0,
+        "validation_metric.value": 0.7421
+      },
+      "mode": "without_skills",
+      "model_source": "scenario",
+      "record": {
+        "agent": "codex",
+        "agent_model": "default",
+        "final_container_exit_code": 0,
+        "mode": "without_skills",
+        "model_source": "scenario",
+        "reported_validation_metric": {
+          "name": "AUROC",
+          "summary_value_label": "aggregated best validation metric",
+          "value": 0.7421,
+          "value_scope": "fl_summary_metric"
+        },
+        "validation_metric_policy": {
+          "expected_primary_metric": "AUROC"
+        },
+        "workspace_delta": {
+          "changed_file_count": 3,
+          "changed_files": [
+            {
+              "artifact_path": "changed_files/nvflare_jobs/ames_fedavg/client.py",
+              "path": "nvflare_jobs/ames_fedavg/client.py"
+            },
+            {
+              "artifact_path": "changed_files/nvflare_jobs/ames_fedavg/model.py",
+              "path": "nvflare_jobs/ames_fedavg/model.py"
+            },
+            {
+              "artifact_path": "changed_files/nvflare_jobs/ames_fedavg/job.py",
+              "path": "nvflare_jobs/ames_fedavg/job.py"
+            }
+          ],
+          "final_structure_files": [
+            {
+              "path": "nvflare_jobs/ames_fedavg/client.py"
+            },
+            {
+              "path": "nvflare_jobs/ames_fedavg/model.py"
+            },
+            {
+              "path": "nvflare_jobs/ames_fedavg/job.py"
+            },
+            {
+              "path": "download_data.py"
+            }
+          ],
+          "runtime_artifact_count": 1,
+          "runtime_artifacts": [
+            {
+              "artifact_path": "runtime_artifacts/runtime_workspaces/job/server/simulate_job/app_server/config/config_fed_server.json",
+              "path": "runtime_workspaces/job/server/simulate_job/app_server/config/config_fed_server.json",
+              "source_path": "/tmp/nvflare/workspaces/job/server/simulate_job/app_server/config/config_fed_server.json"
+            }
+          ]
+        }
+      },
+      "runtime_image": {
+        "digest": "sha256:fixed-fixture-digest",
+        "image": "agent-skills-benchmark:codex-baseline"
+      },
+      "skills_enabled": false,
+      "skills_list": {
+        "installed": [],
+        "reason": "skills intentionally removed for baseline run",
+        "status": "skipped"
+      },
+      "summary": {
+        "agent": "codex",
+        "agent_exit_code": 0,
+        "agent_model": "default",
+        "elapsed_seconds": 180,
+        "final_container_exit_code": 0,
+        "host_environment": {
+          "host_os": {
+            "display": "Ubuntu 24.04 LTS",
+            "distribution": {
+              "ID": "ubuntu",
+              "PRETTY_NAME": "Ubuntu 24.04 LTS"
+            },
+            "family": "ubuntu",
+            "machine": "x86_64",
+            "platform": "linux",
+            "release": "6.8.0-fixture",
+            "system": "Linux",
+            "version": "fixture"
+          },
+          "python": {
+            "implementation": "CPython",
+            "version": "3.12.0"
+          },
+          "schema_version": "1"
+        },
+        "host_os": "Ubuntu 24.04 LTS",
+        "mode": "without_skills",
+        "model_source": "scenario",
+        "token_count": 12000
+      },
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "token_count": 12000
+      },
+      "validation_metric": {
+        "name": "AUROC",
+        "reported_value_entries": [
+          {
+            "label": "aggregated best validation metric",
+            "value": 0.7421
+          }
+        ],
+        "reported_value_labels": [
+          "aggregated best validation metric"
+        ],
+        "reported_values": [
+          0.7421
+        ],
+        "site_value_count": 0,
+        "site_value_labels": [],
+        "site_values": [],
+        "source": "agent_last_message",
+        "summary_value_label": "aggregated best validation metric",
+        "value": 0.7421,
+        "value_scope": "fl_summary_metric"
+      }
+    },
+    {
+      "activity": {
+        "command_count": 5,
+        "unique_command_count": 4
+      },
+      "agent": "codex",
+      "agent_model": "default",
+      "available": true,
+      "capture_state": "complete",
+      "capture_state_reason": "terminal result captured in run_summary.json",
+      "dependency_prewarm": {},
+      "host_environment": {
+        "host_os": {
+          "display": "Ubuntu 24.04 LTS",
+          "distribution": {
+            "ID": "ubuntu",
+            "PRETTY_NAME": "Ubuntu 24.04 LTS"
+          },
+          "family": "ubuntu",
+          "machine": "x86_64",
+          "platform": "linux",
+          "release": "6.8.0-fixture",
+          "system": "Linux",
+          "version": "fixture"
+        },
+        "python": {
+          "implementation": "CPython",
+          "version": "3.12.0"
+        },
+        "schema_version": "1"
+      },
+      "host_os": "Ubuntu 24.04 LTS",
+      "label": "With skills",
+      "metrics": {
+        "activity.command_count": 5,
+        "activity.unique_command_count": 4,
+        "record.final_container_exit_code": 0,
+        "record.reported_validation_metric.value": 0.7689,
+        "record.workspace_delta.changed_file_count": 3,
+        "record.workspace_delta.runtime_artifact_count": 1,
+        "summary.agent_exit_code": 0,
+        "summary.elapsed_seconds": 240,
+        "summary.final_container_exit_code": 0,
+        "summary.token_count": 15000,
+        "usage.input_tokens": 0,
+        "usage.output_tokens": 0,
+        "usage.token_count": 15000,
+        "validation_metric.reported_value_entries.0.value": 0.7689,
+        "validation_metric.reported_values.0": 0.7689,
+        "validation_metric.site_value_count": 0,
+        "validation_metric.value": 0.7689
+      },
+      "mode": "with_skills",
+      "model_source": "scenario",
+      "record": {
+        "agent": "codex",
+        "agent_model": "default",
+        "final_container_exit_code": 0,
+        "mode": "with_skills",
+        "model_source": "scenario",
+        "observed_skill_name": "nvflare-convert-pytorch",
+        "reported_validation_metric": {
+          "name": "AUROC",
+          "summary_value_label": "aggregated best validation metric",
+          "value": 0.7689,
+          "value_scope": "fl_summary_metric"
+        },
+        "skill_discovery": {
+          "selected_skill": "nvflare-convert-pytorch"
+        },
+        "skill_name": "nvflare-convert-pytorch",
+        "validation_metric_policy": {
+          "expected_primary_metric": "AUROC"
+        },
+        "workspace_delta": {
+          "changed_file_count": 3,
+          "changed_files": [
+            {
+              "artifact_path": "changed_files/nvflare_jobs/ames_fedavg/client.py",
+              "path": "nvflare_jobs/ames_fedavg/client.py"
+            },
+            {
+              "artifact_path": "changed_files/nvflare_jobs/ames_fedavg/model.py",
+              "path": "nvflare_jobs/ames_fedavg/model.py"
+            },
+            {
+              "artifact_path": "changed_files/nvflare_jobs/ames_fedavg/job.py",
+              "path": "nvflare_jobs/ames_fedavg/job.py"
+            }
+          ],
+          "final_structure_files": [
+            {
+              "path": "nvflare_jobs/ames_fedavg/client.py"
+            },
+            {
+              "path": "nvflare_jobs/ames_fedavg/model.py"
+            },
+            {
+              "path": "nvflare_jobs/ames_fedavg/job.py"
+            },
+            {
+              "path": "download_data.py"
+            }
+          ],
+          "runtime_artifact_count": 1,
+          "runtime_artifacts": [
+            {
+              "artifact_path": "runtime_artifacts/runtime_workspaces/job/server/simulate_job/app_server/config/config_fed_server.json",
+              "path": "runtime_workspaces/job/server/simulate_job/app_server/config/config_fed_server.json",
+              "source_path": "/tmp/nvflare/workspaces/job/server/simulate_job/app_server/config/config_fed_server.json"
+            }
+          ]
+        }
+      },
+      "runtime_image": {
+        "digest": "sha256:fixed-fixture-digest",
+        "image": "agent-skills-benchmark:codex-baseline"
+      },
+      "skills_enabled": true,
+      "skills_list": {
+        "data": {
+          "available": [
+            {
+              "name": "nvflare-convert-lightning"
+            },
+            {
+              "name": "nvflare-convert-pytorch"
+            },
+            {
+              "name": "nvflare-diagnose-job"
+            },
+            {
+              "name": "nvflare-orient"
+            }
+          ],
+          "installed": [
+            {
+              "name": "_shared"
+            },
+            {
+              "name": "nvflare-convert-lightning"
+            },
+            {
+              "name": "nvflare-convert-pytorch"
+            },
+            {
+              "name": "nvflare-diagnose-job"
+            },
+            {
+              "name": "nvflare-orient"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "status": "ok"
+      },
+      "summary": {
+        "agent": "codex",
+        "agent_exit_code": 0,
+        "agent_model": "default",
+        "elapsed_seconds": 240,
+        "final_container_exit_code": 0,
+        "host_environment": {
+          "host_os": {
+            "display": "Ubuntu 24.04 LTS",
+            "distribution": {
+              "ID": "ubuntu",
+              "PRETTY_NAME": "Ubuntu 24.04 LTS"
+            },
+            "family": "ubuntu",
+            "machine": "x86_64",
+            "platform": "linux",
+            "release": "6.8.0-fixture",
+            "system": "Linux",
+            "version": "fixture"
+          },
+          "python": {
+            "implementation": "CPython",
+            "version": "3.12.0"
+          },
+          "schema_version": "1"
+        },
+        "host_os": "Ubuntu 24.04 LTS",
+        "mode": "with_skills",
+        "model_source": "scenario",
+        "observed_skill_name": "nvflare-convert-pytorch",
+        "skill_discovery": {
+          "selected_skill": "nvflare-convert-pytorch"
+        },
+        "skill_name": "nvflare-convert-pytorch",
+        "token_count": 15000
+      },
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "token_count": 15000
+      },
+      "validation_metric": {
+        "name": "AUROC",
+        "reported_value_entries": [
+          {
+            "label": "aggregated best validation metric",
+            "value": 0.7689
+          }
+        ],
+        "reported_value_labels": [
+          "aggregated best validation metric"
+        ],
+        "reported_values": [
+          0.7689
+        ],
+        "site_value_count": 0,
+        "site_value_labels": [],
+        "site_values": [],
+        "source": "agent_last_message",
+        "summary_value_label": "aggregated best validation metric",
+        "value": 0.7689,
+        "value_scope": "fl_summary_metric"
+      }
+    }
+  ],
+  "status": "No skills baseline: needs review (Failed check `result_metric_scalar`: AUROC was reported, but no FL-level scalar value was found.); With skills: needs review (Failed check `result_metric_scalar`: AUROC was reported, but no FL-level scalar value was found.)",
+  "title": "Benchmark Metrics"
+}

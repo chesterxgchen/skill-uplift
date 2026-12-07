@@ -205,17 +205,57 @@ agent-skills-bench, so a machine that runs one runs the other. Harbor reads
 credentials from the host environment, so secrets never appear on a command
 line.
 
+### Reports reuse agent-skills-bench's analysis through a common structure
+
+Each SDK writes different output, so reporting cannot read SDK output
+directly. agent-skills-bench solved this with a common evidence structure (a
+result root: run plan plus one record folder per run), producers that write
+it, and consumers that read it: an SDK-neutral report engine plus an SDK
+report plugin selected by the id recorded in the run. skill-uplift keeps that
+design and its code (`skill_uplift/analysis/`, adapted for Harbor records),
+and adds one producer: an adapter that writes a Harbor run as a result root.
+The adapter knows Harbor's layout and each agent's event format, not any
+SDK; SDK-specific capture and interpretation come from the plugin named by the
+profile's `analysis_plugin`.
+
+Alternatives considered: depending on agent-skills-bench as a library (the
+two repos would have to change together); reimplementing the analysis on
+skill-uplift's own evidence first (most work, and parity is hard to prove
+without a reference).
+
+**The copy is transitional.** Once parity is verified, the analysis will be
+reimplemented natively on Harbor's outputs: its per-trial results, the
+verifier's evidence, and Harbor's structured agent trajectory
+(`agent/trajectory.json`, the same format for every Harbor agent, with steps,
+timestamps, tool calls, and token metrics). A native version supports every
+Harbor agent rather than only Claude Code and Codex, needs no timestamp or
+workspace reconstruction, and removes the copied code. The copied report is
+the reference: each section is reimplemented, checked against the copied
+report on the same runs (golden tests), and the copy is removed when every
+section matches.
+
 ## Roadmap
 
-1. **Validate paired runs.** Claude Code and Codex on the three NVFLARE conversion tasks,
-   at least 3 attempts per arm.
-2. **Port the "why" analysis** from agent-skills-bench onto `TrialEvidence`,
-   reading Harbor agent logs and verifier evidence, with agent-skills-bench's
-   report on the same task as the reference.
-3. **Ship/keep rule as code.** Pass@k, paired deltas with bootstrap confidence
-   intervals, a no-harm slice, cost bounds.
-4. **More NVFLARE tasks.** Federated
-   statistics (tabular and image) with ground-truth checks.
-5. **A second SDK** to prove the plugin boundary.
-6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
+1. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
+   the result-root format, so agent and model comparisons come from
+   agent-skills-bench's aggregation. (Repeated attempts of one pair already
+   map to repeats: pass@k and paired deltas.)
+2. **Generic capture inside the container.** Run agent-skills-bench's capture
+   with the SDK's capture spec in the verifier, instead of each template
+   choosing its evidence files.
+3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
+   report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
+   id, so one folder holds everything for an SDK.
+4. **Agent-driven diagnostics.** agent-skills-bench's optional RCA and
+   code-quality evaluation (an agent reads the captured run).
+5. **Native analysis (after parity).** Reimplement each report section on
+   Harbor's trial results, verifier evidence, and agent trajectories, verified
+   section by section against the copied report on the same runs; then remove
+   `skill_uplift/analysis/` and the adapter.
+6. **A second SDK** to prove the plugin boundary.
+7. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.
+
+Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
+federated statistics tasks with ground-truth checks; agent-skills-bench's full
+report from Harbor runs, with repeats (pass@k, paired deltas) from `--attempts`.

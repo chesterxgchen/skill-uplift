@@ -15,3 +15,4 @@ setup = "python generate_data.py"
 kind = "tabular"
 data_dir = "data"
 sites = 2
+csv_format = "header"

@@ -164,7 +164,8 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 
 ```text
 jobs/20261206_153000-convert-pytorch-claude/
-├── report.md          the comparison (re-create with: python3 -m skill_uplift report <folder>)
+├── report.md          short summary (re-create with: uv run python -m skill_uplift report <folder>)
+├── bench/             full report: benchmark_insights.md, metrics_report.md/.html, reports/scenario_report.md
 ├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
 ├── task_input.json    which task input or pair produced it
 ├── sdk.lock.json      SDK revision, wheel hashes, skill list
@@ -173,8 +174,17 @@ jobs/20261206_153000-convert-pytorch-claude/
 ```
 
 `report.md` shows, for each arm: the success rate of each check, agent time,
-tokens, cost, and errors, followed by a one-line summary of every trial. Use
-`harbor view jobs/` to browse trials and agent conversations.
+tokens, cost, and errors, followed by a one-line summary of every trial.
+
+`bench/benchmark_insights.md` is the full report, produced by the analysis
+carried over from agent-skills-bench: run identity and status, which skills
+the agent inspected and used, validation metrics found in the run's output
+(for NVFLARE: AUROC and other aggregated metrics), FL workflow and job run
+status, quality gate (including this tool's checks), output changes and
+structure, generated-code quality signals, activity (file reads, searches,
+compile checks, skill calls), cost and token comparison, and a "why" analysis
+of time and token differences. `bench/metrics_report.html` has the charts.
+Use `harbor view jobs/` to browse trials and agent conversations.
 
 ## Repository layout
 
@@ -197,7 +207,9 @@ jobs/                 produced: one folder per run (git-ignored)
 
 ## Requirements
 
-- Docker, Python 3.11+, and `uv`
+- Docker, Python 3.11+, and `uv` (the scripts run the tool with `uv run`, which
+  installs its one dependency, PyYAML, from `pyproject.toml`; tests:
+  `uv run --group dev python -m pytest tests`)
 - Harbor 0.27.0
 - For each SDK, its source checkout or wheels, as named in `sdks/<name>/profile.toml`
 - Claude Code and/or Codex signed in on this machine:
@@ -208,13 +220,16 @@ jobs/                 produced: one folder per run (git-ignored)
 
 ## Status
 
-Early. Building the NVFLARE SDK, generating tasks, credential discovery, the
-verifier, and the outcome report work. Not yet done:
+Working: NVFLARE SDK builds, task generation, credential discovery,
+verifiers (conversion and federated statistics), paired runs with Claude Code
+and Codex, and agent-skills-bench's full report from those runs, including
+pass@k and paired deltas over `--attempts`. Not yet done:
 
-- validated paired runs with Claude Code and Codex
-- the detailed "why" analysis (for example, which step a slower run spent its time on)
-- a ship/keep rule with confidence intervals across repeated attempts
-- federated statistics tasks with ground-truth checks, and a second SDK
+- scenarios: one file for agents × models × tasks (repeated attempts of one
+  pair already give pass@k and paired deltas)
+- capture inside the container with the SDK's capture spec
+- agent-driven RCA and code-quality evaluation
+- a second SDK
 
 ## Documentation
 

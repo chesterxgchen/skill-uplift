@@ -28,6 +28,22 @@ def _parse_checks(items: list[str]) -> dict:
     return checks
 
 
+def _write_bench_report(run_dir: Path) -> None:
+    """Full agent-skills-bench report from the run's Harbor trials (Claude and Codex runs)."""
+    try:
+        from skill_uplift.adapters.bench import build_result_root, has_agent_events
+    except ModuleNotFoundError as error:  # run outside `uv run`, without PyYAML
+        print(f"Full report: skipped ({error}; run with `uv run python -m skill_uplift report`)")
+        return
+    if not has_agent_events(run_dir):
+        print("Full report: skipped (no Claude or Codex agent events in this run)")
+        return
+    root = build_result_root(run_dir)
+    for name in ("benchmark_insights.md", "metrics_report.md", "metrics_report.html", "reports/scenario_report.md"):
+        if (root / name).is_file():
+            print(f"Full report: {root / name}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="skill_uplift")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -50,7 +66,12 @@ def main() -> None:
 
     r = sub.add_parser("report", help="Compare baseline and with-skills arms of a run folder")
     r.add_argument("run_dir", type=Path)
-    r.add_argument("--out", type=Path, help="Write markdown here (default: <run_dir>/report.md)")
+    r.add_argument("--out", type=Path, help="Write the short summary here (default: <run_dir>/report.md)")
+    r.add_argument(
+        "--no-bench",
+        action="store_true",
+        help="Skip the full agent-skills-bench report (<run_dir>/bench/), written by default for Claude and Codex runs",
+    )
 
     args = parser.parse_args()
     if args.command == "prepare":
@@ -67,15 +88,16 @@ def main() -> None:
         overrides = _parse_checks(args.check)
         if overrides:
             task = type(task)(**{**task.__dict__, "checks": {**task.checks, **overrides}})
-        prepared = prepare(task.sdk, ref=args.ref, repo=args.sdk_repo)
-        task_dir, skills_dir = materialize(task, prepared, args.run_dir)
+        task_dir, skills_dir = materialize(task, None, args.run_dir, ref=args.ref, sdk_repo=args.sdk_repo)
         print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir)}))
     elif args.command == "report":
         text = render(args.run_dir)
         out = args.out or args.run_dir / "report.md"
         out.write_text(text)
         print(text)
-        print(f"Written to {out}")
+        print(f"Summary: {out}")
+        if not args.no_bench:
+            _write_bench_report(args.run_dir)
 
 
 if __name__ == "__main__":

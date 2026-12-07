@@ -5,6 +5,15 @@ name = "nvflare"
 display_name = "NVIDIA FLARE"
 # Template under templates/ used when a task does not name one.
 default_template = "train"
+# SDK id for the agent-skills-bench analysis (skill_uplift/analysis): selects
+# its NVFLARE capture spec and report plugin. Defaults to `name`.
+analysis_plugin = "nvflare"
+# Evaluation criteria for the report, as a path in the SDK source: NVFLARE's
+# skills carry their own evals (skills/<skill>/evals/evals.json).
+evaluation_criteria = "skills"
+
+[template_evaluation_tasks]
+fedstats = "federated-statistics"
 
 [source]
 # "repo": build from a git checkout at a ref (the checkout is only read, via git archive).
