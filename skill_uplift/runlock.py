@@ -15,8 +15,9 @@ Write discipline (enforced, not only documented):
   regular files; a link planted at their name is never written through, so a
   fixed filename cannot reach another run.
 
-Names are matched by filesystem identity as well as spelling, so an alias on a
-case-insensitive filesystem (BENCH, an uppercase lock file name) is recognized.
+Names are matched ignoring case and, for existing entries, by filesystem
+identity, so an alias on a case-insensitive filesystem (BENCH, an uppercase lock
+file name) is recognized, including before the entry exists.
 
 A rebuild replaces bench/ (and clears diagnostics); diagnostics read a snapshot
 of it and write results back. Interleaved, a rebuild could delete results while
@@ -94,7 +95,12 @@ def _same_entry(a: Path, b: Path) -> bool:
 
 
 def _is_named(path: Path, name: str) -> bool:
-    return path.name == name or _same_entry(path, path.parent / name)
+    """Whether path is name or an alias of it. Spellings that differ only in case
+    always match, even before the entry exists (on a case-insensitive filesystem,
+    creating BENCH/ creates the run's bench/); an existing entry also matches by
+    identity. On a case-sensitive filesystem this only over-protects a folder
+    named BENCH next to a run's task_input.json."""
+    return path.name.casefold() == name.casefold() or _same_entry(path, path.parent / name)
 
 
 def managed_run_dirs(path: Path) -> list[Path]:
