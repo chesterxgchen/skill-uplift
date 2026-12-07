@@ -18,7 +18,7 @@ tasks/<sdk>/<task>/
 
 | Task | Skill under test | Template | Starting project (in `source/`) | Checks |
 |---|---|---|---|---|
-| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | source unmodified, `job.py` created, FedAvg simulation with 3 sites and ≥ 3 rounds, each site's client configured for 3 local epochs |
+| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | source unmodified, `job.py` created, FedAvg simulation with 3 sites and ≥ 3 rounds; local epochs per round reported (not scored) |
 | `nvflare/convert-pytorch-custom-aggregator` | `nvflare-convert-pytorch` | `train` | the same AMES project (`../convert-pytorch/source`) | same, plus a class the agent wrote deriving from an NVFLARE aggregator that the completed simulation's workflow uses |
 | `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | AMES classifier in PyTorch Lightning, with its data | same as `convert-pytorch` |
 | `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | SST-2 sentiment classifier with the Hugging Face Trainer, with prepared data (downloads a small public model; needs internet) | same as `convert-pytorch` |

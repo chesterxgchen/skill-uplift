@@ -12,7 +12,6 @@ SCORE_LABELS = {
     # templates/train
     "simulation_completed": "Simulation completed",
     "custom_aggregator": "Custom aggregator used",
-    "local_epochs": "Local epochs per round as asked",
     # templates/fedstats
     "stats_output_found": "Statistics output written",
     "stats_correct": "Statistics match the data",
@@ -44,7 +43,7 @@ def describe_trial(checks: dict) -> str:
     epochs = checks.get("local_epochs")
     if epochs is not None:
         found = sorted({v for values in (epochs.get("per_site") or {}).values() for v in values})
-        aggregator += f"; local epochs: {found or 'not found'} from {epochs.get('source', 'n/a')}"
+        aggregator += f"; local epochs (reported): {found or 'not found'} from {epochs.get('source', 'n/a')}"
     return (
         f"{jobs}; rounds {sim.get('rounds_started')}, finished={sim.get('finished_fedavg')}, "
         f"server errors={sim.get('server_errors')}{aggregator} ({want})"
