@@ -201,11 +201,51 @@ def _hold_lock(run, ready, release):
         release.wait(10)
 
 
-def test_the_lock_is_reentrant_within_one_process(tmp_path):
+def test_the_lock_is_not_shared_with_other_threads(tmp_path):
+    import threading
+
     from skill_uplift.runlock import run_lock
 
-    with run_lock(tmp_path, "diagnostics"), run_lock(tmp_path, "rebuild inside diagnostics"):
-        pass
+    outcome = []
+
+    def second_writer():
+        try:
+            with run_lock(tmp_path, "rebuild"):
+                outcome.append("entered")
+        except SystemExit as exc:
+            outcome.append(str(exc))
+
+    with run_lock(tmp_path, "diagnostics"):
+        thread = threading.Thread(target=second_writer)
+        thread.start()
+        thread.join(10)
+    assert outcome and "busy" in outcome[0]
+
+
+def test_an_explicit_destination_uses_the_destination_runs_lock(tmp_path, monkeypatch):
+    from skill_uplift.adapters import bench
+    from skill_uplift.runlock import run_lock
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    monkeypatch.setattr(bench, "_build_result_root", lambda *a: pytest.fail("rebuilt while the destination was held"))
+    with run_lock(destination, "running claude diagnostics"):
+        with pytest.raises(SystemExit, match="busy"):
+            bench.build_result_root(source, destination / "bench")
+
+
+def test_report_out_inside_bench_is_rejected_before_writing(tmp_path, monkeypatch):
+    from skill_uplift import __main__ as cli
+
+    run = tmp_path / "run"
+    (run / "bench").mkdir(parents=True)
+    full = run / "bench" / "benchmark_insights.md"
+    full.write_text("full report")
+    monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(run), "--out", str(full)])
+    with pytest.raises(SystemExit, match="must not be inside"):
+        cli.main()
+    assert full.read_text() == "full report"
 
 
 def test_a_linked_lock_file_is_refused(tmp_path):
