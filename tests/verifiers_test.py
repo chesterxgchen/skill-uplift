@@ -478,7 +478,15 @@ def test_site_with_no_values_must_leave_its_mean_blank(tmp_path):
     check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
     truth = check.tabular_truth()
     counts = {"site-1": {"train": 2, "valid": 1}, "site-2": {"train": 0, "valid": 0}, "Global": {"train": 2, "valid": 1}}
-    for site2_mean, ok in (({"train": None, "valid": None}, True), (None, True), ({"train": 5.0, "valid": 7.0}, False)):
+    cases = (
+        ({"train": None, "valid": None}, True),
+        (None, True),
+        ({"train": float("nan"), "valid": None}, True),
+        ({"train": 5.0, "valid": 7.0}, False),
+        ({"train": float("inf"), "valid": None}, False),
+        ({"train": "n/a", "valid": None}, False),
+    )
+    for site2_mean, ok in cases:
         means = {"site-1": {"train": 15.0, "valid": 30.0}, "Global": {"train": 15.0, "valid": 30.0}}
         if site2_mean is not None:
             means["site-2"] = site2_mean
@@ -506,3 +514,34 @@ def test_one_labelled_split_is_not_a_pooled_value(tmp_path):
     for label, ok in (("valid", False), ("validation", False), ("all", True)):
         means = {s: {label: 10.0} for s in ("site-1", "site-2", "Global")}
         assert check.check_tabular(_output(counts, means), truth)["correct"] is ok, label
+
+
+def test_deployed_server_config_is_found_by_the_simulator_layout(train, tmp_path):
+    deployed = {"components": [{"id": "agg", "path": "aggr.MeanAggregator"}], "workflows": [{"id": "w", "args": {"aggregator_id": "agg"}}]}
+    # A workspace path that itself contains "custom" still finds the deployed config.
+    sim = tmp_path / "custom_runs" / "sim"
+    _config_with(sim, deployed)
+    assert train.server_configs_naming(sim, ["aggr.MeanAggregator"])
+    # A copy outside the app path (backup/) is not read.
+    other = tmp_path / "other"
+    builtin = "nvflare.app_common.aggregators.intime_accumulate_model_aggregator.InTimeAccumulateWeightedAggregator"
+    _config_with(other, {"components": [{"id": "a", "path": builtin}], "workflows": [{"id": "w", "args": {"aggregator_id": "a"}}]})
+    backup = other / "server" / "backup" / "config" / "config_fed_server.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text(json.dumps(deployed))
+    assert not train.server_configs_naming(other, ["aggr.MeanAggregator"])
+
+
+def test_default_data_label_is_pooled_next_to_a_valid_split(tmp_path):
+    check = _load("fedstats_data_label", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site in ("site-1", "site-2"):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "data.csv").write_text("age\n10\n20\n")
+        (tmp_path / site / "valid.csv").write_text("age\n30\n")
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    pooled = _output(
+        {"site-1": {"data": 3}, "site-2": {"data": 3}, "Global": {"data": 6}},
+        {"site-1": {"data": 20.0}, "site-2": {"data": 20.0}, "Global": {"data": 20.0}},
+    )
+    assert check.check_tabular(pooled, truth)["correct"]
