@@ -133,7 +133,7 @@ def replacement_temp(path: Path, new_mode: int = 0o666) -> tuple[int, Path]:
     For a new path the OS applies the process umask to new_mode (the umask is
     never read or changed, which would affect other threads). When path is an
     existing regular file, the temp file is created owner-only (0600), given
-    the file's group where permitted, and only then given the file's mode, so
+    the file's group (or setup fails, leaving the report as it was), and only then given the file's mode, so
     it is never more open than the report it replaces, even briefly: a
     descriptor opened in a wider window would keep its access. O_EXCL|O_NOFOLLOW:
     a planted file or link at the temp name is never opened. If setup fails,
@@ -146,10 +146,15 @@ def replacement_temp(path: Path, new_mode: int = 0o666) -> tuple[int, Path]:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if existing else new_mode)
     try:
         if existing is not None:
-            try:
-                os.fchown(fd, -1, existing.st_gid)
-            except OSError:
-                pass  # not a member of that group: the folder's default group applies
+            if os.fstat(fd).st_gid != existing.st_gid:
+                try:
+                    os.fchown(fd, -1, existing.st_gid)
+                except OSError as error:
+                    # Publishing under another group would hand the report's group access to
+                    # that group: keep the old report instead.
+                    raise PermissionError(
+                        f"Cannot refresh {path}: its group (gid {existing.st_gid}) cannot be kept ({error})"
+                    ) from error
             os.fchmod(fd, existing.st_mode & 0o7777)  # after fchown, which may clear set-id bits
     except BaseException:
         os.close(fd)
@@ -195,12 +200,11 @@ def _unlink_link(path: Path) -> None:
 
 def write_report_file(path: Path, text: str) -> None:
     """Write a generated report file: lock-checked for every run the path can
-    reach, a link at the name removed (never written through), and replaced
-    atomically from a temp file created exclusively in the same folder (an
+    reach, never written through a link, and replaced atomically (os.replace
+    swaps a link at the name for the new file only once it is complete) from a temp file created exclusively in the same folder (an
     existing file keeps its mode and group; a new one follows the umask)."""
     path = Path(path)
     assert_may_write(path)
-    _unlink_link(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = replacement_temp(path)
     try:

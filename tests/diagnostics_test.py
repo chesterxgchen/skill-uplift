@@ -696,3 +696,60 @@ def test_a_private_report_is_never_staged_with_wider_permissions(tmp_path, monke
     os.close(fd)
     assert staged_modes and all(mode & 0o077 == 0 for mode in staged_modes), staged_modes
     assert stat.S_IMODE(tmp.stat().st_mode) == 0o600
+
+
+def test_a_report_whose_group_cannot_be_kept_is_not_refreshed(tmp_path, monkeypatch):
+    from skill_uplift import runlock
+
+    target = tmp_path / "report.md"
+    target.write_text("old\n")
+    target.chmod(0o640)
+    real_fstat = os.fstat
+    other_gid = target.stat().st_gid + 1
+
+    class _OtherGroup:
+        def __init__(self, result):
+            self._result = result
+
+        def __getattr__(self, name):
+            return other_gid if name == "st_gid" else getattr(self._result, name)
+
+    def failing_fchown(fd, uid, gid):
+        raise PermissionError("injected")
+
+    # The temp file lands in another group (the folder's default) and cannot be moved back.
+    monkeypatch.setattr(runlock.os, "fstat", lambda fd: _OtherGroup(real_fstat(fd)))
+    monkeypatch.setattr(runlock.os, "fchown", failing_fchown)
+    with pytest.raises(PermissionError, match="group"):
+        runlock.write_report_file(target, "new\n")
+    assert target.read_text() == "old\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["report.md"]
+
+
+def test_a_failed_refresh_keeps_a_link_at_the_report_name(tmp_path, monkeypatch):
+    from skill_uplift import runlock
+
+    real = tmp_path / "shared.md"
+    real.write_text("old\n")
+    link = tmp_path / "report.md"
+    link.symlink_to(real)
+
+    class _DiskFull:
+        def __init__(self, stream):
+            self._stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._stream.close()
+
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+    real_fdopen = os.fdopen
+    monkeypatch.setattr(runlock.os, "fdopen", lambda *a, **k: _DiskFull(real_fdopen(*a, **k)))
+    with pytest.raises(OSError, match="No space"):
+        runlock.write_report_file(link, "new\n")
+    assert link.is_symlink() and real.read_text() == "old\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["report.md", "shared.md"]
