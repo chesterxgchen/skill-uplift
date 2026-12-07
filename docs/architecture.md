@@ -308,8 +308,10 @@ A rebuild and diagnostics never run at the same time on one run: each holds
 other stops at once with a message naming it. The copied report tools that
 write into a result root (`host.runner report`, the RCA, insights, and metrics
 commands) take the same lock when the root is a run's `RUN/bench/` (a folder
-named `bench` next to the run's `task_input.json`). `report --out` may not point
-inside any run's full report folder, recognized the same way.
+named `bench` next to the run's `task_input.json`), and the copied `pair` and
+`scenario` commands refuse such a folder as a new result root. `report --out`
+may not point inside any run's full report folder, and `bin/diagnose.sh` runs
+only on a run folder, both recognized the same way.
 
 | Step | When | Output in `bench/` |
 |---|---|---|

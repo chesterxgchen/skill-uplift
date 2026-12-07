@@ -328,7 +328,13 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
             f"The {agent} investigator needs {names} in the environment (the container gets no host files). "
             "Run bin/diagnose.sh, which discovers them as bin/run.sh does."
         )
-    from skill_uplift.runlock import run_lock
+    from skill_uplift.runlock import RUN_MARKER, run_lock
+
+    # The same rule the copied report tools use to find (and lock) a run's report
+    # (skill_uplift.runlock.managed_run_dir): a saved bench/ without its run folder
+    # is not diagnosed, since its writers could not all agree on a lock.
+    if not (Path(run_dir) / RUN_MARKER).is_file():
+        raise SystemExit(f"{run_dir} is not a skill-uplift run folder (no task_input.json next to bench/)")
 
     # One writer per run (skill_uplift.runlock): while diagnostics run, a report
     # rebuild of this run stops at once, and the reverse. Not re-entrant: inside,

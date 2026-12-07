@@ -74,6 +74,7 @@ from .common import (
 
 # skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
 # interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
+from skill_uplift.runlock import refuse_managed_destination as _refuse_managed_destination  # noqa: E402
 from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
 
 
@@ -1509,6 +1510,7 @@ def run_pair(argv: list[str]) -> int:
     reject_parallel_comparison_runs("pair")
     options = parse_host_cli_options(argv, "pair")
     result_root = comparison_result_root(options)
+    _refuse_managed_destination(result_root, "The pair result root")  # skill-uplift: before any cleanup
     result_root.mkdir(parents=True, exist_ok=True)
     clean_pair_result_root(result_root)
     write_host_environment(result_root)
@@ -1577,6 +1579,7 @@ def run_scenario(argv: list[str]) -> int:
     except ScenarioValidationError as exc:
         return emit_scenario_validation_error(exc)
     result_root = scenario_result_root(options, compilation)
+    _refuse_managed_destination(result_root, "The scenario result root")  # skill-uplift: before any write
     result_root.mkdir(parents=True, exist_ok=True)
     write_host_environment(result_root)
     console_log = result_root / "console_output.log"

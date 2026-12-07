@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 LOCK_FILE = ".skill-uplift.lock"
+RUN_MARKER = "task_input.json"  # a skill-uplift run folder: written when its task is generated
 
 
 @contextmanager
@@ -51,7 +52,7 @@ def managed_run_dir(path: Path) -> Path | None:
     before any report exists)."""
     resolved = Path(path).resolve()
     for folder in (resolved, *resolved.parents):
-        if folder.name == "bench" and (folder.parent / "task_input.json").is_file():
+        if folder.name == "bench" and (folder.parent / RUN_MARKER).is_file():
             return folder.parent
     return None
 
@@ -66,3 +67,10 @@ def report_lock(path: Path, purpose: str):
         return
     with run_lock(run, purpose):
         yield
+
+
+def refuse_managed_destination(path: Path, what: str) -> None:
+    """Stop before writing a new result tree into a run's RUN/bench/ (managed by skill-uplift)."""
+    run = managed_run_dir(path)
+    if run is not None:
+        raise SystemExit(f"{what} must not be inside {run / 'bench'}: that full report is managed by skill-uplift")
