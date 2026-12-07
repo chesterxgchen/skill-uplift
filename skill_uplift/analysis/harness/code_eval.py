@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import write_json
-from .rca import AgentInvoker, _captured_block, _contained_mode_dir, _stage_evidence_copy
+from .rca import AgentInvoker, _captured_block, _contained_mode_dir, _remove_staged_copy, _stage_evidence_copy
 from .reports._loader import mode_dir_for_benchmark
 
 # The verdict vocabulary the report scores (mirrors the evaluation rules'
@@ -174,7 +174,7 @@ def evaluate_code_quality(
         # evidence once and judges every criterion, running as long as it needs.
         raw = invoker(build_eval_prompt(criteria, mode, task=task), staged_mode_dir)
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _remove_staged_copy(staged_root)
     assessments = parse_eval_assessments(raw, criteria)
     if not assessments:
         return None

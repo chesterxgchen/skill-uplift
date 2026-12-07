@@ -12476,16 +12476,16 @@ def test_rca_cli_sandbox_posture_is_runnable_and_hardened():
     host_codex = rca._codex_cli_args("/x", sandboxed=False)
     assert "read-only" in host_codex and "--dangerously-bypass-approvals-and-sandbox" not in host_codex
 
-    # CONTAINER (claude): the mount confines reads, so the investigator gets
-    # working tools (shell, searches, scratch writes) via an allowlist — but
-    # never --dangerously-skip-permissions: the container still holds the vendor
-    # key + network egress, so the direct network tools stay disallowed.
+    # CONTAINER (claude), skill-uplift: read-only tools there too. The container
+    # holds the vendor key and network egress, so no shell, write, web, or agent
+    # tool is allowed, and reads of /proc (the process environment) are denied.
     box_claude = rca._claude_cli_args("/evidence", sandboxed=True)
     assert "--dangerously-skip-permissions" not in box_claude and "bypassPermissions" not in box_claude
     assert "--strict-mcp-config" in box_claude
-    assert "Bash" in box_claude[box_claude.index("--allowedTools") + 1]
+    assert box_claude[box_claude.index("--allowedTools") + 1] == "Read,Grep,Glob"
     disallowed = box_claude[box_claude.index("--disallowedTools") + 1]
-    assert "WebFetch" in disallowed and "WebSearch" in disallowed and "Task" in disallowed
+    for tool in ("Bash", "Write", "Edit", "WebFetch", "WebSearch", "Task", "Read(//proc/**)"):
+        assert tool in disallowed
 
     # CONTAINER (codex): codex's own sandbox uses bubblewrap, which cannot
     # create a user namespace inside the unprivileged container, so any

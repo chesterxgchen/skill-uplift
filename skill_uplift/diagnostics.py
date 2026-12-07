@@ -84,15 +84,112 @@ def ensure_investigator_image(agent: str) -> str:
     return build["image"]
 
 
+def _write_status(result_root: Path, payload: dict) -> None:
+    """Write diagnostics_status.json without following a link planted at that path."""
+    target = result_root / STATUS_FILE
+    tmp = target.with_name(f".{STATUS_FILE}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload) + "\n")
+    os.replace(tmp, target)  # replaces a link itself, never writes through it
+
+
+def _result_root(run_dir: Path) -> Path:
+    """RUN/bench/, built (with the adapter's output checks) when missing; never a link."""
+    from skill_uplift.adapters.bench import build_result_root
+
+    result_root = run_dir / "bench"
+    if result_root.is_symlink() or (result_root.exists() and not result_root.is_dir()):
+        raise SystemExit(f"Refusing to write diagnostics through a symlink or non-folder: {result_root}")
+    if not (result_root / "run_plan.json").is_file() or (result_root / "run_plan.json").is_symlink():
+        result_root = build_result_root(run_dir)
+    return result_root
+
+
+def run_root_cause_analysis(result_root: Path, invoker, agent: str) -> dict:
+    """One investigation per (trial, observation), each trial paired with its own
+    peer by run ID; investigations already on disk are kept."""
+    from skill_uplift.analysis.harness.rca import _topic_slug, resolve_auto_seeds, run_investigation
+
+    outcome = {"investigated": [], "failed": []}
+    plan = json.loads((result_root / "run_plan.json").read_text())
+    for entry in plan.get("entries") or []:
+        mode, run_id, record = str(entry.get("mode")), str(entry.get("run_id") or ""), entry.get("record_dir")
+        if not record:
+            continue
+        for seed in resolve_auto_seeds(result_root, mode, run_id or None):
+            topic = str(seed["topic"])
+            label = f"{run_id or mode}:{topic}"
+            if (result_root / record / "rca" / f"rca_report_{_topic_slug(topic)}.md").is_file():
+                continue
+            print(f"RCA {label} ({mode}) ...", flush=True)
+            try:
+                if run_investigation(result_root, mode, invoker, topic=topic, agent_name=agent, run_id=run_id or None):
+                    outcome["investigated"].append(label)
+            except Exception as exc:  # recorded and reported, never silently "done"
+                outcome["failed"].append(f"{label}: {type(exc).__name__}: {exc}")
+    return outcome
+
+
+def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
+    """Code-quality evaluation of each arm with SDK criteria; assessments already on disk are kept."""
+    from skill_uplift.analysis.harness.code_eval import evaluate_code_quality
+    from skill_uplift.analysis.harness.host.runner import _mode_has_code_quality_assessment
+    from skill_uplift.analysis.harness.reports.benchmark_insights import _as_run_evidence, collect_benchmark_runs
+    from skill_uplift.analysis.harness.sdks.report_registry import resolve_from_result_root
+
+    outcome = {"evaluated": [], "failed": []}
+    plugin = resolve_from_result_root(result_root)
+    for mode, bundle in collect_benchmark_runs(result_root).items():
+        if not bundle.get("available") or bundle.get("capture_state") != "complete":
+            continue
+        if _mode_has_code_quality_assessment(result_root, mode):
+            continue
+        try:
+            criteria = plugin.code_quality_criteria(_as_run_evidence(bundle))
+        except Exception:
+            criteria = []
+        if not criteria:
+            continue
+        print(f"Code quality {mode} ({len(criteria)} criteria) ...", flush=True)
+        try:
+            if evaluate_code_quality(
+                result_root, mode, invoker, criteria, agent_name=agent, task=str(bundle.get("evaluation_task") or "")
+            ):
+                outcome["evaluated"].append(mode)
+        except Exception as exc:
+            outcome["failed"].append(f"{mode}: {type(exc).__name__}: {exc}")
+    return outcome
+
+
+def redact_credentials(result_root: Path, agent: str) -> int:
+    """Replace the investigator's credential values in every diagnostics output
+    (RCA trails and reports, code-quality assessments, logs); returns the files changed."""
+    secrets = [os.environ[name] for name in CREDENTIAL_ENV[agent] if len(os.environ.get(name, "")) >= 16]
+    changed = 0
+    for path in result_root.rglob("*"):
+        rel = path.relative_to(result_root)
+        if path.is_symlink() or not path.is_file():
+            continue
+        if not ("rca" in rel.parts[:-1] or path.name in ("code_quality_assessment.json", "diagnostics_console.log")):
+            continue
+        text = path.read_text(errors="replace")
+        redacted = text
+        for secret in secrets:
+            redacted = redacted.replace(secret, "[REDACTED]")
+        if redacted != text:
+            path.write_text(redacted)
+            changed += 1
+    return changed
+
+
 def diagnose(run_dir: Path, agent: str = "claude") -> Path:
     """Run root-cause analysis and code-quality evaluation on RUN/bench/ and
     refresh its reports. Only diagnostics missing from earlier runs are run.
-    Returns the result root; progress is recorded in diagnostics_status.json."""
-    from skill_uplift.adapters.bench import build_result_root
-    from skill_uplift.analysis.harness.host.runner import (
-        autorun_code_quality_evaluations,
-        autorun_rca_investigations,
-    )
+
+    bench/diagnostics_status.json ends "done" only when every step succeeded,
+    and only after the final reports are written; otherwise "failed" with each
+    failure listed, and the reports say so."""
+    from skill_uplift.analysis.harness.host.runner import write_benchmark_reports
+    from skill_uplift.analysis.harness.rca import auto_diagnostic_step_timeout_seconds, resolve_invoker
 
     if agent not in CREDENTIAL_ENV:
         raise SystemExit(f"Investigator agent must be one of {sorted(CREDENTIAL_ENV)}, got {agent!r}")
@@ -102,21 +199,31 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
             f"The {agent} investigator needs {names} in the environment (the container gets no host files). "
             "Run bin/diagnose.sh, which discovers them as bin/run.sh does."
         )
-    run_dir = Path(run_dir).resolve()
-    result_root = run_dir / "bench"
-    if not (result_root / "run_plan.json").is_file():
-        result_root = build_result_root(run_dir)
-    status = result_root / STATUS_FILE
-    status.write_text(json.dumps({"status": "running", "agent": agent}) + "\n")
+    result_root = _result_root(Path(run_dir).resolve())
+    _write_status(result_root, {"status": "running", "agent": agent})
+    result = {"agent": agent}
     try:
         ensure_investigator_image(agent)
         # The copied code picks the investigator by this variable (else the first built image).
         os.environ["SKILL_UPLIFT_INVESTIGATOR"] = agent
-        logs = (result_root / "diagnostics_console.log",)
-        autorun_rca_investigations(result_root, logs=logs, only_missing=True)
-        autorun_code_quality_evaluations(result_root, logs=logs, only_missing=True)
+        _name, invoker = resolve_invoker(
+            agent, sandbox="docker", step_timeout_seconds=auto_diagnostic_step_timeout_seconds()
+        )
+        result["root_cause_analysis"] = run_root_cause_analysis(result_root, invoker, agent)
+        result["code_quality"] = run_code_quality_evaluation(result_root, invoker, agent)
     except BaseException as exc:
-        status.write_text(json.dumps({"status": "failed", "agent": agent, "error": f"{type(exc).__name__}: {exc}"}) + "\n")
+        redact_credentials(result_root, agent)
+        _write_status(result_root, {**result, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+        write_benchmark_reports(result_root)
         raise
-    status.write_text(json.dumps({"status": "done", "agent": agent}) + "\n")
+    result["redacted_files"] = redact_credentials(result_root, agent)
+    failures = result["root_cause_analysis"]["failed"] + result["code_quality"]["failed"]
+    if failures:
+        _write_status(result_root, {**result, "status": "failed", "error": f"{len(failures)} diagnostic step(s) failed"})
+        write_benchmark_reports(result_root)
+        raise SystemExit("Diagnostics failed:\n  " + "\n  ".join(failures))
+    # Final reports first (rendered as final), then the done signal.
+    _write_status(result_root, {**result, "status": "finalizing"})
+    write_benchmark_reports(result_root)
+    _write_status(result_root, {**result, "status": "done"})
     return result_root

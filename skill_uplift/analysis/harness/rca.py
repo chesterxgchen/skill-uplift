@@ -386,14 +386,18 @@ def _claude_cli_args(cwd: str, *, sandboxed: bool) -> list[str]:
     # variadic and would swallow a positional prompt). ``cwd`` is unused —
     # claude uses its process/-w working dir.
     if sandboxed:
+        # skill-uplift: read-only tools in the container too. The vendor key is
+        # in the CLI's environment; without Bash (or any write, web, or agent
+        # tool) nothing model-controlled can run a command that reads it and
+        # sends it out. Reads of /proc (the process environment) are denied.
         return [
             "claude",
             "-p",
             "--strict-mcp-config",
             "--allowedTools",
-            "Bash,Read,Grep,Glob,Write,Edit",
+            "Read,Grep,Glob",
             "--disallowedTools",
-            "WebFetch,WebSearch,Task",
+            "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch,Task,Read(//proc/**),Grep(//proc/**),Glob(//proc/**)",
         ]
     return [
         "claude",
@@ -658,7 +662,11 @@ def _stage_evidence_copy(result_root: Path, exclude: Iterable[Path] = ()) -> Pat
     # DESCENDS INTO symlinked directories, so a planted `evidence -> /home`
     # symlink would copy host files (reached via the link, individually not
     # symlinks) into the staged tree — and a link cycle recurses unboundedly.
-    staged_root = Path(tempfile.mkdtemp(prefix="rca_evidence_"))
+    # skill-uplift: the copy lives in a private (0700) host folder, but the copy
+    # itself is world-readable so the container's own user (not the host's UID
+    # on native Linux Docker) can read the read-only bind mount.
+    staged_root = Path(tempfile.mkdtemp(prefix="rca_evidence_")) / "evidence"
+    staged_root.mkdir(mode=0o755)
     resolved_root = result_root.resolve()
     excluded = {path.resolve() for path in exclude}
     for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
@@ -671,7 +679,15 @@ def _stage_evidence_copy(result_root: Path, exclude: Iterable[Path] = ()) -> Pat
             if source in excluded or source.is_symlink() or not source.is_file():
                 continue
             shutil.copyfile(source, target_dir / name)
+            os.chmod(target_dir / name, 0o644)
+        os.chmod(target_dir, 0o755)
     return staged_root
+
+
+def _remove_staged_copy(staged_root: Path) -> None:
+    """Remove a staged evidence copy and its private parent folder."""
+    parent = staged_root.parent
+    shutil.rmtree(parent if parent.name.startswith("rca_evidence_") else staged_root, ignore_errors=True)
 
 
 def _plan_entries(result_root: Path) -> list[dict[str, Any]]:
@@ -722,16 +738,17 @@ def _peer_entry(result_root: Path, entry: dict[str, Any] | None, mode: str) -> d
     entries = _plan_entries(result_root)
     if entry is not None and entry.get("comparison_group_id"):
         group = entry.get("comparison_group_id")
-        peer = next(
-            (
-                item
-                for item in entries
-                if item is not entry
-                and item.get("comparison_group_id") == group
-                and str(item.get("mode")) != str(entry.get("mode"))
-            ),
-            None,
-        )
+        candidates = [
+            item
+            for item in entries
+            if item is not entry
+            and item.get("comparison_group_id") == group
+            and str(item.get("mode")) != str(entry.get("mode"))
+        ]
+        # skill-uplift: with repeats, every attempt shares the group; pair attempt k
+        # with the other arm's attempt k (same repeat_index), not the first one.
+        same_repeat = [item for item in candidates if item.get("repeat_index") == entry.get("repeat_index")]
+        peer = (same_repeat or candidates or [None])[0]
         if peer is not None:
             return peer
     return next((item for item in entries if str(item.get("mode")) != mode), None)
@@ -1334,7 +1351,7 @@ def resynthesize_report(
     try:
         report_markdown = invoker(_synthesis_prompt(seed, steps), staged_root).strip()
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _remove_staged_copy(staged_root)
     return _write_rca_report(mode_dir, seed, steps, report_markdown, agent_name)
 
 
@@ -1449,7 +1466,7 @@ def run_investigation(
                     close_gap(ask(followup))
         report_markdown = invoker(_synthesis_prompt(seed, steps), staged_root).strip()
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _remove_staged_copy(staged_root)
         with suppress(OSError):
             partial_path.unlink()
     return _write_rca_report(mode_dir, seed, steps, report_markdown, agent_name)

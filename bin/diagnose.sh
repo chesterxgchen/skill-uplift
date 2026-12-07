@@ -4,7 +4,7 @@
 # The investigator runs in a container (skill-uplift-investigator:<agent>, built
 # on first use) with the evidence mounted read-only; reports under RUN_DIR/bench/
 # are refreshed when it finishes. bin/run.sh starts this in the background after
-# each Claude or Codex run (SKILL_UPLIFT_DIAGNOSTICS=0 turns that off).
+# a Claude or Codex run when SKILL_UPLIFT_DIAGNOSTICS=1.
 #
 # Usage: bin/diagnose.sh RUN_DIR [--agent claude|codex]   (default: claude)
 #   Codex needs OPENAI_API_KEY: the container gets no host files, so a ChatGPT

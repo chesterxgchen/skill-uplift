@@ -22,9 +22,9 @@
 # Nothing under sdks/ or the task folder is written. Each run gets its own folder
 # jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
 # Credentials are discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
-# After a Claude or Codex run, agent-driven diagnostics (root-cause analysis,
-# code-quality evaluation) continue in the background (bin/diagnose.sh);
-# SKILL_UPLIFT_DIAGNOSTICS=0 skips them.
+# Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
+# opt-in: SKILL_UPLIFT_DIAGNOSTICS=1 starts bin/diagnose.sh in the background
+# after a Claude or Codex run; or run bin/diagnose.sh RUN_DIR yourself.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -146,11 +146,12 @@ echo "Run folder: $RUN_DIR"
 # agent-skills-bench report under bench/ (insights, metrics, scenario report).
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
 
-# Agent-driven diagnostics (root-cause analysis, code-quality evaluation) take
-# minutes, so they continue in the background and refresh bench/ when done.
-# SKILL_UPLIFT_DIAGNOSTICS=0 skips them; SKILL_UPLIFT_INVESTIGATOR picks the
-# investigator (default claude). Re-run any time with bin/diagnose.sh RUN_DIR.
-if [[ -f "$RUN_DIR/bench/run_plan.json" && "${SKILL_UPLIFT_DIAGNOSTICS:-1}" != 0 ]]; then
+# Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
+# opt-in (SKILL_UPLIFT_DIAGNOSTICS=1): an investigator agent reads the trial
+# evidence, which the agent under test wrote, with the investigator's API key.
+# They take minutes, so they run in the background and refresh bench/ when done.
+# SKILL_UPLIFT_INVESTIGATOR picks the investigator (default claude).
+if [[ -f "$RUN_DIR/bench/run_plan.json" && "${SKILL_UPLIFT_DIAGNOSTICS:-0}" == 1 ]]; then
   nohup "$ROOT/bin/diagnose.sh" "$RUN_DIR" --agent "${SKILL_UPLIFT_INVESTIGATOR:-claude}" \
     > "$RUN_DIR/diagnostics.log" 2>&1 < /dev/null &
   echo "Diagnostics: running in the background (pid $!); log: $RUN_DIR/diagnostics.log; status: $RUN_DIR/bench/diagnostics_status.json"
