@@ -198,6 +198,7 @@ def test_fedstats_report_uses_task_type_and_verifier_result(
     assert metadata["evaluation_task"] == "federated-statistics"
     if legacy_task_input:
         del metadata["evaluation_task"]
+        del metadata["checks"]["csv_format"]
         task_input.write_text(json.dumps(metadata))
         task_dir = run_dir / "task" / "demo-task"
         (task_dir / "instruction.md").write_text("Compute federated statistics for the headerless CSVs.")
@@ -256,30 +257,47 @@ def test_fedstats_report_uses_task_type_and_verifier_result(
         assert captured["value"]["count"]["Global"]["data"] == 2
 
 
-@pytest.mark.parametrize("csv_format,accepted", [("no_header", True), ("no_header", False), ("header", True)])
-def test_fedstats_csv_settings_and_verdict_reach_the_report(run_dir: Path, csv_format: str, accepted: bool):
+@pytest.mark.parametrize(
+    "csv_format,accepted,legacy_default",
+    [("no_header", True, False), ("no_header", False, False), ("header", True, False), (None, True, False), (None, True, True)],
+)
+def test_fedstats_csv_settings_and_verdict_reach_the_report(
+    run_dir: Path, csv_format: str | None, accepted: bool, legacy_default: bool
+):
     work = run_dir.parent / "workspace"
     source = work / "source"
     data = source / "data"
     names = ["age", "visits"]
+    effective_format = csv_format or "header"
     for label, rows in (("site-1", "20,1\n40,3\n"), ("site-2", "60,5\n80,7\n")):
         site = data / label
         site.mkdir(parents=True)
-        header = "age,visits\n" if csv_format == "header" else ""
+        header = "age,visits\n" if effective_format == "header" else ""
         (site / "patients.csv").write_text(header + rows)
-    settings = {"csv_format": csv_format}
+    settings = {"csv_format": csv_format} if csv_format is not None else {}
     if csv_format == "no_header":
         settings["columns"] = names
-    # Only the explicit setting should choose the format in these cases.
+    # Old notes must not override a known headered format.
     prompt = "Compute statistics for age and visits."
-    if csv_format == "header":
-        prompt = "Use the header row for federated statistics. Older notes called these files headerless."
+    if effective_format == "header":
+        prompt = "Compute federated statistics for age and visits."
+        (source / "README.md").write_text("Older notes called these files headerless.\n")
     prepared = run_dir.parent / "prepared"
     (prepared / "skills").mkdir(parents=True)
     (prepared / "lock.json").write_text(json.dumps({"sdk": "nvflare", "skills": []}))
     task = TaskInput("demo-task", "nvflare", prompt, source_path=source, template="fedstats", checks=settings)
     task_dir, _ = materialize(task, prepared, run_dir)
-    task_checks = json.loads((task_dir / "tests" / "task_checks.json").read_text())
+    checks_file = task_dir / "tests" / "task_checks.json"
+    task_checks = json.loads(checks_file.read_text())
+    assert task_checks == {**settings, "csv_format": effective_format}
+    if legacy_default:
+        # The previous verifier recorded its default but the task snapshot did not.
+        del task_checks["csv_format"]
+        checks_file.write_text(json.dumps(task_checks))
+        snapshot = run_dir / "task_input.json"
+        metadata = json.loads(snapshot.read_text())
+        del metadata["checks"]["csv_format"]
+        snapshot.write_text(json.dumps(metadata))
 
     script = Path(__file__).resolve().parents[2] / "sdks/nvflare/templates/fedstats/tests/check.py"
     verifier = runpy.run_path(str(script))
@@ -308,7 +326,7 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(run_dir: Path, csv_f
     assert list(checks["truth"]) == names
     assert checks["truth"]["age"]["count"]["site-1"] == 2
     assert checks["truth"]["age"]["mean"]["Global"] == 50
-    assert checks["expected"]["csv_format"] == csv_format
+    assert checks["expected"]["csv_format"] == effective_format
     if csv_format == "no_header":
         assert checks["expected"]["columns"] == names
     assert checks["scores"]["reward"] == int(accepted)
@@ -323,7 +341,7 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(run_dir: Path, csv_f
     selectors = {"data-format": "no_header"} if csv_format == "no_header" else {}
     assert all(entry["evaluation_selectors"] == selectors for entry in plan["entries"])
     report_input = json.loads((root / "skill_uplift_source.json").read_text())
-    assert report_input["task_input"]["checks"] == settings
+    assert report_input["task_input"]["checks"] == task_checks
     summary = json.loads((root / "scenario_summary.json").read_text())
     trial_summary = next(trial for trial in summary["runs"] if trial["mode"] == "with_skills")
     assert trial_summary["quality_gate_passed"] is accepted
@@ -332,6 +350,33 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(run_dir: Path, csv_f
     assert f"{status}; captured result artifact: `stats-output/stats-output-0.json`" in insights
     if not accepted:
         assert "declared federated-statistics result gate satisfied" not in insights
+
+
+@pytest.mark.parametrize("reward_valid", [True, False])
+def test_timed_out_fedstats_trial_reports_verifier_verdict_separately(run_dir: Path, reward_valid: bool):
+    (run_dir / "task_input.json").write_text(
+        json.dumps({"name": "demo-task", "evaluation_task": "federated-statistics"})
+    )
+    (run_dir / "sdk.lock.json").write_text(json.dumps({"analysis_plugin": "nvflare", "skills": ["demo-skill"]}))
+    trial = run_dir / "with_skills" / "task__abc"
+    runtime = trial / "verifier" / "evidence" / "runtime" / "stats-output"
+    runtime.mkdir(parents=True)
+    (runtime / "stats-output-0.json").write_text("{}\n")
+    result_path = trial / "result.json"
+    result = json.loads(result_path.read_text())
+    result["reward_valid"] = reward_valid
+    result["exception_info"] = {"exception_type": "AgentTimeoutError", "exception_message": "Agent timed out."}
+    result_path.write_text(json.dumps(result))
+
+    root = build_result_root(run_dir)
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    timed_out = next(run for run in summary["runs"] if run["mode"] == "with_skills")
+    assert not timed_out["quality_gate_passed"]
+    insights = (root / "benchmark_insights.md").read_text()
+    status = "verifier passed" if reward_valid else "verifier verdict unavailable"
+    assert f"{status}; captured result artifact: `stats-output/stats-output-0.json`" in insights
+    assert "fail: container exit 1" in insights
 
 
 @pytest.mark.parametrize("source_score", [{}, {"source_unmodified": 0}])

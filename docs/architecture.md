@@ -147,7 +147,7 @@ flowchart LR
 | `environment/source/` | The input's project: a folder (task folder or `pair` job folder), or `source.sdk_path` inside the SDK build's `src/`; secret files skipped |
 | `environment/task_setup.sh` | The input's `setup` command (e.g. `python generate_data.py`), run in the project folder at image build |
 | `tests/` | Template verifier |
-| `tests/task_checks.json` | The input's `[checks]`, with `--check` overrides |
+| `tests/task_checks.json` | Template defaults, then the input's `[checks]` and `--check` overrides. The effective checks are also recorded in `task_input.json` |
 | `tests/task/` | The input's own `tests/`, if any |
 | `solution/` | The input's reference solution, if any; run by `--agent oracle` |
 | `../../skills/` (in the run folder) | The SDK's skills (minus any `skills.exclude`); given to the with_skills arm |
@@ -279,10 +279,11 @@ A verifier can name its chosen result in `checks.json` as
 adapter keeps that label in the workspace manifest so the report can cite the
 same file the verifier scored.
 
-Tabular FedStats tasks share the CSV format through the recorded `[checks]`
-settings. A headerless task supplies ordered column names for scoring, and the
-report selects the corresponding criteria. The report shows the verifier's
-verdict separately from the captured result.
+Tabular FedStats tasks share the effective CSV format through the recorded
+`[checks]` settings, including the default headered format. A headerless task
+supplies ordered column names for scoring, and the report selects the
+corresponding criteria. The report shows the verifier's verdict separately
+from trial completion and captured result evidence.
 
 SDK-specific behavior is selected by the `analysis_plugin` id recorded in the
 run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
