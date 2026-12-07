@@ -61,31 +61,37 @@ def run_lock(run_dir: Path, purpose: str):
         os.close(fd)
 
 
-def managed_run_dir(path: Path) -> Path | None:
-    """The run folder when the path is, or is inside, a run's full report
-    folder RUN/bench/ (recognized by the run layout: a folder named bench whose
-    parent holds the run's task_input.json, written when the task is generated,
-    before any report exists)."""
-    # A write can land in either place when the leaf is a link: os.replace (the
-    # atomic writer) replaces the link entry in its own folder, while a plain
-    # write follows it to the target. Both are checked.
+def managed_run_dirs(path: Path) -> list[Path]:
+    """Every run whose full report folder RUN/bench/ the path can write into
+    (recognized by the run layout: a folder named bench whose parent holds the
+    run's task_input.json, written when the task is generated).
+
+    When the leaf is a link, a write can land in two places: os.replace (the
+    atomic writer) replaces the link entry in its own folder, while a plain
+    write follows it to the target. Both runs are returned, so writers lock
+    and check all of them instead of guessing which one the operation reaches."""
     path = Path(path)
+    runs: list[Path] = []
     for candidate in (path.parent.resolve() / path.name, path.resolve()):
         for folder in (candidate, *candidate.parents):
             if folder.name == "bench" and (folder.parent / RUN_MARKER).is_file():
-                return folder.parent
-    return None
+                if folder.parent not in runs:
+                    runs.append(folder.parent)
+                break
+    return runs
+
+
+def managed_run_dir(path: Path) -> Path | None:
+    """The first run a path can write into (see managed_run_dirs), or None."""
+    runs = managed_run_dirs(path)
+    return runs[0] if runs else None
 
 
 @contextmanager
 def report_lock(path: Path, purpose: str):
     """The run lock when the path is in a run's RUN/bench/; nothing otherwise
     (a plain agent-skills-bench result root has no run folder to lock)."""
-    run = managed_run_dir(path)
-    if run is None:
-        yield
-        return
-    with run_lock(run, purpose):
+    with command_lock([Path(path)], purpose):
         yield
 
 
@@ -112,12 +118,12 @@ class UnlockedWrite(RuntimeError):
 def assert_may_write(path: Path) -> None:
     """Fail unless the current thread holds the lock of the run whose RUN/bench/
     contains the path (paths outside any run's report are not restricted)."""
-    run = managed_run_dir(path)
-    if run is not None and str(run) not in _held_runs():
-        raise UnlockedWrite(
-            f"Refusing to write {path} without the run lock of {run}: hold skill_uplift.runlock.run_lock "
-            "(bin/run.sh, skill_uplift report, and bin/diagnose.sh do)"
-        )
+    for run in managed_run_dirs(path):
+        if str(run) not in _held_runs():
+            raise UnlockedWrite(
+                f"Refusing to write {path} without the run lock of {run}: hold skill_uplift.runlock.run_lock "
+                "(bin/run.sh, skill_uplift report, and bin/diagnose.sh do)"
+            )
 
 
 @contextmanager
@@ -130,9 +136,7 @@ def command_lock(values, purpose: str):
     runs = []
     for value in values:
         if isinstance(value, Path):
-            run = managed_run_dir(Path(value))
-            if run is not None and run not in runs:
-                runs.append(run)
+            runs += [run for run in managed_run_dirs(value) if run not in runs]
     with ExitStack() as stack:
         for run in sorted(runs):
             stack.enter_context(run_lock(run, purpose))

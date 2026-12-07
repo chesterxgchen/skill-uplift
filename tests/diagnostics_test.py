@@ -508,3 +508,29 @@ def test_non_object_plan_entries_are_skipped_in_the_footer(tmp_path):
     run = _managed_run(tmp_path)
     (run / "bench" / "run_plan.json").write_text(json.dumps({"entries": [None, {"mode": "with_skills", "record_dir": "r1"}]}))
     assert diagnostics.attempt_diagnostics_section(run / "bench") == ""
+
+
+def test_a_link_between_two_reports_needs_both_runs_locked(tmp_path, monkeypatch):
+    import multiprocessing
+
+    from skill_uplift.analysis.harness.reports import benchmark_insights
+    from skill_uplift.runlock import managed_run_dirs
+
+    run_a, run_b = _managed_run(tmp_path / "a"), _managed_run(tmp_path / "b")
+    link = run_a / "bench" / "insights_link.md"
+    link.symlink_to(run_b / "bench" / "benchmark_insights.md")  # output link from run A into run B
+    assert set(managed_run_dirs(link)) == {run_a.resolve(), run_b.resolve()}
+    ready, release = multiprocessing.Event(), multiprocessing.Event()
+    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run_b), ready, release))
+    holder.start()
+    try:
+        assert ready.wait(10)  # run B's diagnostics hold its lock
+        monkeypatch.setattr(benchmark_insights, "collect_benchmark_runs", lambda root: {})
+        monkeypatch.setattr(benchmark_insights, "benchmark_report", lambda root, runs: "from run A")
+        monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run_a / "bench"), "--output", str(link)])
+        with pytest.raises(SystemExit, match="busy"):
+            benchmark_insights.main()
+        assert (run_b / "bench" / "benchmark_insights.md").read_text() == "full report"
+    finally:
+        release.set()
+        holder.join(10)
