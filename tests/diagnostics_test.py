@@ -1,5 +1,6 @@
 """Agent-driven diagnostics: investigator image, credentials, and selection."""
 
+import os
 import subprocess
 
 import pytest
@@ -550,3 +551,39 @@ def test_generated_report_files_are_never_written_through_a_link(tmp_path):
         write_report_file(fixed_name, "A's metrics")
     assert not fixed_name.is_symlink() and fixed_name.read_text() == "A's metrics"
     assert (run_b / "bench" / "benchmark_insights.md").read_text() == "full report"  # B untouched either way
+
+
+def test_no_writer_may_replace_a_lock_file(tmp_path, monkeypatch):
+    from skill_uplift.analysis.harness.reports import benchmark_insights
+    from skill_uplift.runlock import LOCK_FILE, UnlockedWrite, write_report_file
+
+    run_a, run_b = _managed_run(tmp_path / "a"), _managed_run(tmp_path / "b")
+    lock_b = run_b / LOCK_FILE
+    lock_b.write_text("running claude diagnostics, pid 1")
+    with pytest.raises(UnlockedWrite, match="reserved"):
+        write_report_file(lock_b, "export")
+    monkeypatch.setattr(benchmark_insights, "collect_benchmark_runs", lambda root: {})
+    monkeypatch.setattr(benchmark_insights, "benchmark_report", lambda root, runs: "export")
+    monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run_a / "bench"), "--output", str(lock_b)])
+    with pytest.raises(UnlockedWrite, match="reserved"):
+        benchmark_insights.main()
+    assert lock_b.read_text() == "running claude diagnostics, pid 1"
+
+
+def test_regenerated_reports_keep_their_mode_and_new_ones_follow_the_umask(tmp_path):
+    import stat
+
+    from skill_uplift.runlock import run_lock, write_report_file
+
+    run = _managed_run(tmp_path)
+    existing = run / "bench" / "benchmark_insights.md"
+    existing.chmod(0o644)
+    old_umask = os.umask(0o022)
+    try:
+        with run_lock(run, "refresh"):
+            write_report_file(existing, "refreshed")
+            write_report_file(run / "bench" / "new_report.md", "new")
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(existing.stat().st_mode) == 0o644
+    assert stat.S_IMODE((run / "bench" / "new_report.md").stat().st_mode) == 0o644
