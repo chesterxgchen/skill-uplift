@@ -98,8 +98,14 @@ def main() -> None:
         task_dir, skills_dir = materialize(task, None, args.run_dir, ref=args.ref, sdk_repo=args.sdk_repo)
         print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir)}))
     elif args.command == "report":
-        text = render(args.run_dir)
         out = args.out or args.run_dir / "report.md"
+        # A full report folder (any run's bench/) holds run_plan.json and is managed
+        # by skill-uplift under its run lock: the short summary never goes there.
+        resolved = out.resolve()
+        managed = next((d for d in (resolved, *resolved.parents) if (d / "run_plan.json").is_file()), None)
+        if managed is not None:
+            raise SystemExit(f"--out must not be inside {managed}: that full report is managed by skill-uplift")
+        text = render(args.run_dir)
         out.write_text(text)
         print(text)
         print(f"Summary: {out}")

@@ -162,3 +162,89 @@ def test_follow_ups_only_for_the_with_skills_run():
     assert rca.followup_questions({"mode": "without_skills", "topic": "slowdown"}) == []
     assert len(rca.followup_questions({"mode": "with_skills", "topic": "failure"})) == 2
     assert len(rca.followup_questions({"mode": "with_skills", "topic": "tokens"})) == 3
+
+
+# ---------- one writer per run ----------
+
+
+def test_a_rebuild_and_diagnostics_never_overlap(tmp_path, monkeypatch):
+    import multiprocessing
+
+    from skill_uplift.adapters import bench
+    from skill_uplift.runlock import run_lock
+
+    run = tmp_path / "run"
+    run.mkdir()
+    ready, release = multiprocessing.Event(), multiprocessing.Event()
+    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
+    holder.start()
+    try:
+        assert ready.wait(10)
+        monkeypatch.setattr(bench, "_build_result_root", lambda *a: pytest.fail("rebuilt while diagnostics held the run"))
+        with pytest.raises(SystemExit, match="busy .*running claude diagnostics"):
+            bench.build_result_root(run)
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test-token-0123456789")
+        with pytest.raises(SystemExit, match="busy"):
+            diagnostics.diagnose(run)
+    finally:
+        release.set()
+        holder.join(10)
+    with run_lock(run, "next"):  # free again once the holder finishes
+        pass
+
+
+def _hold_lock(run, ready, release):
+    from skill_uplift.runlock import run_lock
+
+    with run_lock(Path(run), "running claude diagnostics"):
+        ready.set()
+        release.wait(10)
+
+
+def test_the_lock_is_not_shared_with_other_threads(tmp_path):
+    import threading
+
+    from skill_uplift.runlock import run_lock
+
+    outcome = []
+
+    def second_writer():
+        try:
+            with run_lock(tmp_path, "rebuild"):
+                outcome.append("entered")
+        except SystemExit as exc:
+            outcome.append(str(exc))
+
+    with run_lock(tmp_path, "diagnostics"):
+        thread = threading.Thread(target=second_writer)
+        thread.start()
+        thread.join(10)
+    assert outcome and "busy" in outcome[0]
+
+
+def test_report_out_inside_bench_is_rejected_before_writing(tmp_path, monkeypatch):
+    from skill_uplift import __main__ as cli
+
+    # This run's full report, and another run's: --out may point into neither.
+    for source, target in (("run", "run"), ("run_a", "run_b")):
+        (tmp_path / source).mkdir(exist_ok=True)
+        (tmp_path / target / "bench").mkdir(parents=True, exist_ok=True)
+        (tmp_path / target / "bench" / "run_plan.json").write_text("{}")
+        full = tmp_path / target / "bench" / "benchmark_insights.md"
+        full.write_text("full report")
+        monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path / source), "--out", str(full)])
+        with pytest.raises(SystemExit, match="must not be inside"):
+            cli.main()
+        assert full.read_text() == "full report"
+
+
+def test_a_linked_lock_file_is_refused(tmp_path):
+    from skill_uplift.runlock import LOCK_FILE, run_lock
+
+    target = tmp_path / "target"
+    target.write_text("keep")
+    (tmp_path / LOCK_FILE).symlink_to(target)
+    with pytest.raises(OSError):
+        with run_lock(tmp_path, "x"):
+            pass
+    assert target.read_text() == "keep"
