@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from skill_uplift.adapters.bench import _codex_times, arm_trials, build_result_root, has_agent_events, write_agent_events
+from skill_uplift.task import TaskInput, materialize
 
 T0 = "2026-12-06T22:00:00.000Z"
 
@@ -177,6 +178,79 @@ def test_build_result_root_writes_full_report(run_dir: Path):
     assert json.loads((record / "skills_list.json").read_text())["available"] == ["demo-skill"]
     # Scratch folders are removed.
     assert not (root / "_reconstructed").exists()
+
+
+@pytest.mark.parametrize("legacy_task_input", [False, True])
+def test_fedstats_report_uses_task_type_and_verifier_result(run_dir: Path, legacy_task_input: bool):
+    prepared = run_dir.parent / "prepared"
+    (prepared / "skills").mkdir(parents=True)
+    (prepared / "lock.json").write_text(json.dumps({"sdk": "nvflare", "skills": []}))
+    materialize(TaskInput("demo-task", "nvflare", "Summarize the data.", template="fedstats"), prepared, run_dir)
+    task_input = run_dir / "task_input.json"
+    metadata = json.loads(task_input.read_text())
+    assert metadata["evaluation_task"] == "federated-statistics"
+    if legacy_task_input:
+        del metadata["evaluation_task"]
+        task_input.write_text(json.dumps(metadata))
+
+    trial = run_dir / "with_skills" / "task__abc"
+    result_file = trial / "result.json"
+    result = json.loads(result_file.read_text())
+    result["verifier_result"]["rewards"] = {"reward": 1, "stats_correct": 1, "source_unmodified": 1}
+    result_file.write_text(json.dumps(result))
+    stats_dir = trial / "verifier" / "evidence" / "runtime" / "stats-output"
+    stats_dir.mkdir(parents=True)
+    (stats_dir / "stats-output-0.json").write_text(json.dumps({"value": {"count": {"Global": {"data": 2}}}}))
+
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    assert {entry["evaluation_task"] for entry in plan["entries"]} == {"federated-statistics"}
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    scored = next(run for run in summary["runs"] if run["mode"] == "with_skills")
+    assert scored["quality_gate_passed"]
+    insights = (root / "benchmark_insights.md").read_text()
+    assert "Required federated-statistics job files" in insights
+    assert "pass: declared federated-statistics result gate satisfied" in insights
+    assert "result artifact `stats-output/stats-output-0.json`" in insights
+
+
+@pytest.mark.parametrize("source_score", [{}, {"source_unmodified": 0}])
+def test_report_accepts_in_place_edits_allowed_by_verifier(run_dir: Path, source_score: dict):
+    prompt = run_dir / "task" / "demo-task" / "instruction.md"
+    prompt.write_text("Edit train.py in place.")
+    result_path = run_dir / "baseline" / "task__abc" / "result.json"
+    result = json.loads(result_path.read_text())
+    result["verifier_result"]["rewards"] = {"job_generated": 1, "reward": 1, **source_score}
+    result_path.write_text(json.dumps(result))
+
+    root = build_result_root(run_dir)
+
+    summary = json.loads((root / "scenario_summary.json").read_text())
+    edited = next(run for run in summary["runs"] if run["mode"] == "without_skills")
+    assert edited["quality_gate_passed"]
+    record = root / edited["record_dir"]
+    artifact = json.loads((record / "run_summary.json").read_text())
+    assert artifact["source_input_immutable_policy"]["status"] == "not_required"
+    assert artifact["source_input_immutable_policy"]["changed_files"][0]["path"] == "train.py"
+
+
+def test_legacy_statistics_files_are_isolated_per_attempt(run_dir: Path):
+    _make_trial(run_dir, "baseline", modified=[], created=[], rewards={"reward": 1}, name="task__second", start=60)
+    for name, filename in (("task__abc", "stats-output-first.json"), ("task__second", "stats-output-second.json")):
+        evidence = run_dir / "baseline" / name / "verifier" / "evidence"
+        (evidence / filename).write_text("{}\n")
+
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    baseline = [entry for entry in plan["entries"] if entry["mode"] == "without_skills"]
+    assert len(baseline) == 2
+    for entry in baseline:
+        record = root / entry["record_dir"]
+        manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
+        expected = "first" if entry["repeat_index"] == 1 else "second"
+        assert [item["path"] for item in manifest["runtime_artifacts"]] == [f"stats-output/stats-output-{expected}.json"]
 
 
 @pytest.mark.parametrize("target_exists", [True, False])

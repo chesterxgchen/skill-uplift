@@ -30,6 +30,7 @@ display_name = "My SDK"
 default_template = "default"
 # analysis_plugin = "mysdk"          # id of the full report's capture spec and report plugin (default: name)
 # evaluation_criteria = "skills"     # path in the SDK source to evaluation criteria for the full report
+# template_evaluation_tasks = { stats = "federated-statistics" }  # report task by template name
 
 [source]
 type = "repo"
@@ -122,6 +123,9 @@ finishes. It must write `/logs/verifier/reward.json`:
 ```
 
 - Use 0/1 values. `reward` is the overall pass, normally all checks passing.
+- Report `source_unmodified` if the verifier checks whether the agent left the
+  starting project unchanged. The full report shows input edits and uses the
+  verifier's verdict to decide whether those edits fail the trial.
 - Every key becomes a report row, labelled by the plugin.
 - Read per-task settings from `/tests/task_checks.json`.
 - Check what the agent produced (files, logs, outputs), not what it said.

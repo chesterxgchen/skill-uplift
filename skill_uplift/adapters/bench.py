@@ -59,7 +59,7 @@ from skill_uplift.analysis.harness.sdks.capture_spec import resolve_capture_spec
 from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_output_roots
 from skill_uplift.analysis.harness.timing import LifecycleEpochs, finalize_timing
 from skill_uplift.loaders.harbor import rewards_valid
-from skill_uplift.sdk import CACHE_DIR, load_profile
+from skill_uplift.sdk import CACHE_DIR, Profile, load_profile
 
 VERIFIER_CHECKS_SCRIPT = Path(__file__).with_name("verifier_checks.py")
 
@@ -357,6 +357,8 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
     evidence = _unlinked_path(trial_dir, "verifier/evidence")
     source = task_dir / "environment" / "source"
     before, after, input_after = scratch / "before", scratch / "after", scratch / "input_after"
+    legacy = scratch / "legacy-stats-output"
+    _remove(legacy)  # this scratch directory is reused by later attempts
     for folder in (before, after, input_after):
         shutil.rmtree(folder, ignore_errors=True)
         if source.is_dir():
@@ -403,8 +405,7 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
             path for path in sorted(evidence.glob("stats-output-*.json")) if not path.is_symlink() and path.is_file()
         ]
         if stats_files:
-            legacy = scratch / "legacy-stats-output"
-            legacy.mkdir(parents=True, exist_ok=True)
+            legacy.mkdir(parents=True)
             for path in stats_files:
                 shutil.copy2(path, legacy / path.name)
             runtime_sources.append(("stats-output", legacy))
@@ -481,6 +482,16 @@ def arm_trials(run_dir: Path, arm: str) -> list[Path]:
     return sorted(trials, key=lambda t: (started(t), t.name))
 
 
+def _verifier_source_policy(rewards: dict, valid: bool) -> tuple[str, str]:
+    if not valid:
+        return "not_captured", "Harbor did not record a valid verifier score."
+    if rewards.get("source_unmodified") == 1:
+        return "pass", "The task verifier found the starting project unchanged."
+    if "source_unmodified" not in rewards or rewards.get("reward") == 1:
+        return "not_required", "The task verifier's verdict governs changes to the starting project."
+    return "fail", "The task verifier rejected changes to the starting project."
+
+
 def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, sdk: str, identity: dict) -> dict:
     mode = entry["mode"]
     arm = ARM_FOR_MODE[mode]
@@ -495,6 +506,8 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
         return {"mode": mode, "trial": None}
     trial = trials[attempt]
     result = _load(trial / "result.json", {}) or {}
+    rewards = (result.get("verifier_result") or {}).get("rewards") or {}
+    reward_valid = rewards_valid(result)
     _write(record_dir / "sdk_wheel_metadata.json", identity)
     staged_rules = result_root / "_criteria" / "evaluation_rules"
     if staged_rules.is_dir():
@@ -557,6 +570,7 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
             workspace_delta_manifest_path=record_dir / "workspace_delta_manifest.json",
             input_delta_manifest_path=record_dir / "input_delta_manifest.json",
             prompt_path=record_dir / "prompt.txt",
+            source_input_policy=_verifier_source_policy(rewards, reward_valid),
             **common,
         )
     )
@@ -588,8 +602,8 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
         record_dir / "harbor_source.json",
         {
             "trial_dir": str(trial),
-            "harbor_rewards": (result.get("verifier_result") or {}).get("rewards"),
-            "harbor_reward_valid": rewards_valid(result),
+            "harbor_rewards": rewards,
+            "harbor_reward_valid": reward_valid,
             "harbor_exception": (exception or {}).get("exception_type"),
             **event_info,
         },
@@ -612,14 +626,15 @@ def has_agent_events(run_dir: Path) -> bool:
     return True
 
 
-def _stage_evaluation_criteria(lock: dict, sdk: str | None, result_root: Path) -> dict | None:
+def _stage_evaluation_criteria(
+    profile: Profile | None, lock: dict, sdk: str | None, result_root: Path
+) -> dict | None:
     """Stage the SDK's evaluation criteria (e.g. NVFLARE's skill evals) for the report.
 
     The SDK profile names them with `evaluation_criteria` (a path in the SDK
     source); agent-skills-bench's own staging converts and validates them.
     """
-    profile = load_profile(lock["sdk"]) if lock.get("sdk") else None
-    relative = getattr(profile, "evaluation_criteria", None)
+    relative = profile.evaluation_criteria if profile else None
     commit = (lock.get("source") or {}).get("commit")
     if not (profile and relative and commit and sdk):
         return None
@@ -657,6 +672,10 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         raise SystemExit(f"The report directory cannot contain the run directory: {result_root}")
     task_input = _load(run_dir / "task_input.json", {}) or {}
     lock = _load(run_dir / "sdk.lock.json", {}) or {}
+    profile = load_profile(lock["sdk"]) if lock.get("sdk") else None
+    evaluation_task = task_input.get("evaluation_task")
+    if not evaluation_task and profile is not None:
+        evaluation_task = profile.template_evaluation_tasks.get(task_input.get("template"))
     task_dir = run_dir / "task" / task_input.get("name", "")
     if not (task_dir / "instruction.md").is_file():
         raise SystemExit(f"{run_dir} has no generated task (task/<name>/instruction.md)")
@@ -684,10 +703,10 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         result_root=result_root,
         agent=agent,
         model=model or None,
-        workflow=task_input.get("workflow"),
+        workflow=task_input.get("workflow") or evaluation_task,
         repeats=attempts,
     )
-    compilation = pair_compilation_from_options(options)
+    compilation = pair_compilation_from_options(options, evaluation_task=evaluation_task)
     for entry in compilation.run_plan.get("entries", []):
         entry["acceptance_checks"] = {"script": str(VERIFIER_CHECKS_SCRIPT), "timeout_seconds": 60}
     _write(result_root / "scenario.json", compilation.scenario)
@@ -704,7 +723,7 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
         "report_plugin_id": sdk,
         "capture_spec_version": "1",
     }
-    criteria = _stage_evaluation_criteria(lock, sdk, result_root)
+    criteria = _stage_evaluation_criteria(profile, lock, sdk, result_root)
     write_root_descriptor(result_root, {**identity, **({"evaluation_criteria": criteria} if criteria else {})})
     write_host_environment(result_root)
     for entry in compilation.run_plan.get("entries", []):

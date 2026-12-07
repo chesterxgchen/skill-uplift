@@ -212,7 +212,7 @@ directly. agent-skills-bench solved this with a common evidence structure (a
 result root: run plan plus one record folder per run), producers that write
 it, and consumers that read it: an SDK-neutral report engine plus an SDK
 report plugin selected by the id recorded in the run. skill-uplift keeps that
-design and its code (`skill_uplift/analysis/`, copied with path changes only),
+design and its code (`skill_uplift/analysis/`, adapted for Harbor records),
 and adds one producer: an adapter that writes a Harbor run as a result root.
 The adapter knows Harbor's layout and each agent's event format, not any
 SDK; SDK-specific capture and interpretation come from the plugin named by the

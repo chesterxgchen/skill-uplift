@@ -68,6 +68,7 @@ class AgentRecordSynthesisInputs:
     input_delta_manifest_path: Path | None = None
     prompt_path: Path | None = None
     agent_model_source: str = "adapter_default"
+    source_input_policy: tuple[str, str] | None = None  # status and reason from an external verifier
 
 
 def apply_record_runtime_fields(
@@ -692,26 +693,32 @@ def synthesize_agent_record(inputs: AgentRecordSynthesisInputs) -> None:
                 metrics[f"source_input_delta_{key}"] = input_delta[key]
                 if key in input_delta_aliases:
                     metrics[f"source_input_delta_{input_delta_aliases[key]}"] = input_delta[key]
-        source_input_violation = bool(input_delta.get("changed_file_count") or input_delta.get("deleted_file_count"))
-        metrics["source_input_immutable_violation"] = 1 if source_input_violation else 0
-        record["source_input_immutable_policy"] = {
-            "status": "fail" if source_input_violation else "pass",
-            "reason": (
+        input_changed = bool(input_delta.get("changed_file_count") or input_delta.get("deleted_file_count"))
+        status, reason = inputs.source_input_policy or (
+            "fail" if input_changed else "pass",
+            (
                 "The immutable input snapshot changed during the agent run."
-                if source_input_violation
+                if input_changed
                 else "The immutable input snapshot was unchanged; conversion output is captured separately from the writable workspace."
             ),
+        )
+        metrics["source_input_immutable_violation"] = int(status == "fail")
+        record["source_input_immutable_policy"] = {
+            "status": status,
+            "reason": reason,
             "scope": str(input_delta.get("workspace_root") or ""),
             "changed_files": input_delta.get("changed_files") or [],
             "deleted_files": input_delta.get("deleted_files") or [],
         }
-        if source_input_violation:
+        if status == "fail":
             record["source_input_immutable_violation"] = {
                 "status": "fail",
-                "reason": "Agent or runtime changed files inside the immutable input snapshot.",
+                "reason": reason if inputs.source_input_policy else "Agent or runtime changed files inside the immutable input snapshot.",
                 "changed_files": input_delta.get("changed_files") or [],
                 "deleted_files": input_delta.get("deleted_files") or [],
             }
+        elif inputs.source_input_policy:
+            record.pop("source_input_immutable_violation", None)
     else:
         record["source_input_immutable_policy"] = {
             "status": "not_captured",

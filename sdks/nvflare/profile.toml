@@ -12,6 +12,9 @@ analysis_plugin = "nvflare"
 # skills carry their own evals (skills/<skill>/evals/evals.json).
 evaluation_criteria = "skills"
 
+[template_evaluation_tasks]
+fedstats = "federated-statistics"
+
 [source]
 # "repo": build from a git checkout at a ref (the checkout is only read, via git archive).
 # "wheels": use prebuilt wheel files and a skills folder (see docs/adding-an-sdk.md).

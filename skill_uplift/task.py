@@ -338,6 +338,8 @@ def materialize(task: TaskInput, prepared_sdk: Path, run_dir: Path) -> tuple[Pat
         "source_files_not_copied": skipped_secrets,
         "source_files_excluded": excluded,
     }
+    if evaluation_task := profile.template_evaluation_tasks.get(template_name):
+        record["evaluation_task"] = evaluation_task
     (run_dir / "task_input.json").write_text(json.dumps(record, indent=2) + "\n")
     lock = json.loads((prepared_sdk / "lock.json").read_text())
     lock["analysis_plugin"] = profile.analysis_plugin
