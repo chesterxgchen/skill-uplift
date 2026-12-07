@@ -258,3 +258,13 @@ def test_a_linked_lock_file_is_refused(tmp_path):
         with run_lock(tmp_path, "x"):
             pass
     assert target.read_text() == "keep"
+
+
+def test_an_explicit_destination_may_not_exist_yet(tmp_path, monkeypatch):
+    from skill_uplift.adapters import bench
+
+    built = []
+    monkeypatch.setattr(bench, "_build_result_root", lambda run, root: built.append(root) or root)
+    destination = tmp_path / "new" / "sub" / "bench"
+    bench.build_result_root(tmp_path / "source", destination)
+    assert built == [destination] and (destination.parent / ".skill-uplift.lock").is_file()

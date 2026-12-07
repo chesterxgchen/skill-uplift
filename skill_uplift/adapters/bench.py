@@ -717,6 +717,7 @@ def build_result_root(run_dir: Path, result_root: Path | None = None) -> Path:
     from skill_uplift.runlock import run_lock
 
     output = result_root if result_root is not None else Path(run_dir) / "bench"
+    output.parent.mkdir(parents=True, exist_ok=True)  # an explicit destination may not exist yet
     with run_lock(output.parent, "rebuilding the full report"):
         return _build_result_root(Path(run_dir), result_root)
 
