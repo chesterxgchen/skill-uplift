@@ -270,21 +270,26 @@ def _split_key(name: str) -> str:
     return lowered
 
 
-def _matches_datasets(entry, expected: dict, tolerance=0.0) -> bool:
-    """A {dataset: value} entry for a site with several datasets: one value per
-    dataset of that site, named by its file (train, valid, ...) or a fixed
-    alias of it (training; validation, val; testing), case-insensitive."""
-    numbers = _numbers(entry)
-    if numbers is None or len(expected) < 2:
+def _matches_datasets(entry, expected: dict, names: list, tolerance=0.0) -> bool:
+    """A {dataset: value} entry for a site with several datasets (names): one
+    value per dataset, named by its file (train, valid, ...) or a fixed alias
+    (training; validation, val; testing), case-insensitive. Each value is
+    checked against its own dataset by name; a dataset whose statistic is
+    undefined (an all-blank column has no mean) may be omitted or left blank."""
+    if not isinstance(entry, dict) or len(names) < 2:
         return False
     key = _split_key
-    if len({_split_key(name) for name in expected}) != len(expected):
+    if len({_split_key(name) for name in names}) != len(names):
         key = str  # two files share an alias group (train.csv and training.csv): exact names only
-    reported = {key(name): value for name, value in numbers.items()}
+    reported = {key(name): value for name, value in entry.items()}
     wanted = {key(name): value for name, value in expected.items()}
-    if len(reported) != len(numbers) or set(reported) != set(wanted):
+    if len(reported) != len(entry) or not set(wanted) <= set(reported) <= {key(name) for name in names}:
         return False
-    return all(abs(float(reported[key]) - wanted[key]) <= tolerance for key in wanted)
+    for name, value in wanted.items():
+        got = reported[name]
+        if not isinstance(got, (int, float)) or isinstance(got, bool) or abs(float(got) - value) > tolerance:
+            return False
+    return True
 
 
 def check_tabular(output: dict, truth: dict) -> dict:
@@ -300,15 +305,18 @@ def check_tabular(output: dict, truth: dict) -> dict:
                 problems.append(f"{feature}.{stat}: missing")
                 continue
             for site, expected in stats[stat].items():
+                # The site's datasets come from the counts, which include a dataset
+                # even when its column is entirely blank (no mean).
+                site_datasets = sorted(stats["by_dataset"]["count"].get(site, {}))
                 if site not in per_site:
                     problems.append(f"{feature}.{stat}.{site}: missing")
                 elif not (
                     # Pooled: one value for the site (with several datasets, not one of many).
                     (
                         _matches(per_site[site], expected, tolerance)
-                        and (len(stats["by_dataset"][stat].get(site, {})) < 2 or len(leaf_values(per_site[site])) == 1)
+                        and (len(site_datasets) < 2 or len(leaf_values(per_site[site])) == 1)
                     )
-                    or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), tolerance)
+                    or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), site_datasets, tolerance)
                 ):
                     problems.append(f"{feature}.{stat}.{site}: {per_site[site]} != {round(expected, 4)}")
     return {"correct": not problems and bool(truth), "problems": problems}
