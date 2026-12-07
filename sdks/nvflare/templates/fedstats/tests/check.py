@@ -13,7 +13,8 @@ Scores the run against ground truth computed from the task's own data:
              feature, per site and Global. Blank cells are skipped, and
              columns with non-numeric values are not checked. Each CSV file
              in a site folder is a dataset (e.g. train, valid); a site with
-             several may report them pooled or per dataset.
+             several may report them pooled or per dataset, under one
+             dataset naming for every feature, statistic, and site.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
              Global whose bin counts match the pixels of the readable images,
@@ -31,6 +32,7 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
 
 import csv
 import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -129,8 +131,10 @@ def tabular_truth() -> dict:
         by_dataset["Global"] = {
             ds: _summary([v for per_dataset in values.values() for v in per_dataset.get(ds, [])]) for ds in datasets
         }
+        # A site whose values are all blank still has a count (0); only its mean is undefined.
         truth[name] = {
-            stat: {site: _summary(v)[stat] for site, v in pooled.items() if v} for stat in ("count", "mean")
+            "count": {site: len(v) for site, v in pooled.items()},
+            "mean": {site: _summary(v)["mean"] for site, v in pooled.items() if v},
         }
         truth[name]["by_dataset"] = {
             stat: {
@@ -246,23 +250,73 @@ def _matches(entry, expected, tolerance=0.0) -> bool:
     return False
 
 
-def _matches_datasets(entry, expected: dict, tolerance=0.0) -> bool:
-    """A {dataset: value} entry matching per-dataset truth, when a site has
-    several datasets. Names are matched when they agree with the file names;
-    otherwise the values must pair up one to one."""
-    if len(expected) < 2 or not isinstance(entry, dict) or len(entry) != len(expected):
+def _numbers(entry) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    numbers = {k: v for k, v in entry.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    return numbers if len(numbers) == len(entry) else None
+
+
+def _dataset_names(truth: dict) -> list[str]:
+    for stats in truth.values():
+        return sorted(stats["by_dataset"]["count"].get("Global", {}))
+    return []
+
+
+def _dataset_mapping(output: dict, truth: dict, datasets: list[str]) -> dict | None:
+    """One mapping from reported dataset names to the data's datasets (file
+    names), used for every feature, statistic, site, and Global.
+
+    The names are used as they are when they match the file names. Otherwise
+    the mapping is the assignment under which the most reported per-dataset
+    values match; each value is then checked under that one mapping, so values
+    cannot be paired differently per statistic or per site.
+    """
+    if len(datasets) < 2:
+        return None
+    entries = []
+    for feature, stats in truth.items():
+        out = output.get(feature)
+        for stat, tolerance in (("count", 0.0), ("mean", MEAN_TOLERANCE)):
+            per_site = out.get(stat) if isinstance(out, dict) else None
+            for site in stats[stat]:
+                numbers = _numbers(per_site.get(site)) if isinstance(per_site, dict) else None
+                if numbers and len(numbers) == len(datasets):
+                    entries.append((numbers, stats["by_dataset"][stat].get(site, {}), tolerance))
+    names = sorted({name for numbers, _, _ in entries for name in numbers})
+    if len(names) != len(datasets):
+        return None
+    if names == datasets:
+        return {name: name for name in names}
+    best, best_score = None, -1
+    for order in itertools.permutations(datasets):
+        mapping = dict(zip(names, order))
+        score = sum(
+            1
+            for numbers, expected, tolerance in entries
+            for name, value in numbers.items()
+            if mapping[name] in expected and abs(float(value) - expected[mapping[name]]) <= tolerance
+        )
+        if score > best_score:
+            best, best_score = mapping, score
+    return best
+
+
+def _matches_datasets(entry, expected: dict, mapping: dict | None, tolerance=0.0) -> bool:
+    """A {dataset: value} entry matching per-dataset truth under the mapping."""
+    numbers = _numbers(entry)
+    if not mapping or numbers is None or set(numbers) != set(mapping):
         return False
-    numbers = {key: value for key, value in entry.items() if isinstance(value, (int, float)) and not isinstance(value, bool)}
-    if len(numbers) != len(expected):
-        return False
-    if set(numbers) == set(expected):
-        return all(abs(float(numbers[key]) - expected[key]) <= tolerance for key in expected)
-    got, want = sorted(float(v) for v in numbers.values()), sorted(expected.values())
-    return all(abs(g - w) <= tolerance for g, w in zip(got, want))
+    return all(
+        mapping[name] in expected and abs(float(value) - expected[mapping[name]]) <= tolerance
+        for name, value in numbers.items()
+    )
 
 
 def check_tabular(output: dict, truth: dict) -> dict:
     problems = []
+    datasets = _dataset_names(truth)
+    mapping = _dataset_mapping(output, truth, datasets)
     for feature, stats in truth.items():
         out = output.get(feature)
         if not isinstance(out, dict):
@@ -277,8 +331,9 @@ def check_tabular(output: dict, truth: dict) -> dict:
                 if site not in per_site:
                     problems.append(f"{feature}.{stat}.{site}: missing")
                 elif not (
-                    _matches(per_site[site], expected, tolerance)
-                    or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), tolerance)
+                    # Pooled: one value for the site (with several datasets, not one of many).
+                    (_matches(per_site[site], expected, tolerance) and (len(datasets) < 2 or len(leaf_values(per_site[site])) == 1))
+                    or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), mapping, tolerance)
                 ):
                     problems.append(f"{feature}.{stat}.{site}: {per_site[site]} != {round(expected, 4)}")
     return {"correct": not problems and bool(truth), "problems": problems}
