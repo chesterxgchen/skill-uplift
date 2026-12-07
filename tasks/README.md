@@ -24,7 +24,7 @@ tasks/<sdk>/<task>/
 | `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | SST-2 sentiment classifier with the Hugging Face Trainer, with prepared data (downloads a small public model; needs internet) | same as `convert-pytorch` |
 | `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/data.csv` with a header row | source and data unmodified, `job.py` created, statistics JSON written, count and mean per numeric feature, per site and Global, match the data |
 | `nvflare/fedstats-tabular-no-header` | `nvflare-fed-stats` | `fedstats` | the same data without a header row; `README.md` lists the columns | same, with the README's column names |
-| `nvflare/fedstats-tabular-v2` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/{train,valid}.csv` with a header row | same; each file is a dataset, and statistics may be pooled per site or per dataset (one dataset naming throughout) |
+| `nvflare/fedstats-tabular-v2` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/{train,valid}.csv` with a header row | same; each file is a dataset, and statistics may be pooled per site or per dataset, named by file (`train`, `valid`) |
 | `nvflare/fedstats-tabular-no-header-v2` | `nvflare-fed-stats` | `fedstats` | the v2 data without a header row; `README.md` lists the columns | same as `fedstats-tabular-v2`, with the README's column names |
 | `nvflare/fedstats-image` | `nvflare-fed-stats` | `fedstats` | 8-bit grayscale PNGs, `site-1..3/` (450, 350, 200 images), generated at image build by the seeded generator in `source/` | same, with the count of readable images per site and Global, and a histogram per site and Global |
 
