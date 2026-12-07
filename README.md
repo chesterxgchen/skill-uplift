@@ -104,14 +104,15 @@ The first run builds the SDK from its source (NVFLARE: `~/projects/NVFlare` at
 There are two ways to say what to run.
 
 **1. A task in the catalog**, for tasks you run repeatedly. The catalog has
-one task per NVFLARE workflow skill (Auto-FL tasks are not included yet):
+tasks for each NVFLARE workflow skill (Auto-FL tasks are not included yet):
 
 | Task | Skill under test |
 |---|---|
 | `tasks/nvflare/convert-pytorch` | `nvflare-convert-pytorch` |
+| `tasks/nvflare/convert-pytorch-custom-aggregator` | `nvflare-convert-pytorch` (with a custom aggregator) |
 | `tasks/nvflare/convert-lightning` | `nvflare-convert-lightning` |
 | `tasks/nvflare/convert-huggingface` | `nvflare-convert-huggingface` |
-| `tasks/nvflare/fedstats-tabular` | `nvflare-fed-stats` (tabular data) |
+| `tasks/nvflare/fedstats-tabular`, `-no-header`, `-v2`, `-no-header-v2` | `nvflare-fed-stats` (tabular data: with or without a header, one file or train/valid per site) |
 | `tasks/nvflare/fedstats-image` | `nvflare-fed-stats` (image data) |
 
 A task is a small folder under `tasks/<sdk>/` (see [tasks/README.md](tasks/README.md)):
@@ -120,17 +121,19 @@ A task is a small folder under `tasks/<sdk>/` (see [tasks/README.md](tasks/READM
 tasks/nvflare/convert-pytorch/
 ├── task.toml      which SDK, where the starting project is, check settings
 ├── prompt.md      the prompt, given to the agent as written
+├── source/        the starting project (code and data)
 └── tests/         optional extra checks for this task
 ```
 
 ```toml
 # tasks/nvflare/convert-pytorch/task.toml
 sdk = "nvflare"
-source = { sdk_path = "examples/hello-world/agent-skills/pytorch-conversion/source" }  # or: source = "./my-project"
+source = "./source"            # or: source = { sdk_path = "examples/…" } for a project in the SDK
+setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu"
 
 [checks]
-sites = 2
-rounds = 2
+sites = 3
+rounds = 3
 ```
 
 **2. Ad hoc with `pair`**, for trying a prompt on a project without creating a

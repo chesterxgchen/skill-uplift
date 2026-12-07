@@ -1,0 +1,14 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-fed-stats
+sdk = "nvflare"
+template = "fedstats"
+description = "Federated statistics over 3 sites of headered patient CSV data (one data.csv per site)."
+
+# Starting project: flare_test/tabular_with_header: site-1..3/data.csv with a header row.
+source = "./source"
+
+[checks]
+kind = "tabular"
+data_dir = "."
+sites = 3
+csv_format = "header"

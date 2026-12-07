@@ -1,0 +1,22 @@
+{
+  "dataset": "TDC AMES",
+  "task": "Binary mutagenicity prediction from molecular SMILES",
+  "source": "Therapeutics Data Commons, tdc.single_pred.Tox(name='AMES')",
+  "split_method": "scaffold",
+  "seed": 42,
+  "counts": {
+    "train": 5822,
+    "valid": 727,
+    "test": 729
+  },
+  "positive_counts": {
+    "train": 3105,
+    "valid": 425,
+    "test": 444
+  },
+  "positive_rates": {
+    "train": 0.5333218825145998,
+    "valid": 0.5845942228335625,
+    "test": 0.6090534979423868
+  }
+}
