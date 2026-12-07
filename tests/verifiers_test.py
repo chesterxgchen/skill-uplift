@@ -339,3 +339,24 @@ def test_split_files_sharing_an_alias_need_exact_names(tmp_path):
         {s: {"train": 1.0, "training": 6.0} for s in ("site-1", "site-2")} | {"Global": {"train": 1.0, "training": 6.0}},
     )
     assert check.check_tabular(exact, truth)["correct"]
+
+
+@pytest.mark.parametrize("train_epochs, validate_epochs, ok", [("1", "3", False), ("3", "1", True)])
+def test_epochs_come_from_the_training_task_executor(train, tmp_path, train_epochs, validate_epochs, ok):
+    train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
+    _config_with(tmp_path, {"components": [], "workflows": [{"id": "w", "args": {"train_task_name": "train"}}]})
+    _client_config(
+        tmp_path,
+        "site-1",
+        {
+            "executors": [
+                {"tasks": ["train"], "executor": {"args": {"task_script_path": "train_client.py"}}},
+                {"tasks": ["validate"], "executor": {"args": {"task_script_path": "validate_client.py"}}},
+            ]
+        },
+    )
+    custom = tmp_path / "site-1" / "simulate_job" / "app_site-1" / "custom"
+    custom.mkdir(parents=True)
+    for name, epochs in (("train_client.py", train_epochs), ("validate_client.py", validate_epochs)):
+        (custom / name).write_text(f'import argparse\np = argparse.ArgumentParser()\np.add_argument("--epochs", default={epochs})\n')
+    assert train.local_epochs(tmp_path)["matches"] is ok

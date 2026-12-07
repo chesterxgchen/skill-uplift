@@ -13,7 +13,7 @@ Scores the run and snapshots evidence for the skill-uplift report:
   "Aggregator"), and a workflow in the server configuration binds it as its
   aggregator (an aggregator-named argument, resolved through component ids),
   matched as module.Class.
-- local_epochs (only with local_epochs = E): every site's client in the
+- local_epochs (only with local_epochs = E): every site's training executor in the
   completed simulation was configured for E local epochs per round (script
   arguments, read as a command line where the last --epochs wins, or
   epoch-named settings in its client configuration; if none are set there,
@@ -351,15 +351,52 @@ def entry_point_default(site_dir: Path, scripts: list[str]) -> float | None:
     return value
 
 
-def local_epochs(sim_root: Path) -> dict:
-    """The local epoch count each site's client ran with in this simulation.
+def training_task_names(sim_root: Path) -> set:
+    """Task names the simulation's workflows train with (train_task_name and the
+    like); "train" when the server configuration names none."""
+    names = set()
+    for path in sorted((sim_root / "server").rglob("config_fed_server.json")):
+        try:
+            config = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        workflows = config.get("workflows") if isinstance(config, dict) else None
+        for workflow in workflows if isinstance(workflows, list) else []:
+            args = workflow.get("args") if isinstance(workflow, dict) else None
+            for key, value in (args if isinstance(args, dict) else {}).items():
+                if "train" in str(key).lower() and "task" in str(key).lower() and isinstance(value, str):
+                    names.add(value)
+    return names or {"train"}
 
-    From the site's client configuration: script arguments (read as a command
-    line) or epoch-named settings. When the configuration sets none, the
-    default of the epoch argument in the training script it runs, read from
-    the simulation's copy of the job code. Nothing else in the agent's code
-    (helpers, docstrings, constants) is read.
+
+def training_executor_config(config: dict, task_names: set) -> object:
+    """The part of a client configuration that runs the training task: the
+    executors whose tasks include it (or "*"), plus components they reference
+    by id. Executors for other tasks (e.g. validation) are left out."""
+    executors = config.get("executors")
+    if not isinstance(executors, list):
+        return config
+    selected = [
+        e
+        for e in executors
+        if isinstance(e, dict) and ("tasks" not in e or {"*", *task_names} & set(e.get("tasks") or []))
+    ]
+    components = {c.get("id"): c for c in config.get("components") or [] if isinstance(c, dict)}
+    referenced = [components[v] for v in set(_strings(selected)) if v in components]
+    return selected + referenced
+
+
+def local_epochs(sim_root: Path) -> dict:
+    """The local epoch count each site's client trains with in this simulation.
+
+    From the executor bound to the training task in the site's client
+    configuration: script arguments (read as a command line) or epoch-named
+    settings. When those set none, the default of the epoch argument in the
+    training script that executor runs, read from the simulation's copy of the
+    job code. Nothing else in the agent's code (helpers, docstrings, constants)
+    is read.
     """
+    task_names = training_task_names(sim_root)
     per_site, sources = {}, {}
     for site in EXPECTED_SITES:
         values, scripts = [], []
@@ -368,8 +405,9 @@ def local_epochs(sim_root: Path) -> dict:
                 config = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            values += _epoch_values_in_config(config)
-            scripts += _script_paths(config)
+            training = training_executor_config(config, task_names) if isinstance(config, dict) else config
+            values += _epoch_values_in_config(training)
+            scripts += _script_paths(training)
         sources[site] = "client configuration"
         if not values:
             default = entry_point_default(sim_root / site, scripts)
@@ -378,7 +416,7 @@ def local_epochs(sim_root: Path) -> dict:
         per_site[site] = sorted(set(values))
     ok = all(values and all(v == EXPECTED_LOCAL_EPOCHS for v in values) for values in per_site.values())
     source = next(iter(set(sources.values()))) if len(set(sources.values())) == 1 else "mixed"
-    return {"per_site": per_site, "source": source, "matches": ok}
+    return {"per_site": per_site, "source": source, "matches": ok, "training_tasks": sorted(task_names)}
 
 
 def copy_evidence(delta: dict, simulations: list[dict]) -> None:
