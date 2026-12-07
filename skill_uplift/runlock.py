@@ -37,8 +37,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 LOCK_FILE = ".skill-uplift.lock"
-_holding = threading.local()  # run folders whose lock this thread holds
+_holding = threading.local()  # identities (device, inode) of the run folders whose lock this thread holds
 RUN_MARKER = "task_input.json"  # a skill-uplift run folder: written when its task is generated
+
+
+def _run_identity(run_dir: Path) -> tuple[int, int]:
+    """A run folder's filesystem identity: every spelling of it (run/ and RUN/ on a
+    case-insensitive filesystem, a link to it) is the same run for the lock."""
+    info = os.stat(run_dir)
+    return info.st_dev, info.st_ino
 
 
 @contextmanager
@@ -56,11 +63,12 @@ def run_lock(run_dir: Path, purpose: str):
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{purpose}, pid {os.getpid()}".encode(), 0)
         held = _held_runs()
-        held.add(key)
+        identity = _run_identity(key)
+        held.add(identity)
         try:
             yield
         finally:
-            held.discard(key)
+            held.discard(identity)
             os.ftruncate(fd, 0)
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
@@ -95,7 +103,7 @@ def managed_run_dirs(path: Path) -> list[Path]:
     for candidate in (path.parent.resolve() / path.name, path.resolve()):
         for folder in (candidate, *candidate.parents):
             if (folder.parent / RUN_MARKER).is_file() and _is_named(folder, "bench"):
-                if folder.parent not in runs:
+                if not any(_same_entry(folder.parent, run) for run in runs):
                     runs.append(folder.parent)
                 break
     return runs
@@ -186,7 +194,7 @@ def assert_may_write(path: Path) -> None:
     never for a lock file."""
     refuse_lock_file(path)
     for run in managed_run_dirs(path):
-        if str(run) not in _held_runs():
+        if _run_identity(run) not in _held_runs():
             raise UnlockedWrite(
                 f"Refusing to write {path} without the run lock of {run}: hold skill_uplift.runlock.run_lock "
                 "(bin/run.sh, skill_uplift report, and bin/diagnose.sh do)"
@@ -196,17 +204,19 @@ def assert_may_write(path: Path) -> None:
 @contextmanager
 def command_lock(values, purpose: str):
     """For a copied standalone command: hold the lock of every run whose
-    RUN/bench/ any of its path arguments points into (each run once). Only
+    RUN/bench/ any of its path arguments points into (each run once, however it
+    is spelled). Only
     Path values count (argparse type=Path), never subcommands or other strings."""
     from contextlib import ExitStack
 
-    runs = []
+    runs = {}
     for value in values:
         if isinstance(value, Path):
-            runs += [run for run in managed_run_dirs(value) if run not in runs]
+            for run in managed_run_dirs(value):
+                runs.setdefault(_run_identity(run), run)
     with ExitStack() as stack:
-        for run in sorted(runs):
-            stack.enter_context(run_lock(run, purpose))
+        for identity in sorted(runs):
+            stack.enter_context(run_lock(runs[identity], purpose))
         yield
 
 
@@ -218,8 +228,9 @@ def _unlink_link(path: Path) -> None:
 def write_report_file(path: Path, text: str) -> None:
     """Write a generated report file: lock-checked for every run the path can
     reach, never written through a link, and replaced atomically (os.replace
-    swaps a link at the name for the new file only once it is complete) from a temp file created exclusively in the same folder (an
-    existing file keeps its mode and group; a new one follows the umask)."""
+    swaps a link at the name for the new file only once it is complete) from a
+    temp file created exclusively in the same folder (an existing file keeps its
+    mode and group; a new one follows the umask)."""
     path = Path(path)
     assert_may_write(path)
     path.parent.mkdir(parents=True, exist_ok=True)
