@@ -632,8 +632,10 @@ def _fake_diagnose_env(monkeypatch, outcome_rca, outcome_code):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test-token-0123456789")
     monkeypatch.setattr(diagnostics, "ensure_investigator_image", lambda agent: "img")
     monkeypatch.setattr(rca, "resolve_invoker", lambda *a, **k: ("claude", lambda prompt, cwd: ""))
-    monkeypatch.setattr(diagnostics, "run_root_cause_analysis", lambda *a: outcome_rca)
-    monkeypatch.setattr(diagnostics, "run_code_quality_evaluation", lambda *a: outcome_code)
+    if outcome_rca is not None:
+        monkeypatch.setattr(diagnostics, "run_root_cause_analysis", lambda *a: outcome_rca)
+    if outcome_code is not None:
+        monkeypatch.setattr(diagnostics, "run_code_quality_evaluation", lambda *a: outcome_code)
     return diagnostics
 
 
@@ -704,3 +706,95 @@ def test_staged_evidence_is_readable_by_the_container_user_but_private_on_the_ho
     finally:
         _remove_staged_copy(staged)
     assert not staged.parent.exists()
+
+
+def test_provider_errors_never_persist_or_print_the_key(run_dir: Path, monkeypatch):
+    token = "sk-ant-oat-test-token-0123456789"
+    diagnostics = _fake_diagnose_env(monkeypatch, None, None)
+    monkeypatch.setattr(diagnostics, "run_root_cause_analysis", lambda *a: (_ for _ in ()).throw(RuntimeError(f"401 for key {token}")))
+    build_result_root(run_dir)
+    with pytest.raises(SystemExit) as raised:
+        diagnostics.diagnose(run_dir)
+    assert token not in str(raised.value) and "[REDACTED]" in str(raised.value)
+    status = (run_dir / "bench" / "diagnostics_status.json").read_text()
+    assert token not in status and json.loads(status)["status"] == "failed"
+
+
+def test_an_evaluation_without_usable_verdicts_or_a_failed_render_is_not_done(run_dir: Path, monkeypatch):
+    from skill_uplift.analysis.harness.host import runner
+
+    diagnostics = _fake_diagnose_env(monkeypatch, {"investigated": [], "failed": []}, {"evaluated": [], "failed": ["with_skills: the evaluator returned no usable verdicts"]})
+    build_result_root(run_dir)
+    with pytest.raises(SystemExit, match="no usable verdicts"):
+        diagnostics.diagnose(run_dir)
+    diagnostics = _fake_diagnose_env(monkeypatch, {"investigated": [], "failed": []}, {"evaluated": [], "failed": []})
+    monkeypatch.setattr(runner, "write_benchmark_reports", lambda root, **k: {"metrics": 1})
+    with pytest.raises(SystemExit, match="report rendering failed"):
+        diagnostics.diagnose(run_dir)
+    assert json.loads((run_dir / "bench" / "diagnostics_status.json").read_text())["status"] == "failed"
+
+
+def test_no_usable_verdicts_counts_as_a_failed_evaluation(run_dir: Path, monkeypatch):
+    from skill_uplift import diagnostics
+    from skill_uplift.analysis.harness import code_eval
+    from skill_uplift.analysis.harness.sdks import report_registry
+
+    root = build_result_root(run_dir)
+
+    class Plugin:
+        def code_quality_criteria(self, run):
+            return [{"key": "k", "label": "K"}]
+
+    monkeypatch.setattr(report_registry, "resolve_from_result_root", lambda root: Plugin())
+    monkeypatch.setattr(code_eval, "evaluate_code_quality", lambda *a, **k: None)
+    outcome = diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
+    assert outcome["failed"] and all("no usable verdicts" in f for f in outcome["failed"])
+
+
+def test_rca_output_is_never_written_through_a_link(tmp_path: Path):
+    from skill_uplift.analysis.harness import rca
+
+    mode_dir = tmp_path / "mode"
+    mode_dir.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (mode_dir / "rca").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="symlink"):
+        rca._rca_dir(mode_dir)
+    (mode_dir / "rca").unlink()
+    target = tmp_path / "target.md"
+    target.write_text("keep")
+    link = rca._rca_dir(mode_dir) / "rca_report_tokens.md"
+    link.symlink_to(target)
+    rca._drop_link(link).write_text("new")
+    assert target.read_text() == "keep" and not link.is_symlink()
+
+
+def test_changed_evidence_drops_earlier_diagnostics(run_dir: Path):
+    root = build_result_root(run_dir)
+    record = Path(json.loads((root / "run_plan.json").read_text())["entries"][1]["record_dir"])
+    (root / record / "rca").mkdir()
+    (root / record / "rca" / "rca_report_tokens.md").write_text("old")
+    (root / "diagnostics_status.json").write_text('{"status": "done"}')
+    trial = run_dir / "with_skills" / "task__abc"
+    result = json.loads((trial / "result.json").read_text())
+    result["verifier_result"]["rewards"]["reward"] = 0  # the trial's outcome changed
+    (trial / "result.json").write_text(json.dumps(result))
+    build_result_root(run_dir)
+    assert not (root / record / "rca").exists() and not (root / "diagnostics_status.json").exists()
+
+
+def test_a_failed_rebuild_keeps_the_saved_diagnostics(run_dir: Path, monkeypatch):
+    from skill_uplift.adapters import bench
+
+    root = build_result_root(run_dir)
+    record = Path(json.loads((root / "run_plan.json").read_text())["entries"][0]["record_dir"])
+    (root / record / "rca").mkdir()
+    (root / record / "rca" / "rca_report_tokens.md").write_text("saved")
+    monkeypatch.setattr(bench, "write_record", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("malformed trial")))
+    with pytest.raises(RuntimeError, match="malformed trial"):
+        build_result_root(run_dir)
+    assert (root / record / "rca" / "rca_report_tokens.md").read_text() == "saved"
+    monkeypatch.undo()
+    build_result_root(run_dir)  # the next rebuild still has them
+    assert (root / record / "rca" / "rca_report_tokens.md").read_text() == "saved"

@@ -86,10 +86,15 @@ def ensure_investigator_image(agent: str) -> str:
 
 def _write_status(result_root: Path, payload: dict) -> None:
     """Write diagnostics_status.json without following a link planted at that path."""
+    import tempfile
+
     target = result_root / STATUS_FILE
-    tmp = target.with_name(f".{STATUS_FILE}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(payload) + "\n")
-    os.replace(tmp, target)  # replaces a link itself, never writes through it
+    # mkstemp creates the temp file exclusively (O_EXCL), so a planted link is never
+    # followed; os.replace then replaces any link at the target instead of writing through it.
+    fd, tmp = tempfile.mkstemp(prefix=f".{STATUS_FILE}.", suffix=".tmp", dir=result_root)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(json.dumps(payload) + "\n")
+    os.replace(tmp, target)
 
 
 def _result_root(run_dir: Path) -> Path:
@@ -155,15 +160,34 @@ def run_code_quality_evaluation(result_root: Path, invoker, agent: str) -> dict:
                 result_root, mode, invoker, criteria, agent_name=agent, task=str(bundle.get("evaluation_task") or "")
             ):
                 outcome["evaluated"].append(mode)
+            else:  # criteria were given, so no assessment means no usable verdicts
+                outcome["failed"].append(f"{mode}: the evaluator returned no usable verdicts")
         except Exception as exc:
             outcome["failed"].append(f"{mode}: {type(exc).__name__}: {exc}")
     return outcome
 
 
+def _secrets(agent: str) -> list[str]:
+    return [os.environ[name] for name in CREDENTIAL_ENV[agent] if len(os.environ.get(name, "")) >= 16]
+
+
+def redact(value, agent: str):
+    """The value with the investigator's credential values replaced (strings, lists, dicts)."""
+    if isinstance(value, str):
+        for secret in _secrets(agent):
+            value = value.replace(secret, "[REDACTED]")
+        return value
+    if isinstance(value, list):
+        return [redact(item, agent) for item in value]
+    if isinstance(value, dict):
+        return {key: redact(item, agent) for key, item in value.items()}
+    return value
+
+
 def redact_credentials(result_root: Path, agent: str) -> int:
     """Replace the investigator's credential values in every diagnostics output
     (RCA trails and reports, code-quality assessments, logs); returns the files changed."""
-    secrets = [os.environ[name] for name in CREDENTIAL_ENV[agent] if len(os.environ.get(name, "")) >= 16]
+    secrets = _secrets(agent)
     changed = 0
     for path in result_root.rglob("*"):
         rel = path.relative_to(result_root)
@@ -200,8 +224,19 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
             "Run bin/diagnose.sh, which discovers them as bin/run.sh does."
         )
     result_root = _result_root(Path(run_dir).resolve())
-    _write_status(result_root, {"status": "running", "agent": agent})
+
+    def status(state: str, **extra) -> None:
+        # Provider errors can echo request details; nothing persisted or printed keeps the key.
+        _write_status(result_root, redact({**result, **extra, "status": state}, agent))
+
+    def fail(message: str):
+        redact_credentials(result_root, agent)
+        status("failed", error=message)
+        write_benchmark_reports(result_root)  # rendered with the DIAGNOSTICS FAILED state
+        raise SystemExit(redact(f"Diagnostics failed: {message}", agent))
+
     result = {"agent": agent}
+    status("running")
     try:
         ensure_investigator_image(agent)
         # The copied code picks the investigator by this variable (else the first built image).
@@ -211,19 +246,16 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
         )
         result["root_cause_analysis"] = run_root_cause_analysis(result_root, invoker, agent)
         result["code_quality"] = run_code_quality_evaluation(result_root, invoker, agent)
-    except BaseException as exc:
-        redact_credentials(result_root, agent)
-        _write_status(result_root, {**result, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
-        write_benchmark_reports(result_root)
-        raise
+    except Exception as exc:
+        fail(f"{type(exc).__name__}: {exc}")
     result["redacted_files"] = redact_credentials(result_root, agent)
     failures = result["root_cause_analysis"]["failed"] + result["code_quality"]["failed"]
     if failures:
-        _write_status(result_root, {**result, "status": "failed", "error": f"{len(failures)} diagnostic step(s) failed"})
-        write_benchmark_reports(result_root)
-        raise SystemExit("Diagnostics failed:\n  " + "\n  ".join(failures))
-    # Final reports first (rendered as final), then the done signal.
-    _write_status(result_root, {**result, "status": "finalizing"})
-    write_benchmark_reports(result_root)
-    _write_status(result_root, {**result, "status": "done"})
+        fail(f"{len(failures)} diagnostic step(s) failed:\n  " + "\n  ".join(failures))
+    # Final reports first (rendered as final), then the done signal, only if every report rendered.
+    status("finalizing")
+    rendered = write_benchmark_reports(result_root)
+    if any(code != 0 for code in rendered.values()):
+        fail(f"report rendering failed: {rendered}")
+    status("done")
     return result_root

@@ -1241,6 +1241,23 @@ def _synthesis_prompt(seed: dict[str, Any], steps: list[InvestigationStep]) -> s
     )
 
 
+def _rca_dir(mode_dir: Path) -> Path:
+    """skill-uplift: the run's rca/ folder, refused when it is a link (or not a
+    folder), so investigation output is never written through a planted link."""
+    rca_dir = mode_dir / "rca"
+    if rca_dir.is_symlink() or (rca_dir.exists() and not rca_dir.is_dir()):
+        raise RuntimeError(f"Refusing to write RCA output through a symlink or non-folder: {rca_dir}")
+    rca_dir.mkdir(parents=True, exist_ok=True)
+    return rca_dir
+
+
+def _drop_link(path: Path) -> Path:
+    """Remove a link planted at an output path so writing creates a regular file."""
+    if path.is_symlink():
+        path.unlink()
+    return path
+
+
 def _topic_slug(topic: Any) -> str:
     """Filename-safe topic component (topics can flow back in from persisted trails)."""
 
@@ -1293,10 +1310,9 @@ def load_investigation_trail(mode_dir: Path, topic: str) -> tuple[dict[str, Any]
 def _write_rca_report(
     mode_dir: Path, seed: dict[str, Any], steps: list[InvestigationStep], report_markdown: str, agent_name: str
 ) -> Path:
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True, exist_ok=True)
+    rca_dir = _rca_dir(mode_dir)
     topic_slug = _topic_slug(seed["topic"])
-    report_path = rca_dir / f"rca_report_{topic_slug}.md"
+    report_path = _drop_link(rca_dir / f"rca_report_{topic_slug}.md")
     conclusion = next((step.conclusion for step in reversed(steps) if step.conclusion), "")
     header = (
         f"**{seed['headline']}** — investigated by `{agent_name}` over {len(steps)} question(s); "
@@ -1372,10 +1388,9 @@ def run_investigation(
         return None
     max_steps = max(1, min(int(max_steps), MAX_INVESTIGATION_STEPS_CAP))
     mode_dir = _contained_mode_dir(result_root, Path(seed["mode_dir"]))
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True, exist_ok=True)
-    trail_path = rca_dir / f"investigation_{_topic_slug(seed['topic'])}.jsonl"
-    partial_path = trail_path.with_name(trail_path.name + ".partial")
+    rca_dir = _rca_dir(mode_dir)
+    trail_path = _drop_link(rca_dir / f"investigation_{_topic_slug(seed['topic'])}.jsonl")
+    partial_path = _drop_link(trail_path.with_name(trail_path.name + ".partial"))
     steps: list[InvestigationStep] = []
     question = str(seed["seed_question"])
     asked = {question}
