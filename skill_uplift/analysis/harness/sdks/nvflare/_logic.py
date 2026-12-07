@@ -3058,10 +3058,20 @@ def _artifact_matches_fedstats_output_path(label: str, output_path: str) -> bool
 def _captured_federated_statistics_artifact(run: dict[str, Any]) -> str:
     artifacts = _runtime_artifacts(run)
     # Harbor's FedStats verifier saves result JSON separately from simulator logs.
+    stats_output_pattern = r"(?:runtime_artifacts/)?stats-output/[^/]+\.json"
+    verifier_results = []
     for item in artifacts:
         label = _artifact_label(item).replace("\\", "/")
-        if re.fullmatch(r"(?:runtime_artifacts/)?stats-output/[^/]+\.json", label):
-            return label
+        if re.fullmatch(stats_output_pattern, label):
+            verifier_results.append(label)
+    selected = run_workspace_delta(run).get("selected_result_artifact")
+    if isinstance(selected, str) and re.fullmatch(stats_output_pattern, selected):
+        # The selected file may have exceeded the capture budget. Do not cite a
+        # different result when the verifier's selected file is unavailable.
+        selected_path = selected.removeprefix("runtime_artifacts/")
+        return next((label for label in verifier_results if label.removeprefix("runtime_artifacts/") == selected_path), "")
+    if verifier_results:
+        return verifier_results[0] if len(verifier_results) == 1 else ""
     configured_output_paths = _configured_fedstats_output_paths(run)
     for item in artifacts:
         label = _artifact_label(item).replace("\\", "/")

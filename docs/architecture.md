@@ -274,6 +274,11 @@ What the Harbor adapter maps:
 | acceptance checks | `adapters/verifier_checks.py`: the overall verifier reward decides the acceptance check. Component scores explain the result |
 | `benchmark_profile_metadata.json`, `evaluation_rules/` | the SDK's `analysis_plugin` id and its staged `evaluation_criteria` |
 
+A verifier can name its chosen result in `checks.json` as
+`selected_result_artifact`, a path relative to `evidence/runtime/`. The
+adapter keeps that label in the workspace manifest so the report can cite the
+same file the verifier scored.
+
 SDK-specific behavior is selected by the `analysis_plugin` id recorded in the
 run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
 spec and report plugin currently live in

@@ -339,6 +339,21 @@ def _clear_way(root: Path, dst: Path) -> None:
     _remove(dst)
 
 
+def _selected_result_artifact(checks: dict) -> str | None:
+    selected = checks.get("selected_result_artifact")
+    if _safe_rel(selected):
+        return Path(selected).as_posix()
+    # Older FedStats runs saved the same numbered copies but recorded only the
+    # original container path of the selected output in checks.json.
+    best = checks.get("best_output")
+    outputs = checks.get("stats_outputs")
+    if isinstance(best, dict) and best.get("path") and isinstance(outputs, list):
+        for index, output in enumerate(outputs):
+            if isinstance(output, dict) and output.get("path") == best["path"]:
+                return f"stats-output/stats-output-{index}.json"
+    return None
+
+
 def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, record_dir: Path, scratch: Path) -> None:
     """Rebuild the workspace before and after the agent, rooted at the project folder.
 
@@ -404,7 +419,8 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
         stats_files = [
             path for path in sorted(evidence.glob("stats-output-*.json")) if not path.is_symlink() and path.is_file()
         ]
-        if stats_files:
+        # A legacy copy must not overwrite a current verifier artifact.
+        if stats_files and not any(label == "stats-output" for label, _ in runtime_sources):
             legacy.mkdir(parents=True)
             for path in stats_files:
                 shutil.copy2(path, legacy / path.name)
@@ -434,6 +450,7 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
         extra_runtime_artifact_sources=runtime_sources,
         structure_file_names=spec.structure_file_names,
         exclude_source_dirs=[root for _label, root in in_project_runs],
+        selected_result_artifact=_selected_result_artifact(checks),
     )
     input_baseline = record_dir / "input_baseline_manifest.json"
     write_workspace_baseline(before, input_baseline)
