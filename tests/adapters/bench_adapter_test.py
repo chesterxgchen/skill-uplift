@@ -180,8 +180,13 @@ def test_build_result_root_writes_full_report(run_dir: Path):
     assert not (root / "_reconstructed").exists()
 
 
-@pytest.mark.parametrize("legacy_task_input", [False, True])
-def test_fedstats_report_uses_task_type_and_verifier_result(run_dir: Path, legacy_task_input: bool):
+@pytest.mark.parametrize(
+    "selection_metadata,selected_available", [("current", True), ("legacy", True), ("current", False), ("absent", True)]
+)
+def test_fedstats_report_uses_task_type_and_verifier_result(
+    run_dir: Path, selection_metadata: str, selected_available: bool
+):
+    legacy_task_input = selection_metadata == "legacy"
     prepared = run_dir.parent / "prepared"
     (prepared / "skills").mkdir(parents=True)
     (prepared / "lock.json").write_text(json.dumps({"sdk": "nvflare", "skills": []}))
@@ -192,27 +197,61 @@ def test_fedstats_report_uses_task_type_and_verifier_result(run_dir: Path, legac
     if legacy_task_input:
         del metadata["evaluation_task"]
         task_input.write_text(json.dumps(metadata))
+        task_dir = run_dir / "task" / "demo-task"
+        (task_dir / "instruction.md").write_text("Compute federated statistics for the headerless CSVs.")
+        for name in ("site-1", "site-2"):
+            site = task_dir / "environment" / "source" / name
+            site.mkdir()
+            (site / "data.csv").write_text("1,2\n3,4\n")
 
     trial = run_dir / "with_skills" / "task__abc"
     result_file = trial / "result.json"
     result = json.loads(result_file.read_text())
     result["verifier_result"]["rewards"] = {"reward": 1, "stats_correct": 1, "source_unmodified": 1}
     result_file.write_text(json.dumps(result))
-    stats_dir = trial / "verifier" / "evidence" / "runtime" / "stats-output"
-    stats_dir.mkdir(parents=True)
-    (stats_dir / "stats-output-0.json").write_text(json.dumps({"value": {"count": {"Global": {"data": 2}}}}))
+    verifier = trial / "verifier"
+    stats_dir = verifier / "evidence"
+    if not legacy_task_input:
+        stats_dir = stats_dir / "runtime" / "stats-output"
+    stats_dir.mkdir(parents=True, exist_ok=True)
+    (stats_dir / "stats-output-0.json").write_text(json.dumps({"value": {"count": {"Global": {"data": 999}}}}))
+    if selected_available:
+        (stats_dir / "stats-output-1.json").write_text(json.dumps({"value": {"count": {"Global": {"data": 2}}}}))
+    if selection_metadata == "current":
+        # A leftover legacy copy must not replace the current verifier's artifact.
+        (verifier / "evidence" / "stats-output-1.json").write_text("{}\n")
+    checks_path = verifier / "checks.json"
+    checks = json.loads(checks_path.read_text())
+    incorrect = {"path": "/workspace/incorrect.json", "correct": False}
+    correct = {"path": "/workspace/correct.json", "correct": True}
+    selected = "stats-output/stats-output-1.json"
+    if selection_metadata != "absent":
+        checks.update(stats_outputs=[incorrect, correct], best_output=correct)
+    if selection_metadata == "current":
+        checks["selected_result_artifact"] = selected
+    checks_path.write_text(json.dumps(checks))
 
     root = build_result_root(run_dir)
 
     plan = json.loads((root / "run_plan.json").read_text())
     assert {entry["evaluation_task"] for entry in plan["entries"]} == {"federated-statistics"}
+    selectors = {"data-format": "no_header"} if legacy_task_input else {}
+    assert all(entry["evaluation_selectors"] == selectors for entry in plan["entries"])
     summary = json.loads((root / "scenario_summary.json").read_text())
     scored = next(run for run in summary["runs"] if run["mode"] == "with_skills")
     assert scored["quality_gate_passed"]
+    record = root / scored["record_dir"]
+    manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
+    assert manifest.get("selected_result_artifact") == (None if selection_metadata == "absent" else selected)
     insights = (root / "benchmark_insights.md").read_text()
     assert "Required federated-statistics job files" in insights
-    assert "pass: declared federated-statistics result gate satisfied" in insights
-    assert "result artifact `stats-output/stats-output-0.json`" in insights
+    assert "result artifact `stats-output/stats-output-0.json`" not in insights
+    expected_citation = selected_available and selection_metadata != "absent"
+    assert (f"result artifact `{selected}`" in insights) is expected_citation
+    if expected_citation:
+        assert "pass: declared federated-statistics result gate satisfied" in insights
+        captured = json.loads((record / "workspace_delta" / "runtime_artifacts" / selected).read_text())
+        assert captured["value"]["count"]["Global"]["data"] == 2
 
 
 @pytest.mark.parametrize("source_score", [{}, {"source_unmodified": 0}])

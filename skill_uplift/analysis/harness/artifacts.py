@@ -177,6 +177,7 @@ def capture_workspace_delta(
     extra_runtime_artifact_sources: Iterable[tuple[str, Path]] | None = None,
     structure_file_names: Iterable[str] = (),
     exclude_source_dirs: Iterable[Path] = (),
+    selected_result_artifact: str | None = None,
 ) -> None:
     baseline = load_json(baseline_path)
     baseline_files = baseline.get("files") if isinstance(baseline.get("files"), dict) else {}
@@ -351,6 +352,8 @@ def capture_workspace_delta(
         "runtime_artifacts": runtime_artifacts,
         "skipped_files": skipped_files,
     }
+    if selected_result_artifact is not None:
+        manifest["selected_result_artifact"] = selected_result_artifact
     write_json_atomic(manifest_path, manifest)
 
 

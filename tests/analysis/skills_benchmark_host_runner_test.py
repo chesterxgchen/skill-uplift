@@ -18,6 +18,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import pytest
+
 BENCHMARK_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -1039,7 +1041,8 @@ def _write_site_split_csv_dataset(job_input: Path) -> None:
         (site_dir / "valid.csv").write_text("5,6\n7,8\n", encoding="utf-8")
 
 
-def test_pair_compilation_infers_fedstats_for_multi_csv_site_dataset(tmp_path, monkeypatch):
+@pytest.mark.parametrize("declared_task", [None, "federated-statistics", "conversion"])
+def test_pair_compilation_infers_fedstats_for_multi_csv_site_dataset(tmp_path, monkeypatch, declared_task):
     from skill_uplift.analysis.harness.host.common import parse_host_cli_options
     from skill_uplift.analysis.harness.host.runner import pair_compilation_from_options
 
@@ -1058,14 +1061,17 @@ def test_pair_compilation_infers_fedstats_for_multi_csv_site_dataset(tmp_path, m
         ["--prompt", str(prompt), "--agent", "codex", "--model", "codex-test", str(job_input)],
         "pair",
     )
-    compilation = pair_compilation_from_options(options)
+    compilation = pair_compilation_from_options(options, evaluation_task=declared_task)
     entry = compilation.run_plan["entries"][0]
 
-    assert entry["workflow"] == "FEDSTATS"
-    assert entry["evaluation_task"] == "federated-statistics"
-    assert entry["evaluation_selectors"] == {"data-format": "no_header"}
-    assert entry["result_artifact"]["glob"] == "**/simulate_job/*stat*.json"
-    assert compilation.run_plan["quality_gate"]["required_validation_metric_status"] == ["not_required"]
+    assert entry["evaluation_task"] == (declared_task or "federated-statistics")
+    assert entry["evaluation_selectors"] == ({} if declared_task == "conversion" else {"data-format": "no_header"})
+    if declared_task is None:
+        assert entry["workflow"] == "FEDSTATS"
+        assert entry["result_artifact"]["glob"] == "**/simulate_job/*stat*.json"
+        assert compilation.run_plan["quality_gate"]["required_validation_metric_status"] == ["not_required"]
+    else:
+        assert entry["result_artifact"] is None
 
 
 def test_pair_compilation_infers_no_header_selector_from_directory_name_only(tmp_path, monkeypatch):

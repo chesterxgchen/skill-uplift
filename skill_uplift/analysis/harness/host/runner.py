@@ -543,7 +543,7 @@ def _pair_input_guidance_text(job_input: Path, prompt_path: Path) -> str:
     parts = [job_input.name, _read_small_text(prompt_path)]
     for pattern in ("README*", "readme*"):
         for path in sorted(job_input.glob(pattern)):
-            if path.is_file():
+            if not path.is_symlink() and path.is_file():
                 parts.append(_read_small_text(path))
     return "\n".join(part for part in parts if part)
 
@@ -551,7 +551,9 @@ def _pair_input_guidance_text(job_input: Path, prompt_path: Path) -> str:
 def _looks_like_site_split_csv_dataset(job_input: Path) -> bool:
     site_csvs = []
     for site_dir in sorted(job_input.glob("site-*")):
-        if site_dir.is_dir() and any(path.is_file() for path in site_dir.glob("*.csv")):
+        if not site_dir.is_symlink() and site_dir.is_dir() and any(
+            not path.is_symlink() and path.is_file() for path in site_dir.glob("*.csv")
+        ):
             site_csvs.append(site_dir)
     return len(site_csvs) >= 2
 
@@ -604,7 +606,14 @@ def pair_compilation_from_options(options, *, evaluation_task: str | None = None
     repeats = options.repeats if options.repeats is not None else int(os.environ.get("BENCHMARK_REPEATS") or 1)
     if repeats > 1:
         comparison["repeats"] = repeats
-    evaluation = {"evaluation_task": evaluation_task} if evaluation_task else _infer_pair_evaluation_metadata(options)
+    evaluation = _infer_pair_evaluation_metadata(options)
+    if evaluation_task:
+        selectors = evaluation.get("evaluation_selectors") if evaluation.get("evaluation_task") == evaluation_task else None
+        # Retain compatible selectors. Harbor's verifier supplies the result
+        # verdict, so do not inherit the copied runner's simulator-only gate.
+        evaluation = {"evaluation_task": evaluation_task}
+        if selectors:
+            evaluation["evaluation_selectors"] = selectors
     workflow = options.workflow or os.environ.get("BENCHMARK_WORKFLOW") or str(evaluation.get("workflow") or "default")
     raw = {
         "name": f"pair {adapter.name} {options.job_input.name}",

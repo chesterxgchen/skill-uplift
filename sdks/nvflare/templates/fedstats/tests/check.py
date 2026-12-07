@@ -358,7 +358,9 @@ def main() -> None:
         except Exception as exc:  # malformed output must fail the check, not the verifier
             result = {"correct": False, "problems": [f"could not score this output: {type(exc).__name__}: {exc}"]}
         results.append({"path": str(path), **result})
-    best = next((r for r in results if r["correct"]), results[0] if results else None)
+    best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
+    best = results[best_index] if results else None
+    artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
     scores = {
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
@@ -377,12 +379,13 @@ def main() -> None:
         "truth": truth,
         "stats_outputs": results,
         "best_output": best,
+        "selected_result_artifact": artifacts[best_index] if best is not None else None,
     }
 
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     # Template contract: runtime output goes under evidence/runtime/<label>/.
-    for index, path in enumerate(outputs):
-        dst = EVIDENCE / "runtime" / "stats-output" / f"stats-output-{index}.json"
+    for path, artifact in zip(outputs, artifacts):
+        dst = EVIDENCE / "runtime" / artifact
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dst)
     for rel in delta["created"] + delta["modified"]:
