@@ -5,7 +5,8 @@ template = "fedstats"
 description = "Federated statistics over 3 sites of headered patient CSV data split into train and valid."
 
 # Starting project: flare_test/tabular_with_header_v2: site-1..3/{train,valid}.csv with a header row.
-# Each file is a dataset; the verifier accepts pooled or per-dataset statistics.
+# Each file is a dataset; the verifier accepts pooled statistics or per-dataset
+# statistics named by file (train, valid).
 source = "./source"
 
 [checks]

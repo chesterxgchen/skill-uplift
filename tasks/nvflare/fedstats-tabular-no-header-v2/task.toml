@@ -5,7 +5,7 @@ template = "fedstats"
 description = "Federated statistics over 3 sites of headerless patient CSV data split into train and valid."
 
 # Starting project: flare_test/tabular_no_header_v2: site-1..3/{train,valid}.csv without a header row;
-# README.md lists the columns. Each file is a dataset (pooled or per-dataset accepted).
+# README.md lists the columns. Each file is a dataset (pooled, or per dataset named by file).
 source = "./source"
 
 [checks]
