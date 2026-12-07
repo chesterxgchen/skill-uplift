@@ -794,3 +794,28 @@ def test_an_alias_of_the_lock_file_is_refused(tmp_path):
     if _case_insensitive(tmp_path):
         with pytest.raises(UnlockedWrite):
             refuse_lock_file(run / LOCK_FILE.upper())
+
+
+def test_two_spellings_of_one_run_take_its_lock_once(tmp_path):
+    from skill_uplift.runlock import command_lock, write_report_file
+
+    run = _managed_run(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("needs a case-insensitive filesystem")
+    upper = tmp_path / "RUN"
+    with command_lock([run / "bench", upper / "bench" / "out.md"], "test"):
+        write_report_file(upper / "bench" / "benchmark_insights.md", "locked\n")
+    assert (run / "bench" / "benchmark_insights.md").read_text() == "locked\n"
+
+
+def test_a_link_to_a_run_is_the_same_run_for_the_lock(tmp_path):
+    from skill_uplift.runlock import command_lock, run_lock, write_report_file
+
+    run = _managed_run(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(run)
+    with command_lock([run / "bench", alias / "bench"], "test"):
+        pass
+    with run_lock(alias, "test"):
+        write_report_file(run / "bench" / "benchmark_insights.md", "locked\n")
+    assert (run / "bench" / "benchmark_insights.md").read_text() == "locked\n"
