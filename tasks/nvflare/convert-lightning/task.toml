@@ -10,6 +10,7 @@ setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url 
 [checks]
 sites = 3
 rounds = 3
+local_epochs = 3
 
 [harbor.environment]
 # The prompt says "the training code in the current directory".

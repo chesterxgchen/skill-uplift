@@ -10,9 +10,14 @@ Scores the run and snapshots evidence for the skill-uplift report:
 
 - custom_aggregator (only with custom_aggregator = true): the agent wrote a
   class deriving from an NVFLARE aggregator (a base whose name contains
-  "Aggregator"), and the completed simulation's server configuration names it.
+  "Aggregator"), and a workflow in the completed simulation's server
+  configuration uses it (directly or through a component it references).
+- local_epochs (only with local_epochs = E): every site's client in the
+  completed simulation was configured for E local epochs per round (script
+  arguments or epoch-named settings in its client configuration; if none are
+  set there, the epoch counts in the agent's own code).
 
-N, the round count, and custom_aggregator come from /tests/task_checks.json,
+N, the round count, custom_aggregator, and local_epochs come from /tests/task_checks.json,
 written from the task input's [checks] table (defaults: 2 sites, 2 rounds).
 
 The skills let the agent choose any runtime directory, so the simulation is
@@ -33,6 +38,7 @@ _CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
 EXPECTED_SITES = tuple(f"site-{i}" for i in range(1, int(_CONFIG.get("sites", 2)) + 1))
 EXPECTED_ROUNDS = int(_CONFIG.get("rounds", 2))
 CUSTOM_AGGREGATOR = bool(_CONFIG.get("custom_aggregator", False))
+EXPECTED_LOCAL_EPOCHS = float(_CONFIG["local_epochs"]) if "local_epochs" in _CONFIG else None
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 OUT = Path("/logs/verifier")
@@ -181,17 +187,115 @@ def _strings(value):
             yield from _strings(item)
 
 
+def _names_class(value: str, classes: list[str]) -> bool:
+    return any(value == name or value.endswith("." + name) for name in classes)
+
+
+def workflow_uses(config: dict, classes: list[str]) -> bool:
+    """True when a workflow of this server config uses one of the classes:
+    named in the workflow's own arguments, or as the path of a component the
+    workflow references by id (followed through components that reference
+    others). A component that is only registered does not count."""
+    components = {c.get("id"): c for c in config.get("components") or [] if isinstance(c, dict)}
+    seen: set = set()
+    pending = [w for w in config.get("workflows") or [] if isinstance(w, dict)]
+    while pending:
+        node = pending.pop()
+        for value in _strings(node):
+            if _names_class(value, classes):
+                return True
+            if value in components and value not in seen:
+                seen.add(value)
+                pending.append(components[value])
+    return False
+
+
 def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
-    """Server configuration files of a simulation that reference one of the classes."""
+    """Server configuration files of a simulation whose workflow uses one of the classes."""
     found = []
     for path in sorted((sim_root / "server").rglob("config_fed_server.json")):
         try:
-            strings = set(_strings(json.loads(path.read_text())))
+            config = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if any(s == name or s.endswith("." + name) for s in strings for name in classes):
+        if isinstance(config, dict) and workflow_uses(config, classes):
             found.append(str(path))
     return found
+
+
+_EPOCH_KEYS = {"epochs", "epoch", "local_epochs", "num_epochs", "num_train_epochs", "max_epochs", "epochs_per_round"}
+_EPOCH_FLAG = re.compile(r"--(local[_-]?epochs?|num[_-]?(?:train[_-]?)?epochs|max[_-]?epochs|epochs?)[= ]+(\d+(?:\.\d+)?)")
+
+
+def _epoch_values_in_config(value) -> list[float]:
+    found = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if str(key).lower() in _EPOCH_KEYS and isinstance(item, (int, float)) and not isinstance(item, bool):
+                found.append(float(item))
+            else:
+                found += _epoch_values_in_config(item)
+    elif isinstance(value, list):
+        for item in value:
+            found += _epoch_values_in_config(item)
+    elif isinstance(value, str):
+        found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(value)]
+    return found
+
+
+def _epoch_values_in_code(delta: dict) -> list[float]:
+    """Epoch counts the agent wrote in its own Python: assignments and keyword
+    arguments named like epochs, and --epochs flags in strings or argument lists."""
+    found = []
+    for rel in delta["created"] + delta["modified"]:
+        if not rel.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse((WORKSPACE / rel).read_text(errors="replace"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            pairs = []
+            if isinstance(node, ast.Assign):
+                pairs = [(t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
+            elif isinstance(node, ast.keyword) and node.arg:
+                pairs = [(node.arg, node.value)]
+            for name, value in pairs:
+                if name.lower() in _EPOCH_KEYS and isinstance(value, ast.Constant) and isinstance(value.value, (int, float)):
+                    found.append(float(value.value))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                found += [float(m.group(2)) for m in _EPOCH_FLAG.finditer(node.value)]
+            if isinstance(node, (ast.List, ast.Tuple)):
+                items = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+                for flag, value in zip(items, items[1:]):
+                    if isinstance(flag, str) and _EPOCH_FLAG.fullmatch(f"{flag} {value}"):
+                        found.append(float(value))
+    return found
+
+
+def local_epochs(sim_root: Path, delta: dict) -> dict:
+    """The local epoch count each site's client was configured with.
+
+    Read from each expected site's client configuration in the simulation
+    (script arguments or epoch-named settings). When a site's configuration
+    sets none, the counts written in the agent's own code are used instead.
+    """
+    per_site = {}
+    for site in EXPECTED_SITES:
+        values = []
+        for path in sorted((sim_root / site).rglob("config_fed_client.json")):
+            try:
+                values += _epoch_values_in_config(json.loads(path.read_text()))
+            except (OSError, ValueError):
+                continue
+        per_site[site] = sorted(set(values))
+    source = "client configuration"
+    if not any(per_site.values()):
+        code = sorted(set(_epoch_values_in_code(delta)))
+        per_site = {site: code for site in EXPECTED_SITES}
+        source = "agent code"
+    ok = all(values and all(v == EXPECTED_LOCAL_EPOCHS for v in values) for values in per_site.values())
+    return {"per_site": per_site, "source": source, "matches": ok}
 
 
 def copy_evidence(delta: dict, simulations: list[dict]) -> None:
@@ -243,6 +347,12 @@ def main() -> None:
         custom = {"classes": classes, "server_configs": used_in}
         scores["custom_aggregator"] = int(bool(used_in))
         expected["custom_aggregator"] = True
+    epochs = None
+    if EXPECTED_LOCAL_EPOCHS is not None:
+        completed = next((sim for sim in simulations if sim["completed"]), None)
+        epochs = local_epochs(Path(completed["path"]), delta) if completed else {"per_site": {}, "matches": False}
+        scores["local_epochs"] = int(epochs["matches"])
+        expected["local_epochs"] = EXPECTED_LOCAL_EPOCHS
     scores["reward"] = int(all(scores.values()))
 
     checks = {
@@ -254,6 +364,8 @@ def main() -> None:
     }
     if custom is not None:
         checks["custom_aggregator"] = custom
+    if epochs is not None:
+        checks["local_epochs"] = epochs
     copy_evidence(delta, simulations)
     (OUT / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
     (OUT / "reward.json").write_text(json.dumps(scores) + "\n")
