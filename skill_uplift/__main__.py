@@ -88,8 +88,7 @@ def main() -> None:
         overrides = _parse_checks(args.check)
         if overrides:
             task = type(task)(**{**task.__dict__, "checks": {**task.checks, **overrides}})
-        prepared = prepare(task.sdk, ref=args.ref, repo=args.sdk_repo)
-        task_dir, skills_dir = materialize(task, prepared, args.run_dir)
+        task_dir, skills_dir = materialize(task, None, args.run_dir, ref=args.ref, sdk_repo=args.sdk_repo)
         print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir)}))
     elif args.command == "report":
         text = render(args.run_dir)
