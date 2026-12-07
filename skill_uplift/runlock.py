@@ -140,13 +140,18 @@ def replacement_temp(path: Path, new_mode: int = 0o666) -> tuple[int, Path]:
     path = Path(path)
     tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, new_mode)
-    if path.is_file() and not path.is_symlink():
-        existing = path.stat()
-        os.fchmod(fd, existing.st_mode & 0o7777)
-        try:
-            os.fchown(fd, -1, existing.st_gid)
-        except OSError:
-            pass  # not a member of that group: the folder's default group applies
+    try:
+        if path.is_file() and not path.is_symlink():
+            existing = path.stat()
+            os.fchmod(fd, existing.st_mode & 0o7777)
+            try:
+                os.fchown(fd, -1, existing.st_gid)
+            except OSError:
+                pass  # not a member of that group: the folder's default group applies
+    except BaseException:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
     return fd, tmp
 
 

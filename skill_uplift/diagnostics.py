@@ -93,9 +93,13 @@ def _write_status(result_root: Path, payload: dict) -> None:
 
     # Private by default (it can hold diagnostic error details); an existing file keeps its mode.
     fd, tmp = replacement_temp(target, new_mode=0o600)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(json.dumps(payload) + "\n")
-    os.replace(tmp, target)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(json.dumps(payload) + "\n")
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _result_root(run_dir: Path) -> Path:
