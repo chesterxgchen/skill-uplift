@@ -44,12 +44,14 @@ for wheel in sorted(Path("/opt/sdk").glob("*.whl")):
         sys.exit(f"{name} {dist.version} is installed from {url or 'an index'}, not the SDK wheel {wheel.name}")
     print(f"verified {name} {dist.version} from {wheel.name}")
 EOF
-RUN mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt
 
 # The task's setup command (e.g. a data generator), run in the project folder
 # before the baseline manifest so its output counts as the starting state.
 COPY task_setup.sh /opt/task/setup.sh
 RUN cd /workspace/source && bash /opt/task/setup.sh
+
+# The packages the trial runs with, recorded after setup (which may install more).
+RUN mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt
 
 # Baseline manifest for the verifier: which files existed before the agent ran.
 RUN mkdir -p /opt/task && python - <<'EOF'

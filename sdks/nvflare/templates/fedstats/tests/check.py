@@ -11,7 +11,12 @@ Scores the run against ground truth computed from the task's own data:
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global. Blank cells are skipped, and
-             columns with non-numeric values are not checked.
+             columns with non-numeric values are not checked. Each CSV file
+             in a site folder is a dataset (e.g. train, valid); a site with
+             several may report one pooled value, or one value per
+             dataset named by its file (train, valid, ...) or a fixed alias
+             (training; validation, val; testing). Each site is compared
+             with its own datasets.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
              Global whose bin counts match the pixels of the readable images,
@@ -20,7 +25,7 @@ Scores the run against ground truth computed from the task's own data:
 
 Settings come from /tests/task_checks.json (the task input's [checks]):
   kind = "tabular" | "image"   (default "tabular")
-  data_dir = "data"            relative to /workspace/source
+  data_dir = "data"            relative to /workspace/source ("." when site-N/ are at the top)
   sites = 2                    expected site-1..site-N
   mean_tolerance = 0.002
   csv_format = "header" | "no_header"  (default "header", tabular only)
@@ -30,6 +35,7 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
 import csv
 import hashlib
 import json
+import math
 import os
 import shutil
 from pathlib import Path
@@ -78,19 +84,35 @@ def workspace_delta() -> dict:
 # ---------- ground truth ----------
 
 
+def _summary(values: list[float]) -> dict:
+    return {"count": len(values), "mean": sum(values) / len(values) if values else None}
+
+
 def tabular_truth() -> dict:
-    """{feature: {"count": {site|Global: n}, "mean": {site|Global: m}}} for numeric columns."""
-    columns: dict[str, dict[str, list[str]]] = {}
+    """{feature: {"count": {site|Global: n}, "mean": {site|Global: m},
+    "by_dataset": {"count"|"mean": {site|Global: {dataset: value}}}}} for numeric columns.
+
+    Each CSV file under a site folder is a dataset named by its path without
+    the suffix (e.g. train, valid). Statistics are checked for the pooled site
+    data or, when a site has several datasets, per dataset.
+    """
+    columns: dict[str, dict[str, dict[str, list[str]]]] = {}
     fieldnames = tabular_fieldnames(CONFIG)
     for site in SITES:
-        for path in sorted((DATA_DIR / site).rglob("*.csv")):
+        site_dir = DATA_DIR / site
+        for path in sorted(site_dir.rglob("*.csv")):
+            dataset = path.relative_to(site_dir).with_suffix("").as_posix()
             with path.open(newline="") as stream:
                 rows = csv.DictReader(stream, fieldnames=fieldnames)
+                # Register the declared columns first, so a header-only file still
+                # counts as a dataset with 0 values (and no mean).
+                for name in rows.fieldnames or []:
+                    columns.setdefault(name, {}).setdefault(site, {}).setdefault(dataset, [])
                 for row in rows:
                     if fieldnames is not None and None in row:
                         raise ValueError(f"{path}:{rows.line_num}: CSV row has more fields than declared column names")
                     for name, raw in row.items():
-                        columns.setdefault(name, {}).setdefault(site, []).append(raw)
+                        columns.setdefault(name, {}).setdefault(site, {}).setdefault(dataset, []).append(raw)
     truth = {}
     for name, per_site in columns.items():
         # Blank cells are missing values: like pandas count()/mean(), statistics
@@ -98,20 +120,34 @@ def tabular_truth() -> dict:
         # value parses as a number.
         try:
             values = {
-                site: [float(v) for v in raw if v is not None and str(v).strip() != ""]
-                for site, raw in per_site.items()
+                site: {
+                    dataset: [float(v) for v in raw if v is not None and str(v).strip() != ""]
+                    for dataset, raw in per_dataset.items()
+                }
+                for site, per_dataset in per_site.items()
             }
         except (TypeError, ValueError):
             continue  # non-numeric feature: excluded by the skill's defaults
-        all_values = [v for site_values in values.values() for v in site_values]
-        if not all_values:
+        pooled = {site: [v for ds in per_dataset.values() for v in ds] for site, per_dataset in values.items()}
+        pooled["Global"] = [v for site_values in pooled.values() for v in site_values]
+        if not pooled["Global"]:
             continue
+        datasets = sorted({ds for per_dataset in values.values() for ds in per_dataset})
+        by_dataset = {site: {ds: _summary(v) for ds, v in per_dataset.items()} for site, per_dataset in values.items()}
+        by_dataset["Global"] = {
+            ds: _summary([v for per_dataset in values.values() for v in per_dataset.get(ds, [])]) for ds in datasets
+        }
+        # A site whose values are all blank still has a count (0); only its mean is undefined.
         truth[name] = {
-            "count": {**{s: len(v) for s, v in values.items()}, "Global": len(all_values)},
-            "mean": {
-                **{s: sum(v) / len(v) for s, v in values.items() if v},
-                "Global": sum(all_values) / len(all_values),
-            },
+            "count": {site: len(v) for site, v in pooled.items()},
+            "mean": {site: _summary(v)["mean"] for site, v in pooled.items() if v},
+        }
+        truth[name]["by_dataset"] = {
+            stat: {
+                site: {ds: summary[stat] for ds, summary in per_dataset.items() if summary[stat] is not None}
+                for site, per_dataset in by_dataset.items()
+            }
+            for stat in ("count", "mean")
         }
     return truth
 
@@ -213,11 +249,93 @@ def leaf_values(entry) -> list:
     return [entry]
 
 
+def _close(value, expected, tolerance=0.0) -> bool:
+    """A finite number within tolerance of the expected value (NaN and inf never match)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and abs(float(value) - expected) <= tolerance
+    )
+
+
+def _is_pooled(entry, site_datasets: list) -> bool:
+    """A pooled result for a site: any entry when the site has one dataset;
+    with several, a single value not labelled with one of the site's file
+    names or their aliases: {"valid": 10} or {"holdout": 10} is split
+    output. NVFLARE's default label "data" is always a pooled value, as is
+    any other label ({"all": 10})."""
+    if len(site_datasets) < 2:
+        return True
+    if not isinstance(entry, dict):
+        return True
+    if len(entry) != 1:
+        return False
+    label = _split_key(next(iter(entry)))
+    if label == POOLED_LABEL:
+        return True
+    return label not in {_split_key(name) for name in site_datasets}
+
+
+def _blank(value) -> bool:
+    return value is None or (isinstance(value, float) and math.isnan(value))
+
+
+def _is_blank(entry) -> bool:
+    """An undefined statistic: None or NaN, or a dict of those (nothing else, not inf or text)."""
+    return all(_blank(value) for value in leaf_values(entry))
+
+
 def _matches(entry, expected, tolerance=0.0) -> bool:
-    for value in leaf_values(entry):
-        if isinstance(value, (int, float)) and abs(float(value) - expected) <= tolerance:
-            return True
-    return False
+    return any(_close(value, expected, tolerance) for value in leaf_values(entry))
+
+
+def _numbers(entry) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    numbers = {k: v for k, v in entry.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    return numbers if len(numbers) == len(entry) else None
+
+
+# Fixed alternative names for split files; names are never inferred from values.
+SPLIT_ALIASES = ({"train", "training"}, {"valid", "validation", "val"}, {"test", "testing"})
+
+
+# NVFLARE's default dataset label; with several files at a site it means the pooled data.
+POOLED_LABEL = "data"
+
+
+def _split_key(name: str) -> str:
+    lowered = str(name).lower()
+    for group in SPLIT_ALIASES:
+        if lowered in group:
+            return min(group)
+    return lowered
+
+
+def _matches_datasets(entry, expected: dict, names: list, tolerance=0.0) -> bool:
+    """A {dataset: value} entry for a site with several datasets (names): one
+    value per dataset, named by its file (train, valid, ...) or a fixed alias
+    (training; validation, val; testing), case-insensitive. Each value is
+    checked against its own dataset by name; a dataset whose statistic is
+    undefined (an all-blank column has no mean) may be omitted or blank (None,
+    NaN), never a number."""
+    if not isinstance(entry, dict) or len(names) < 2:
+        return False
+    key = _split_key
+    if len({_split_key(name) for name in names}) != len(names):
+        key = str  # two files share an alias group (train.csv and training.csv): exact names only
+    reported = {key(name): value for name, value in entry.items()}
+    wanted = {key(name): value for name, value in expected.items()}
+    if len(reported) != len(entry) or not set(wanted) <= set(reported) <= {key(name) for name in names}:
+        return False
+    for name, got in reported.items():
+        if name in wanted:
+            if not _close(got, wanted[name], tolerance):
+                return False
+        elif not _blank(got):
+            return False  # an undefined statistic (all-blank split) may only be omitted or blank
+    return True
 
 
 def check_tabular(output: dict, truth: dict) -> dict:
@@ -233,10 +351,22 @@ def check_tabular(output: dict, truth: dict) -> dict:
                 problems.append(f"{feature}.{stat}: missing")
                 continue
             for site, expected in stats[stat].items():
+                # The site's datasets come from the counts, which include a dataset
+                # even when its column is entirely blank (no mean).
+                site_datasets = sorted(stats["by_dataset"]["count"].get(site, {}))
                 if site not in per_site:
                     problems.append(f"{feature}.{stat}.{site}: missing")
-                elif not _matches(per_site[site], expected, tolerance):
+                elif not (
+                    # Pooled: one value for the site (with several datasets, not one of many).
+                    (_matches(per_site[site], expected, tolerance) and _is_pooled(per_site[site], site_datasets))
+                    or _matches_datasets(per_site[site], stats["by_dataset"][stat].get(site, {}), site_datasets, tolerance)
+                ):
                     problems.append(f"{feature}.{stat}.{site}: {per_site[site]} != {round(expected, 4)}")
+            if stat == "mean":
+                # A site with no observations has no mean: it may only be omitted or blank.
+                for site in stats["count"]:
+                    if site not in stats["mean"] and site in per_site and not _is_blank(per_site[site]):
+                        problems.append(f"{feature}.mean.{site}: {per_site[site]} reported for a site with no values")
     return {"correct": not problems and bool(truth), "problems": problems}
 
 
