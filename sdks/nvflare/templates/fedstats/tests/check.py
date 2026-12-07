@@ -14,8 +14,9 @@ Scores the run against ground truth computed from the task's own data:
              columns with non-numeric values are not checked. Each CSV file
              in a site folder is a dataset (e.g. train, valid); a site with
              several may report one pooled value, or one value per
-             dataset named by its file (train, valid, ...). Each site is
-             compared with its own datasets.
+             dataset named by its file (train, valid, ...) or a fixed alias
+             (training; validation, val; testing). Each site is compared
+             with its own datasets.
     image:   count of readable images per site and Global (exact; corrupt or
              unreadable files are not counted), and a histogram per site and
              Global whose bin counts match the pixels of the readable images,
@@ -257,13 +258,33 @@ def _numbers(entry) -> dict | None:
     return numbers if len(numbers) == len(entry) else None
 
 
+# Fixed alternative names for split files; names are never inferred from values.
+SPLIT_ALIASES = ({"train", "training"}, {"valid", "validation", "val"}, {"test", "testing"})
+
+
+def _split_key(name: str) -> str:
+    lowered = str(name).lower()
+    for group in SPLIT_ALIASES:
+        if lowered in group:
+            return min(group)
+    return lowered
+
+
 def _matches_datasets(entry, expected: dict, tolerance=0.0) -> bool:
     """A {dataset: value} entry for a site with several datasets: one value per
-    dataset of that site, named by its file (train, valid, ...)."""
+    dataset of that site, named by its file (train, valid, ...) or a fixed
+    alias of it (training; validation, val; testing), case-insensitive."""
     numbers = _numbers(entry)
-    if numbers is None or len(expected) < 2 or set(numbers) != set(expected):
+    if numbers is None or len(expected) < 2:
         return False
-    return all(abs(float(value) - expected[name]) <= tolerance for name, value in numbers.items())
+    key = _split_key
+    if len({_split_key(name) for name in expected}) != len(expected):
+        key = str  # two files share an alias group (train.csv and training.csv): exact names only
+    reported = {key(name): value for name, value in numbers.items()}
+    wanted = {key(name): value for name, value in expected.items()}
+    if len(reported) != len(numbers) or set(reported) != set(wanted):
+        return False
+    return all(abs(float(reported[key]) - wanted[key]) <= tolerance for key in wanted)
 
 
 def check_tabular(output: dict, truth: dict) -> dict:
