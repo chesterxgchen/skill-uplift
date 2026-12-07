@@ -56,7 +56,8 @@ def run_lock(run_dir: Path, purpose: str):
     enclosing = managed_run_dirs(Path(key))
     if enclosing:
         raise SystemExit(
-            f"{key} is inside the full report {enclosing[0] / 'bench'}, which a rebuild replaces; move the run out first."
+            f"{key} is inside the full report {enclosing[0] / 'bench'}, which a rebuild replaces; "
+            "move the run out first."
         )
     path = Path(key) / LOCK_FILE
     # O_NOFOLLOW: a link planted at the lock path is refused, never followed.
