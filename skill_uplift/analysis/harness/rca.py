@@ -1329,7 +1329,9 @@ def _write_rca_report(
     body = report_markdown if report_markdown else f"### Verdict\n\n{conclusion or 'not established'}"
     # The on-disk file is sanitized too: it may be read directly, not only
     # through the report engine's render-time sanitization.
-    report_path.write_text(sanitize_agent_markdown(f"{header}\n\n{body}\n"), encoding="utf-8")
+    from skill_uplift.runlock import write_report_file
+
+    write_report_file(report_path, sanitize_agent_markdown(f"{header}\n\n{body}\n"))
     # The legacy single-file name would double-embed next to the per-topic
     # file. Best-effort: a permissions hiccup here must not discard the
     # investigation that just completed.
@@ -1499,7 +1501,9 @@ def _regenerate_reports(result_root: Path) -> None:
     from .reports.benchmark_insights import benchmark_report, collect_benchmark_runs
 
     runs = collect_benchmark_runs(result_root)
-    (result_root / "benchmark_insights.md").write_text(benchmark_report(result_root, runs), encoding="utf-8")
+    from skill_uplift.runlock import write_report_file
+
+    write_report_file(result_root / "benchmark_insights.md", benchmark_report(result_root, runs))
 
 
 def main(argv: list[str] | None = None) -> int:

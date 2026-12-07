@@ -879,8 +879,10 @@ def write_reports(root: Path, title: str) -> dict[str, Any]:
     ctx = _insights_context(root, insight_runs)
     summary = report_summary(root, title, rows, insight_runs, ctx)
     write_json(root / "metrics_report.json", summary)
-    (root / "metrics_report.md").write_text(markdown_report(summary, insight_runs, ctx), encoding="utf-8")
-    (root / "metrics_report.html").write_text(html_report(summary, insight_runs, ctx), encoding="utf-8")
+    from skill_uplift.runlock import write_report_file  # skill-uplift: regular files, lock-checked
+
+    write_report_file(root / "metrics_report.md", markdown_report(summary, insight_runs, ctx))
+    write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx))
     return summary
 
 

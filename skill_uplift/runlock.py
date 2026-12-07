@@ -11,6 +11,9 @@ Write discipline (enforced, not only documented):
   output), so a copied command that forgets the lock fails loudly.
 - refuse_managed_destination(path): a NEW result tree (a scenario or pair
   result root) is never created inside a run's RUN/bench/, lock or not.
+- write_report_file / report_append_path: generated report files are always
+  regular files; a link planted at their name is removed, never written
+  through, so a fixed filename cannot reach another run.
 
 A rebuild replaces bench/ (and clears diagnostics); diagnostics read a snapshot
 of it and write results back. Interleaved, a rebuild could delete results while
@@ -141,3 +144,36 @@ def command_lock(values, purpose: str):
         for run in sorted(runs):
             stack.enter_context(run_lock(run, purpose))
         yield
+
+
+def _unlink_link(path: Path) -> None:
+    if path.is_symlink():
+        path.unlink()
+
+
+def write_report_file(path: Path, text: str) -> None:
+    """Write a generated report file: lock-checked for every run the path can
+    reach, a link at the name removed (never written through), and replaced
+    atomically from a temp file created exclusively in the same folder."""
+    import tempfile
+
+    path = Path(path)
+    assert_may_write(path)
+    _unlink_link(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def report_append_path(path: Path) -> Path:
+    """A log file to append to: lock-checked, and a link at the name removed."""
+    path = Path(path)
+    assert_may_write(path)
+    _unlink_link(path)
+    return path

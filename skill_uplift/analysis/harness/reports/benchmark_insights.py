@@ -937,10 +937,10 @@ def main() -> None:
     # skill-uplift: hold the source run's lock while collecting and writing, so a
     # rebuild cannot change the evidence in between; and the destination run's
     # lock when --output writes into another run's report.
-    from skill_uplift.runlock import command_lock
+    from skill_uplift.runlock import command_lock, write_report_file
 
     # Every run the source or the output can reach (a linked output included).
     with command_lock([args.root, output], "writing benchmark_insights.md"):
         runs = collect_benchmark_runs(args.root)
-        output.write_text(benchmark_report(args.root, runs), encoding="utf-8")
+        write_report_file(output, benchmark_report(args.root, runs))
         print(output)

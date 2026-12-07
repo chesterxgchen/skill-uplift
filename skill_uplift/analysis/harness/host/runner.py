@@ -77,6 +77,7 @@ from .common import (
 from skill_uplift.runlock import refuse_managed_destination as _refuse_managed_destination  # noqa: E402
 from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
 from skill_uplift.runlock import assert_may_write as _assert_may_write  # noqa: E402
+from skill_uplift.runlock import write_report_file as _write_report_file  # noqa: E402
 
 
 STALE_RESULT_FILES = (
@@ -1223,10 +1224,7 @@ def write_benchmark_reports(result_root: Path, *, logs: Iterable[Path] = ()) -> 
             # the report.
             with suppress(Exception):
                 benchmark_insights.persist_quality_summary(result_root, runs)
-            (result_root / "benchmark_insights.md").write_text(
-                benchmark_insights.benchmark_report(result_root, runs),
-                encoding="utf-8",
-            )
+            _write_report_file(result_root / "benchmark_insights.md", benchmark_insights.benchmark_report(result_root, runs))
         except Exception as exc:
             write_host_error(result_root / "benchmark_insights_error.json", exc)
             emit(f"Benchmark insights report failed: {type(exc).__name__}: {exc}", logs=logs, stderr=True)
@@ -1520,7 +1518,7 @@ def run_pair(argv: list[str]) -> int:
     clean_pair_result_root(result_root)
     write_host_environment(result_root)
     console_log = result_root / "console_output.log"
-    console_log.write_text("", encoding="utf-8")
+    _write_report_file(console_log, "")
     logs = (console_log,)
     try:
         adapter = agent_adapter_from_options(options)
@@ -1588,7 +1586,7 @@ def run_scenario(argv: list[str]) -> int:
     result_root.mkdir(parents=True, exist_ok=True)
     write_host_environment(result_root)
     console_log = result_root / "console_output.log"
-    console_log.write_text("", encoding="utf-8")
+    _write_report_file(console_log, "")
     logs = (console_log,)
 
     emit(f"Result root: {result_root}", logs=logs)
@@ -1624,7 +1622,7 @@ def run_report(argv: list[str]) -> int:
     options = parse_report_cli_options(argv)
     with _report_lock(options.result_root, "regenerating the full report"):
         console_log = options.result_root / "report_console_output.log"
-        console_log.write_text("", encoding="utf-8")
+        _write_report_file(console_log, "")
         logs = (console_log,)
         emit(f"Report result root: {options.result_root}", logs=logs)
         summary = replay_result_root(options.result_root, logs=logs)

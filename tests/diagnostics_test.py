@@ -534,3 +534,19 @@ def test_a_link_between_two_reports_needs_both_runs_locked(tmp_path, monkeypatch
     finally:
         release.set()
         holder.join(10)
+
+
+def test_generated_report_files_are_never_written_through_a_link(tmp_path):
+    from skill_uplift.runlock import UnlockedWrite, run_lock, write_report_file
+
+    run_a, run_b = _managed_run(tmp_path / "a"), _managed_run(tmp_path / "b")
+    fixed_name = run_a / "bench" / "metrics_report.md"
+    fixed_name.symlink_to(run_b / "bench" / "benchmark_insights.md")  # planted: A's report file links into B
+    with run_lock(run_a, "rendering A"):  # A's writer holds only A
+        with pytest.raises(UnlockedWrite):
+            write_report_file(fixed_name, "A's metrics")
+    assert (run_b / "bench" / "benchmark_insights.md").read_text() == "full report"
+    with run_lock(run_a, "rendering A"), run_lock(run_b, "and B"):
+        write_report_file(fixed_name, "A's metrics")
+    assert not fixed_name.is_symlink() and fixed_name.read_text() == "A's metrics"
+    assert (run_b / "bench" / "benchmark_insights.md").read_text() == "full report"  # B untouched either way

@@ -670,7 +670,10 @@ def test_credentials_are_redacted_from_diagnostics_outputs(run_dir: Path, monkey
     record = Path(json.loads((root / "run_plan.json").read_text())["entries"][0]["record_dir"])
     (root / record / "rca").mkdir()
     (root / record / "rca" / "investigation_tokens.jsonl").write_text(f'{{"answer": "env has {token}"}}')
-    assert diagnostics.redact_credentials(root, "claude") == 1
+    from skill_uplift.runlock import run_lock
+
+    with run_lock(run_dir, "test redaction"):  # diagnostics hold the run lock
+        assert diagnostics.redact_credentials(root, "claude") == 1
     assert token not in (root / record / "rca" / "investigation_tokens.jsonl").read_text()
 
 
