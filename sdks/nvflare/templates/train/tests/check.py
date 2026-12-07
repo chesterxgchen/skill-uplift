@@ -238,9 +238,11 @@ def workflow_uses(config: dict, classes: list[str]) -> bool:
 
 
 def deployed_configs(root: Path, name: str) -> list[Path]:
-    """The deployed app configuration files (<app>/config/<name>), not copies
-    packaged with the job code (custom/) or elsewhere."""
-    return [p for p in sorted(root.rglob(name)) if p.parent.name == "config" and "custom" not in p.parts]
+    """The deployed app configuration files at the simulator's app path
+    (<root>/simulate_job/app_*/config/<name>, root being the server or site
+    folder of the simulation); copies anywhere else (custom/, backup/, ...)
+    are not read."""
+    return sorted(p for p in root.glob(f"simulate_job/app_*/config/{name}") if p.is_file())
 
 
 def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
