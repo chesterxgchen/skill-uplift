@@ -99,9 +99,12 @@ def main() -> None:
         print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir)}))
     elif args.command == "report":
         out = args.out or args.run_dir / "report.md"
-        bench = (args.run_dir / "bench").resolve()
-        if out.resolve() == bench or out.resolve().is_relative_to(bench):
-            raise SystemExit(f"--out must not be inside {bench}: the full report there is managed by skill-uplift")
+        # A full report folder (any run's bench/) holds run_plan.json and is managed
+        # by skill-uplift under its run lock: the short summary never goes there.
+        resolved = out.resolve()
+        managed = next((d for d in (resolved, *resolved.parents) if (d / "run_plan.json").is_file()), None)
+        if managed is not None:
+            raise SystemExit(f"--out must not be inside {managed}: that full report is managed by skill-uplift")
         text = render(args.run_dir)
         out.write_text(text)
         print(text)
