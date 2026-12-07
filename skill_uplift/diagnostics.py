@@ -86,18 +86,15 @@ def ensure_investigator_image(agent: str) -> str:
 
 def _write_status(result_root: Path, payload: dict) -> None:
     """Write diagnostics_status.json without following a link planted at that path."""
-    import tempfile
-
     target = result_root / STATUS_FILE
     # mkstemp creates the temp file exclusively (O_EXCL), so a planted link is never
     # followed; os.replace then replaces any link at the target instead of writing through it.
-    from skill_uplift.runlock import file_mode_for
+    from skill_uplift.runlock import replacement_temp
 
-    mode = file_mode_for(target)
-    fd, tmp = tempfile.mkstemp(prefix=f".{STATUS_FILE}.", suffix=".tmp", dir=result_root)
+    # Private by default (it can hold diagnostic error details); an existing file keeps its mode.
+    fd, tmp = replacement_temp(target, new_mode=0o600)
     with os.fdopen(fd, "w") as stream:
         stream.write(json.dumps(payload) + "\n")
-    os.chmod(tmp, mode)
     os.replace(tmp, target)
 
 

@@ -587,3 +587,43 @@ def test_regenerated_reports_keep_their_mode_and_new_ones_follow_the_umask(tmp_p
         os.umask(old_umask)
     assert stat.S_IMODE(existing.stat().st_mode) == 0o644
     assert stat.S_IMODE((run / "bench" / "new_report.md").stat().st_mode) == 0o644
+
+
+def test_report_writes_never_change_the_process_umask(tmp_path, monkeypatch):
+    from skill_uplift.runlock import run_lock, write_report_file
+
+    run = _managed_run(tmp_path)
+    calls = []
+    monkeypatch.setattr(os, "umask", lambda *a: calls.append(a) or 0o022)
+    with run_lock(run, "refresh"):
+        write_report_file(run / "bench" / "new_report.md", "new")
+    assert calls == []  # the OS applies the umask when the temp file is created
+
+
+def test_a_refresh_keeps_the_reports_group(tmp_path):
+    import grp
+
+    from skill_uplift.runlock import run_lock, write_report_file
+
+    run = _managed_run(tmp_path)
+    report = run / "bench" / "benchmark_insights.md"
+    other = next((g for g in os.getgroups() if g != os.stat(report.parent).st_gid), None)
+    if other is None:
+        pytest.skip("needs membership in a second group")
+    os.chown(report, -1, other)
+    report.chmod(0o640)
+    with run_lock(run, "refresh"):
+        write_report_file(report, "refreshed")
+    assert os.stat(report).st_gid == other and (os.stat(report).st_mode & 0o777) == 0o640
+
+
+def test_a_new_status_file_is_private(tmp_path):
+    import stat
+
+    old_umask = os.umask(0o022)
+    try:
+        (tmp_path / "bench").mkdir()
+        diagnostics._write_status(tmp_path / "bench", {"status": "running"})
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE((tmp_path / "bench" / "diagnostics_status.json").stat().st_mode) == 0o600

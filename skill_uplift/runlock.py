@@ -127,15 +127,27 @@ def refuse_lock_file(path: Path) -> None:
             raise UnlockedWrite(f"Refusing to write {path}: {LOCK_FILE} is reserved for the run lock")
 
 
-def file_mode_for(path: Path) -> int:
-    """The mode a regenerated file should have: the existing regular file's mode,
-    or the usual default for a new file (0666 minus the process umask)."""
+def replacement_temp(path: Path, new_mode: int = 0o666) -> tuple[int, Path]:
+    """An exclusively created temp file next to path, for an atomic replace.
+
+    The OS applies the process umask to new_mode (the umask is never read or
+    changed, which would affect other threads). When path is an existing
+    regular file, the temp file takes its mode and, where permitted, its group,
+    so a refresh keeps the access the report was given. O_EXCL|O_NOFOLLOW: a
+    planted file or link at the temp name is never opened."""
+    import secrets
+
     path = Path(path)
+    tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, new_mode)
     if path.is_file() and not path.is_symlink():
-        return path.stat().st_mode & 0o7777
-    umask = os.umask(0)
-    os.umask(umask)
-    return 0o666 & ~umask
+        existing = path.stat()
+        os.fchmod(fd, existing.st_mode & 0o7777)
+        try:
+            os.fchown(fd, -1, existing.st_gid)
+        except OSError:
+            pass  # not a member of that group: the folder's default group applies
+    return fd, tmp
 
 
 def assert_may_write(path: Path) -> None:
@@ -176,19 +188,16 @@ def _unlink_link(path: Path) -> None:
 def write_report_file(path: Path, text: str) -> None:
     """Write a generated report file: lock-checked for every run the path can
     reach, a link at the name removed (never written through), and replaced
-    atomically from a temp file created exclusively in the same folder."""
-    import tempfile
-
+    atomically from a temp file created exclusively in the same folder (an
+    existing file keeps its mode and group; a new one follows the umask)."""
     path = Path(path)
     assert_may_write(path)
     _unlink_link(path)
-    mode = file_mode_for(path)  # keep an existing file's mode; mkstemp would leave 0600
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    fd, tmp = replacement_temp(path)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(text)
-        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
