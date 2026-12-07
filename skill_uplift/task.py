@@ -315,6 +315,11 @@ def materialize(
     task: TaskInput, prepared_sdk: Path | None, run_dir: Path, *, ref: str | None = None, sdk_repo: str | None = None
 ) -> tuple[Path, Path]:
     """Validate and write a Harbor task, preparing the SDK on demand."""
+    from skill_uplift.runlock import refuse_managed_destination
+
+    # Before any preparation or write: a run inside another run's bench/ would be
+    # deleted by that run's rebuild (and its own lock is refused there).
+    refuse_managed_destination(run_dir, "The run folder")
     run_dir = run_dir.resolve()
     profile = load_profile(task.sdk)
     template_name = task.template or profile.default_template
