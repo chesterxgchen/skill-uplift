@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import write_json
-from .rca import AgentInvoker, _captured_block, _contained_mode_dir, _stage_evidence_copy
+from .rca import AgentInvoker, _captured_block, _contained_mode_dir, _remove_staged_copy, _stage_evidence_copy
 from .reports._loader import mode_dir_for_benchmark
 
 # The verdict vocabulary the report scores (mirrors the evaluation rules'
@@ -150,8 +150,12 @@ def evaluate_code_quality(
     *,
     agent_name: str = "agent",
     task: str = "",
+    mode_dir: Path | None = None,
 ) -> Path | None:
     """Run the evaluation agent over captured run evidence and persist verdicts.
+
+    skill-uplift: ``mode_dir`` selects one trial's record folder (repeated
+    attempts); by default the mode's first run.
 
     Returns the written assessment path, or ``None`` when there are no criteria,
     the selected run has no captured record directory, or the agent produced no
@@ -160,7 +164,7 @@ def evaluate_code_quality(
     criteria = [c for c in criteria if c.get("key")]
     if not criteria:
         return None
-    mode_dir = _contained_mode_dir(result_root, mode_dir_for_benchmark(result_root, mode))
+    mode_dir = _contained_mode_dir(result_root, mode_dir or mode_dir_for_benchmark(result_root, mode))
     staged_root = _stage_evidence_copy(result_root)
     # The staged copy holds EVERY mode's record, and the prompt points the agent
     # at workspace_delta/ relative to its cwd — so the invoker must run from the
@@ -174,7 +178,7 @@ def evaluate_code_quality(
         # evidence once and judges every criterion, running as long as it needs.
         raw = invoker(build_eval_prompt(criteria, mode, task=task), staged_mode_dir)
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _remove_staged_copy(staged_root)
     assessments = parse_eval_assessments(raw, criteria)
     if not assessments:
         return None

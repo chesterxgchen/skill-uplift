@@ -33,6 +33,14 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   Record synthesis uses the verifier's source policy when the adapter provides
   it. The NVFLARE plugin cites the statistics JSON selected by the verifier.
 
+- `rca.py` investigates deeper: topics for avoidable retries and no uplift,
+  recovered failures skipped, the skills and verifier results in the evidence,
+  gap follow-ups, fixed follow-ups (skill guidance, cost, exact fix), and
+  matching report sections.
+- The agent profiles' `images.report` names skill-uplift's diagnostics image
+  (`skill-uplift-investigator:{agent}`), and `rca._select_agent` takes the
+  investigator from `SKILL_UPLIFT_INVESTIGATOR` (set by `skill_uplift.diagnostics`).
+
 The report imports helpers from the copied runner. Harbor runs the agents.
 
 ## Tests
