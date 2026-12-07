@@ -412,3 +412,31 @@ def test_task_names_are_not_component_references(train, tmp_path):
         },
     )
     assert train.local_epochs(tmp_path)["per_site"]["site-1"] == [1.0]
+
+
+def test_nan_never_matches_a_defined_statistic(fedstats):
+    truth = fedstats.tabular_truth()
+    nan = float("nan")
+    output = _output(
+        {"site-1": {"train": nan, "valid": 1}, "site-2": {"train": 1, "valid": 2}, "Global": {"train": 3, "valid": 3}},
+        {"site-1": {"train": 2.0, "valid": nan}, "site-2": {"train": 5.0, "valid": 25.0}, "Global": {"train": 3.0, "valid": 20.0}},
+    )
+    problems = fedstats.check_tabular(output, truth)["problems"]
+    assert "age.count.site-1: {'train': nan, 'valid': 1} != 3" in problems
+    assert any(p.startswith("age.mean.site-1:") for p in problems)
+    pooled = _output({"site-1": {"all": nan}, "site-2": {"all": 3}, "Global": {"all": 6}}, {"site-1": {"all": 14 / 3}, "site-2": {"all": 55 / 3}, "Global": {"all": 69 / 6}})
+    assert "age.count.site-1: {'all': nan} != 3" in fedstats.check_tabular(pooled, truth)["problems"]
+
+
+def test_undefined_mean_may_only_be_omitted_or_blank(tmp_path):
+    check = _load("fedstats_undefined", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site in ("site-1", "site-2"):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "train.csv").write_text("age,id\n10,a\n10,b\n")
+        (tmp_path / site / "valid.csv").write_text("age,id\n,c\n")
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    counts = {s: {"train": 2, "valid": 0} for s in ("site-1", "site-2")} | {"Global": {"train": 4, "valid": 0}}
+    for valid_mean, ok in ((None, True), (float("nan"), True), (42.0, False)):
+        means = {s: {"train": 10.0, "valid": valid_mean} for s in ("site-1", "site-2", "Global")}
+        assert check.check_tabular(_output(counts, means), truth)["correct"] is ok, valid_mean

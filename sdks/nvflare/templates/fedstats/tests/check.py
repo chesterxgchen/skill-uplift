@@ -35,6 +35,7 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
 import csv
 import hashlib
 import json
+import math
 import os
 import shutil
 from pathlib import Path
@@ -244,11 +245,18 @@ def leaf_values(entry) -> list:
     return [entry]
 
 
+def _close(value, expected, tolerance=0.0) -> bool:
+    """A finite number within tolerance of the expected value (NaN and inf never match)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and abs(float(value) - expected) <= tolerance
+    )
+
+
 def _matches(entry, expected, tolerance=0.0) -> bool:
-    for value in leaf_values(entry):
-        if isinstance(value, (int, float)) and abs(float(value) - expected) <= tolerance:
-            return True
-    return False
+    return any(_close(value, expected, tolerance) for value in leaf_values(entry))
 
 
 def _numbers(entry) -> dict | None:
@@ -275,7 +283,8 @@ def _matches_datasets(entry, expected: dict, names: list, tolerance=0.0) -> bool
     value per dataset, named by its file (train, valid, ...) or a fixed alias
     (training; validation, val; testing), case-insensitive. Each value is
     checked against its own dataset by name; a dataset whose statistic is
-    undefined (an all-blank column has no mean) may be omitted or left blank."""
+    undefined (an all-blank column has no mean) may be omitted or blank (None,
+    NaN), never a number."""
     if not isinstance(entry, dict) or len(names) < 2:
         return False
     key = _split_key
@@ -285,10 +294,12 @@ def _matches_datasets(entry, expected: dict, names: list, tolerance=0.0) -> bool
     wanted = {key(name): value for name, value in expected.items()}
     if len(reported) != len(entry) or not set(wanted) <= set(reported) <= {key(name) for name in names}:
         return False
-    for name, value in wanted.items():
-        got = reported[name]
-        if not isinstance(got, (int, float)) or isinstance(got, bool) or abs(float(got) - value) > tolerance:
-            return False
+    for name, got in reported.items():
+        if name in wanted:
+            if not _close(got, wanted[name], tolerance):
+                return False
+        elif not (got is None or (isinstance(got, float) and math.isnan(got))):
+            return False  # an undefined statistic (all-blank split) may only be omitted or blank
     return True
 
 
