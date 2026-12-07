@@ -407,7 +407,10 @@ def local_epochs(sim_root: Path) -> dict:
     per_site, sources = {}, {}
     for site in EXPECTED_SITES:
         values, scripts = [], []
+        # The deployed app configuration (<app>/config/), not copies in the job code (custom/).
         for path in sorted((sim_root / site).rglob("config_fed_client.json")):
+            if path.parent.name != "config" or "custom" in path.parts:
+                continue
             try:
                 config = json.loads(path.read_text())
             except (OSError, ValueError):
@@ -475,7 +478,11 @@ def main() -> None:
                 used_in = server_configs_naming(Path(sim["path"]), classes) if classes else []
                 result["custom_aggregator"] = {"classes": classes, "server_configs": used_in}
             if EXPECTED_LOCAL_EPOCHS is not None:
-                result["local_epochs"] = local_epochs(Path(sim["path"]))
+                # Reported only: a failure here must never stop the scores being written.
+                try:
+                    result["local_epochs"] = local_epochs(Path(sim["path"]))
+                except Exception as exc:  # noqa: BLE001
+                    result["local_epochs"] = {"per_site": {}, "matches": False, "error": f"{type(exc).__name__}: {exc}"}
             candidates.append(result)
 
         def passed(result: dict) -> int:

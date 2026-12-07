@@ -440,3 +440,30 @@ def test_undefined_mean_may_only_be_omitted_or_blank(tmp_path):
     for valid_mean, ok in ((None, True), (float("nan"), True), (42.0, False)):
         means = {s: {"train": 10.0, "valid": valid_mean} for s in ("site-1", "site-2", "Global")}
         assert check.check_tabular(_output(counts, means), truth)["correct"] is ok, valid_mean
+
+
+def test_epoch_reporting_never_blocks_the_reward(train, tmp_path, monkeypatch):
+    (train.WORKSPACE / "source" / "job.py").write_text("")
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": [], "workflows": [{"id": "w", "args": {"train_task_name": "train"}}]})
+    _client_config(sim, "site-1", {"executors": [{"tasks": ["train"], "executor": {"args": {"task_script_args": "--epochs 3"}}}]})
+    # A malformed example config inside the job code must be ignored, not crash the verifier.
+    bad = sim / "site-1" / "simulate_job" / "app_site-1" / "custom" / "examples" / "config_fed_client.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text(json.dumps({"executors": "not-a-list", "workflows": [1]}))
+    delta = {"created": ["source/job.py"], "modified": [], "deleted": []}
+    monkeypatch.setattr(train, "OUT", tmp_path / "out")
+    monkeypatch.setattr(train, "EXPECTED_SITES", ("site-1",))
+    monkeypatch.setattr(train, "EXPECTED_LOCAL_EPOCHS", 3.0)
+    monkeypatch.setattr(train, "workspace_delta", lambda: delta)
+    monkeypatch.setattr(train, "find_simulations", lambda: [{"path": str(sim), "completed": True}])
+    monkeypatch.setattr(train, "copy_evidence", lambda *a: None)
+    train.main()
+    assert json.loads((tmp_path / "out" / "reward.json").read_text())["reward"] == 1
+    assert json.loads((tmp_path / "out" / "checks.json").read_text())["local_epochs"]["per_site"]["site-1"] == [3.0]
+    # Even if reading epochs raises, the scores are written.
+    monkeypatch.setattr(train, "local_epochs", lambda _root: 1 / 0)
+    train.main()
+    checks = json.loads((tmp_path / "out" / "checks.json").read_text())
+    assert json.loads((tmp_path / "out" / "reward.json").read_text())["reward"] == 1
+    assert checks["local_epochs"]["error"].startswith("ZeroDivisionError")
