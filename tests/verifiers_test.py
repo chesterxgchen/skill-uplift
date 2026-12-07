@@ -45,7 +45,10 @@ def test_split_sites_accept_pooled_statistics(fedstats):
     assert fedstats.check_tabular(pooled, truth)["correct"]
 
 
-@pytest.mark.parametrize("names, ok", [(("train", "valid"), True), (("training", "validation"), False)])
+@pytest.mark.parametrize(
+    "names, ok",
+    [(("train", "valid"), True), (("training", "validation"), True), (("Train", "val"), True), (("train", "holdout"), False), (("a", "b"), False)],
+)
 def test_split_sites_accept_per_dataset_statistics_named_by_file(fedstats, names, ok):
     truth = fedstats.tabular_truth()
     t, v = names
@@ -175,18 +178,28 @@ def test_local_epochs_from_client_configuration(train, tmp_path, config, ok):
     train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1", "site-2"), 3.0
     for site in train.EXPECTED_SITES:
         _client_config(tmp_path, site, config)
-    result = train.local_epochs(tmp_path, {"created": [], "modified": []})
+    result = train.local_epochs(tmp_path)
     assert result["matches"] is ok and result["source"] == "client configuration"
 
 
-def test_local_epochs_fall_back_to_agent_code(train, tmp_path):
+@pytest.mark.parametrize(
+    "client, ok",
+    [
+        ('import argparse\np = argparse.ArgumentParser()\np.add_argument("--epochs", type=int, default=3)\n', True),
+        # A docstring example or helper constant is not the default the client runs with.
+        ('"""Example: python client.py --epochs 3"""\nLOCAL_EPOCHS = 3\nimport argparse\np = argparse.ArgumentParser()\np.add_argument("--epochs", type=int, default=1)\n', False),
+        ('import argparse\np = argparse.ArgumentParser()\np.add_argument("--aggregation_epochs", type=int, default=3)\n', True),
+    ],
+)
+def test_local_epochs_from_the_training_script_default(train, tmp_path, client, ok):
     train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
-    _client_config(tmp_path, "site-1", {"executors": []})  # sets no epochs
-    delta = {"created": ["source/client.py"], "modified": []}
-    for code, ok in (("EPOCHS = 1\n", False), ("train(model, epochs=3)\n", True), ('ARGS = ["--epochs", "3"]\n', True)):
-        (train.WORKSPACE / "source" / "client.py").write_text(code)
-        result = train.local_epochs(tmp_path, delta)
-        assert result["matches"] is ok and result["source"] == "agent code"
+    _client_config(tmp_path, "site-1", {"executors": [{"executor": {"args": {"task_script_path": "client.py", "task_script_args": "--lr 0.01"}}}]})
+    custom = tmp_path / "site-1" / "simulate_job" / "app_site-1" / "custom"
+    custom.mkdir(parents=True)
+    (custom / "client.py").write_text(client)
+    result = train.local_epochs(tmp_path)
+    assert result["matches"] is ok and result["source"] == "training script default"
+
 
 
 def test_exact_split_names_cannot_be_reassigned(fedstats):
@@ -221,7 +234,7 @@ def test_epoch_argument_arrays_and_config_precedence(train, tmp_path):
     for args, ok in ((["--epochs", "3"], True), (["--epochs", "1"], False)):
         sim = tmp_path / f"sim-{args[1]}"
         _client_config(sim, "site-1", {"executors": [{"executor": {"args": {"script_args": args}}}]})
-        result = train.local_epochs(sim, delta)
+        result = train.local_epochs(sim)
         assert result["matches"] is ok and result["source"] == "client configuration"
 
 
@@ -288,7 +301,7 @@ def test_one_simulation_must_pass_every_check(train, tmp_path, monkeypatch, runs
 def test_epoch_arguments_follow_command_line_semantics(train, tmp_path, args, ok):
     train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
     _client_config(tmp_path, "site-1", {"executors": [{"executor": {"args": {"script_args": args}}}]})
-    result = train.local_epochs(tmp_path, {"created": [], "modified": []})
+    result = train.local_epochs(tmp_path)
     assert result["matches"] is ok and (not ok or result["source"] == "client configuration")
 
 
@@ -304,3 +317,25 @@ def test_trial_summary_uses_the_graded_simulation():
         ],
     }
     assert "rounds [0, 1, 2], finished=True, server errors=0" in plugin.describe_trial(checks)
+
+
+def test_aggregation_epochs_flag_counts(train, tmp_path):
+    train.EXPECTED_SITES, train.EXPECTED_LOCAL_EPOCHS = ("site-1",), 3.0
+    _client_config(tmp_path, "site-1", {"executors": [{"executor": {"args": {"task_script_args": "--aggregation_epochs 3"}}}]})
+    result = train.local_epochs(tmp_path)
+    assert result["matches"] and result["source"] == "client configuration"
+
+
+def test_split_files_sharing_an_alias_need_exact_names(tmp_path):
+    check = _load("fedstats_alias", TEMPLATES / "fedstats" / "tests" / "check.py")
+    for site in ("site-1", "site-2"):
+        (tmp_path / site).mkdir()
+        (tmp_path / site / "train.csv").write_text("age\n1\n")
+        (tmp_path / site / "training.csv").write_text("age\n5\n7\n")
+    check.DATA_DIR, check.SITES, check.CONFIG = tmp_path, ["site-1", "site-2"], {}
+    truth = check.tabular_truth()
+    exact = _output(
+        {s: {"train": 1, "training": 2} for s in ("site-1", "site-2")} | {"Global": {"train": 2, "training": 4}},
+        {s: {"train": 1.0, "training": 6.0} for s in ("site-1", "site-2")} | {"Global": {"train": 1.0, "training": 6.0}},
+    )
+    assert check.check_tabular(exact, truth)["correct"]

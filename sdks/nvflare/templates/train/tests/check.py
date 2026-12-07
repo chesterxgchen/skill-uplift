@@ -17,7 +17,7 @@ Scores the run and snapshots evidence for the skill-uplift report:
   completed simulation was configured for E local epochs per round (script
   arguments, read as a command line where the last --epochs wins, or
   epoch-named settings in its client configuration; if none are set there,
-  the epoch counts in the agent's own code).
+  the default of the epoch argument in the training script it runs).
 
 custom_aggregator and local_epochs are graded on one completed simulation
 that passes both (else the one passing more), never combined across runs.
@@ -249,8 +249,13 @@ def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
     return found
 
 
-_EPOCH_KEYS = {"epochs", "epoch", "local_epochs", "num_epochs", "num_train_epochs", "max_epochs", "epochs_per_round"}
-_EPOCH_FLAG = re.compile(r"--(?:local[_-]?epochs?|num[_-]?(?:train[_-]?)?epochs|max[_-]?epochs|epochs?)")
+_EPOCH_KEYS = {
+    "epochs", "epoch", "local_epochs", "num_epochs", "num_train_epochs", "max_epochs", "epochs_per_round",
+    "aggregation_epochs",
+}
+_EPOCH_FLAG = re.compile(
+    r"--(?:local[_-]?epochs?|aggregation[_-]?epochs|num[_-]?(?:train[_-]?)?epochs|max[_-]?epochs|epochs?)"
+)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -302,62 +307,77 @@ def _epoch_values_in_config(value) -> list[float]:
     return found
 
 
-def _epoch_values_in_code(delta: dict) -> list[float]:
-    """Epoch counts the agent wrote in its own Python: assignments and keyword
-    arguments named like epochs, and --epochs flags in command-line strings or
-    argument lists (read as command lines)."""
+def _script_paths(value) -> list[str]:
+    """Python scripts a client configuration runs (task_script_path and the like)."""
     found = []
-    for rel in delta["created"] + delta["modified"]:
-        if not rel.endswith(".py"):
-            continue
-        try:
-            tree = ast.parse((WORKSPACE / rel).read_text(errors="replace"))
-        except (OSError, SyntaxError, ValueError):
-            continue
-        in_lists = set()
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.List, ast.Tuple)):
-                items = [e.value for e in node.elts if isinstance(e, ast.Constant)]
-                in_lists.update(id(e) for e in node.elts)
-                argv = epochs_from_argv(items)
-                found += [argv] if argv is not None else []
-        for node in ast.walk(tree):
-            pairs = []
-            if isinstance(node, ast.Assign):
-                pairs = [(t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
-            elif isinstance(node, ast.keyword) and node.arg:
-                pairs = [(node.arg, node.value)]
-            for name, value in pairs:
-                if name.lower() in _EPOCH_KEYS and isinstance(value, ast.Constant) and isinstance(value.value, (int, float)):
-                    found.append(float(value.value))
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in in_lists:
-                argv = epochs_from_argv(_command_line(node.value))
-                found += [argv] if argv is not None else []
+    if isinstance(value, dict):
+        for item in value.values():
+            found += _script_paths(item)
+    elif isinstance(value, list):
+        for item in value:
+            found += _script_paths(item)
+    elif isinstance(value, str):
+        found += [token for token in _command_line(value) if token.endswith(".py")]
     return found
 
 
-def local_epochs(sim_root: Path, delta: dict) -> dict:
-    """The local epoch count each site's client was configured with.
+def entry_point_default(site_dir: Path, scripts: list[str]) -> float | None:
+    """The default of the epoch argument in the training script the client runs,
+    read from the simulation's own copy of the job code (custom/), i.e. the code
+    that ran: add_argument("--epochs", ..., default=N); the last one wins."""
+    value = None
+    for script in scripts:
+        for path in sorted(site_dir.rglob(Path(script).name)):
+            if "custom" not in path.parts or not path.as_posix().endswith(script.lstrip("./")):
+                continue
+            try:
+                tree = ast.parse(path.read_text(errors="replace"))
+            except (OSError, SyntaxError, ValueError):
+                continue
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument"):
+                    continue
+                flags = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+                if not any(_EPOCH_FLAG.fullmatch(flag) for flag in flags):
+                    continue
+                for keyword in node.keywords:
+                    if (
+                        keyword.arg == "default"
+                        and isinstance(keyword.value, ast.Constant)
+                        and isinstance(keyword.value.value, (int, float))
+                        and not isinstance(keyword.value.value, bool)
+                    ):
+                        value = float(keyword.value.value)
+    return value
 
-    Read from each expected site's client configuration in the simulation
-    (script arguments or epoch-named settings). When a site's configuration
-    sets none, the counts written in the agent's own code are used instead.
+
+def local_epochs(sim_root: Path) -> dict:
+    """The local epoch count each site's client ran with in this simulation.
+
+    From the site's client configuration: script arguments (read as a command
+    line) or epoch-named settings. When the configuration sets none, the
+    default of the epoch argument in the training script it runs, read from
+    the simulation's copy of the job code. Nothing else in the agent's code
+    (helpers, docstrings, constants) is read.
     """
-    per_site = {}
+    per_site, sources = {}, {}
     for site in EXPECTED_SITES:
-        values = []
+        values, scripts = [], []
         for path in sorted((sim_root / site).rglob("config_fed_client.json")):
             try:
-                values += _epoch_values_in_config(json.loads(path.read_text()))
+                config = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
+            values += _epoch_values_in_config(config)
+            scripts += _script_paths(config)
+        sources[site] = "client configuration"
+        if not values:
+            default = entry_point_default(sim_root / site, scripts)
+            values = [default] if default is not None else []
+            sources[site] = "training script default"
         per_site[site] = sorted(set(values))
-    source = "client configuration"
-    if not any(per_site.values()):
-        code = sorted(set(_epoch_values_in_code(delta)))
-        per_site = {site: code for site in EXPECTED_SITES}
-        source = "agent code"
     ok = all(values and all(v == EXPECTED_LOCAL_EPOCHS for v in values) for values in per_site.values())
+    source = next(iter(set(sources.values()))) if len(set(sources.values())) == 1 else "mixed"
     return {"per_site": per_site, "source": source, "matches": ok}
 
 
@@ -410,7 +430,7 @@ def main() -> None:
                 used_in = server_configs_naming(Path(sim["path"]), classes) if classes else []
                 result["custom_aggregator"] = {"classes": classes, "server_configs": used_in}
             if EXPECTED_LOCAL_EPOCHS is not None:
-                result["local_epochs"] = local_epochs(Path(sim["path"]), delta)
+                result["local_epochs"] = local_epochs(Path(sim["path"]))
             candidates.append(result)
 
         def passed(result: dict) -> int:
