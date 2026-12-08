@@ -21,6 +21,10 @@ normalized here, at the boundary:
   later ``write_stdin`` poll of that session that reports its exit. A command
   still running when the trajectory ends keeps its output, with its exit
   marked unknown (``tool_use_result.exit_status``).
+- Codex code mode runs commands from a script (an ``exec`` call whose input
+  calls ``tools.exec_command`` and ``tools.write_stdin``). Each of those calls
+  becomes its own call, matched in order to the result lines the script
+  printed, so it is handled like a direct Codex call.
 - Steps Harbor marks ``is_copied_context`` (history from an earlier session
   of a resumed run) are dropped: they belong to that session.
 - Every event records the agent that issued it (``agent_scope``: "" for the
@@ -354,10 +358,98 @@ def _steps_events(
     return events, last_text
 
 
+_CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
+_JS_STRING = r'"((?:[^"\\]|\\.)*)"'
+_CODE_MODE_CMD = re.compile(r"""["']?cmd["']?\s*:\s*""" + _JS_STRING)
+_CODE_MODE_SESSION = re.compile(r"""["']?session_id["']?\s*:\s*(\d+)""")
+_CODE_MODE_RESULT_KEYS = ("chunk_id", "exit_code", "session_id", "output")
+
+
+def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
+    """The exec_command and write_stdin calls in a Codex code-mode script, in order."""
+    starts = list(_CODE_MODE_CALL.finditer(script))
+    calls = []
+    for index, match in enumerate(starts):
+        body = script[match.end(): starts[index + 1].start() if index + 1 < len(starts) else len(script)]
+        arguments: dict = {}
+        cmd = _CODE_MODE_CMD.search(body)
+        if cmd:
+            try:
+                arguments["cmd"] = json.loads(f'"{cmd.group(1)}"')
+            except ValueError:
+                arguments["cmd"] = cmd.group(1)
+        session = _CODE_MODE_SESSION.search(body)
+        if session:
+            arguments["session_id"] = int(session.group(1))
+        calls.append((match.group(1), arguments))
+    return calls
+
+
+def _code_mode_results(content: str) -> list[dict]:
+    """The command results a code-mode script printed: one JSON object per
+    line, either a Promise.allSettled entry or the result itself."""
+    results = []
+    for line in content.partition("\nOutput:")[2].splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        if value.get("status") == "rejected":
+            results.append({"exit_code": 1, "output": str(value.get("reason") or "")})
+        elif value.get("status") == "fulfilled" and isinstance(value.get("value"), dict):
+            results.append(value["value"])
+        elif any(key in value for key in _CODE_MODE_RESULT_KEYS):
+            results.append(value)
+    return results
+
+
+def _expand_code_mode(step: dict) -> dict:
+    """Codex code mode runs commands from a script: an ``exec`` call whose
+    input calls tools.exec_command and tools.write_stdin. Each of those becomes
+    its own call, with its result and exit code, as if Codex had made it
+    directly. Results are matched to calls in order."""
+    calls = _dicts(step.get("tool_calls"))
+    if not any(call.get("function_name") == "exec" for call in calls):
+        return step
+    results = {str(item.get("source_call_id")): item for item in _dicts(_dict(step.get("observation")).get("results"))}
+    new_calls, new_results, details = [], [], {}
+    for call in calls:
+        call_id = str(call.get("tool_call_id") or "")
+        script = _dict(call.get("arguments")).get("input")
+        inner = _code_mode_calls(script) if call.get("function_name") == "exec" and isinstance(script, str) else []
+        if not inner:
+            new_calls.append(call)
+            if call_id in results:
+                new_results.append(results[call_id])
+            continue
+        outputs = _code_mode_results(_text(_dict(results.get(call_id)).get("content")))
+        for index, (name, arguments) in enumerate(inner):
+            inner_id = f"{call_id}#{index}"
+            new_calls.append({"tool_call_id": inner_id, "function_name": name, "arguments": arguments})
+            if index < len(outputs):
+                output = outputs[index]
+                details[inner_id] = {"metadata": {k: output[k] for k in ("exit_code", "session_id") if k in output}}
+                new_results.append({"source_call_id": inner_id, "content": _text(output.get("output"))})
+    extra = _dict(step.get("extra"))
+    return {
+        **step,
+        "tool_calls": new_calls,
+        "observation": {**_dict(step.get("observation")), "results": new_results},
+        "extra": {**extra, "tool_call_details": {**_dict(extra.get("tool_call_details")), **details}},
+    }
+
+
 def _run_steps(trajectory: dict) -> list[dict]:
     """The trajectory's steps from this run, without history copied from an
-    earlier session (``is_copied_context``)."""
-    return [step for step in _dicts(trajectory.get("steps")) if step.get("is_copied_context") is not True]
+    earlier session (``is_copied_context``), with Codex code-mode scripts
+    expanded into their commands."""
+    return [
+        _expand_code_mode(step)
+        for step in _dicts(trajectory.get("steps"))
+        if step.get("is_copied_context") is not True
+    ]
 
 
 def _subagent_events(trajectory: dict, session: str, prefix: str, end_stamp) -> list[dict]:
