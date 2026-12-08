@@ -41,6 +41,10 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   (a result without one updates only a command still waiting for output) and
   records each message's role; `predicted_failure_message`, `agent_message_texts`,
   and the NVFLARE plugin's `_recent_command_intent` read only agent messages.
+- `records.infer_from_events` takes a skill name from a `/skills/<name>` path
+  only as name characters, and skips dot folders (Codex's built-in
+  `skills/.system`), so a web URL's query or citation markup is not read as
+  part of the name.
 - `config/agents/harbor.yaml` and `agents.registry.get_agent_adapter`: any agent
   without its own supported profile (opencode, pi, and the pending hermes and
   openclaw entries) gets this generic profile under its own name, in every

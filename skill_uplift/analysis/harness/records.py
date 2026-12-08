@@ -379,7 +379,7 @@ def infer_from_events(events_text: str) -> dict[str, Any]:
         scores[name] = scores.get(name, 0) + points
         source.setdefault(name, reason)
 
-    for match in re.finditer(r"/[^\s\"']+/skills/([^/\s\"']+)", events_text):
+    for match in re.finditer(r"/[^\s\"']+/skills/([A-Za-z0-9_][A-Za-z0-9_.-]*)", events_text):
         add(match.group(1), 50, "agent_skill_path")
 
     for match in re.finditer(r"(?:^|\s)--skill(?:=|\s+)([A-Za-z0-9_.-]+)", events_text):
