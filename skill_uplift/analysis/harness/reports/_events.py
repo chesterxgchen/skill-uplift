@@ -1292,13 +1292,14 @@ def event_timeline_from_text(events_text: str) -> list[dict[str, Any]]:
         has_result_id = False
         # skill-uplift: keep who wrote a message (the task prompt is a user message).
         role = {"assistant": "agent", "user": "user"}.get(str(payload.get("type") or ""), "other")
+        scope = str(payload.get("agent_scope") or "")  # skill-uplift: the issuing agent
         for entry in message_content_items(payload):
             if entry.get("type") == "text" and str(entry.get("text") or "").strip():
-                items.append({"kind": "message", "role": role, "text": str(entry["text"]).strip()})
+                items.append({"kind": "message", "role": role, "scope": scope, "text": str(entry["text"]).strip()})
             elif entry.get("type") == "tool_use" and isinstance(entry.get("input"), dict):
                 command = str(entry["input"].get("command") or "")
                 if command:
-                    command_item = {"kind": "command", "command": command, "output": "", "exit_code": None}
+                    command_item = {"kind": "command", "command": command, "output": "", "exit_code": None, "scope": scope}
                     items.append(command_item)
                     tool_id = str(entry.get("id") or "")
                     if tool_id:
