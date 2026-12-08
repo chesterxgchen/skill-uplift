@@ -96,8 +96,11 @@ bin/run.sh tasks/nvflare/convert-pytorch --agent claude --attempts 3
 bin/run.sh pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job --agent codex
 ```
 
-The first run builds the SDK from its source (NVFLARE: `~/projects/NVFlare` at
-`upstream/main`) and caches it. Each run then writes `jobs/<stamp>-<task>-<agent>-<id>/report.md`.
+Without `--ref`, `--sdk-repo`, or `SDK_REPO`, a run tests the SDK's latest
+release: the wheel from PyPI (NVFLARE: `nvflare`) and the skills from the git tag
+of the same version in the SDK checkout (`~/projects/NVFlare`). With any of them,
+the first run builds the wheel from that ref and takes the skills from the same
+commit. Either way the wheel and the skills are one version, and both are cached. Each run then writes `jobs/<stamp>-<task>-<agent>-<id>/report.md`.
 
 ## Inputs: where the prompt and the job folder go
 
@@ -160,8 +163,8 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
 | `--concurrent N` | 2 | Trials run at the same time per arm |
 | `--check KEY=VALUE` | from the task | Override a check setting, e.g. `--check rounds=3` |
-| `--ref REF` | SDK profile default | SDK revision to build and test |
-| `--sdk-repo PATH` | SDK profile default | SDK checkout to build from (or set `SDK_REPO`) |
+| `--ref REF` | latest release | SDK revision to build and test, with its own skills |
+| `--sdk-repo PATH` | latest release | SDK checkout to build from (or set `SDK_REPO`); its ref defaults to the profile's `default_ref` |
 
 ## Output
 
