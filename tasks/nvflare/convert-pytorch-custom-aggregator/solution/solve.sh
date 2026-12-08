@@ -8,8 +8,10 @@ set -euo pipefail
 cd /workspace/source
 
 cat > aggregators.py <<'PY'
-"""Custom FedAvg aggregation: average client models weighted by the number of
-local training steps each site ran this round."""
+"""Custom FedAvg aggregation: average client models, and the metrics they
+report, weighted by the number of local training steps each site ran this round."""
+
+import math
 
 from nvflare.apis.dxo import MetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
@@ -24,6 +26,8 @@ class StepWeightedAggregator(ModelAggregator):
     def reset_stats(self):
         self._sums = {}
         self._total_weight = 0.0
+        self._metric_sums = {}
+        self._metric_weights = {}
         self._params_type = None
         self._count = 0
 
@@ -33,6 +37,10 @@ class StepWeightedAggregator(ModelAggregator):
             weighted = value * weight
             self._sums[key] = self._sums[key] + weighted if key in self._sums else weighted
         self._total_weight += weight
+        for name, value in (model.metrics or {}).items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                self._metric_sums[name] = self._metric_sums.get(name, 0.0) + value * weight
+                self._metric_weights[name] = self._metric_weights.get(name, 0.0) + weight
         self._params_type = model.params_type
         self._count += 1
         self.log_info(self.fl_ctx, f"accepted model {self._count} with weight {weight}")
@@ -41,7 +49,9 @@ class StepWeightedAggregator(ModelAggregator):
         if not self._count:
             raise RuntimeError("no client models were accepted this round")
         params = {key: total / self._total_weight for key, total in self._sums.items()}
-        result = FLModel(params=params, params_type=self._params_type)
+        # Returned metrics feed the server's metric artifacts (metrics_summary.json).
+        metrics = {name: total / self._metric_weights[name] for name, total in self._metric_sums.items()}
+        result = FLModel(params=params, params_type=self._params_type, metrics=metrics or None)
         self.log_info(self.fl_ctx, f"aggregated {self._count} models")
         self.reset_stats()
         return result
