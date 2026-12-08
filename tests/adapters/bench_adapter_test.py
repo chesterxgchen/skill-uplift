@@ -938,3 +938,20 @@ def test_a_generic_agent_builds_and_replays_in_a_fresh_process(run_dir: Path, ag
     assert done.returncode == 0, done.stderr[-2000:]
     plan = json.loads((root / "run_plan.json").read_text())
     assert {e["agent"] for e in plan["entries"]} == {agent}
+
+
+def test_a_read_only_trial_still_gets_the_full_report(run_dir: Path):
+    trial = next((run_dir / "with_skills").iterdir())
+    stream = [{"type": "result", "subtype": "success", "total_cost_usd": 0.61, "duration_api_ms": 9000,
+               "usage": {"input_tokens": 3, "output_tokens": 4}, "result": "Converted and validated.", "written_at": _ts(31)}]
+    (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in stream) + "\n")
+    trial.chmod(0o555)
+    try:
+        root = build_result_root(run_dir)
+    finally:
+        trial.chmod(0o755)
+
+    assert (root / "benchmark_insights.md").is_file()
+    assert not (trial / "trajectory_ext.json").exists()
+    entry = next(e for e in json.loads((root / "run_plan.json").read_text())["entries"] if e["mode"] == "with_skills")
+    assert json.loads((root / entry["record_dir"] / "agent_usage.json").read_text())["cost"] == 0.61
