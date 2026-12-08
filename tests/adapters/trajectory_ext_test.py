@@ -689,3 +689,48 @@ def test_copied_context_from_a_resumed_session_does_not_count(tmp_path: Path):
     # An hour-old copied step neither anchors the run's start nor shows as activity.
     assert all(e.get("timestamp") != "2026-12-06T21:00:01.000Z" for e in events)
     assert events[0]["subtype"] == "init" and events[0]["timestamp"] == _ts(5)
+
+
+def _code_mode_step(step_id: int, call_id: str, script: str, printed: list[dict]) -> dict:
+    """A Codex code-mode step: one exec call whose script runs the commands,
+    and the JSON lines the script printed."""
+    content = "Script completed\nWall time 0.1 seconds\nOutput:\n\n" + "\n".join(json.dumps(p) for p in printed)
+    return {"step_id": step_id, "timestamp": _ts(step_id), "source": "agent", "message": "",
+            "tool_calls": [{"tool_call_id": call_id, "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": call_id, "content": content}]}}
+
+
+def test_codex_code_mode_commands_are_reported_with_their_exit_codes(tmp_path: Path):
+    script = (
+        'const r=await Promise.allSettled([tools.exec_command({cmd:"ls -la",workdir:"/w"}),'
+        'tools.exec_command({cmd:"python -c \\"import pandas\\"","max_output_tokens":100}),'
+        'tools.exec_command({cmd:"cat missing.txt"})]);for(const x of r)text(x);\n'
+    )
+    printed = [
+        {"status": "fulfilled", "value": {"chunk_id": "a", "exit_code": 0, "output": "total 0\n"}},
+        {"status": "fulfilled", "value": {"chunk_id": "b", "exit_code": 1, "output": "ModuleNotFoundError\n"}},
+        {"status": "rejected", "reason": "sandbox denied"},
+    ]
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "c1", script, printed),
+        {"step_id": 2, "timestamp": _ts(5), "source": "agent", "message": "Done."},
+    ]}))
+
+    assert _spans(trajectory_events(path, {})) == [
+        ("ls -la", 0, "completed"), ('python -c "import pandas"', 1, "failed"), ("cat missing.txt", 1, "failed"),
+    ]
+
+
+def test_codex_code_mode_running_command_takes_the_exit_of_its_poll(tmp_path: Path):
+    launch = 'const t=await tools.exec_command({cmd:"python job.py > run.log 2>&1","yield_time_ms":1000});text(t);\n'
+    poll = 'const r=await Promise.allSettled([tools.write_stdin({session_id:91124,chars:""})]);for(const x of r)text(x);\n'
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "c1", launch, [{"chunk_id": "a", "session_id": 91124, "output": ""}]),
+        _code_mode_step(3, "c2", poll, [{"status": "fulfilled", "value": {"chunk_id": "b", "exit_code": 0, "output": "done\n"}}]),
+        {"step_id": 4, "timestamp": _ts(6), "source": "agent", "message": "Done."},
+    ]}))
+
+    spans = _spans(trajectory_events(path, {}))
+    assert ("python job.py > run.log 2>&1", 0, "completed") in spans

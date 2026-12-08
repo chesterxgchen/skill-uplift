@@ -1790,3 +1790,17 @@ def test_pair_result_root_cleanup_removes_legacy_eval_artifacts(tmp_path):
     assert not result_root.joinpath("comprehensive_report.md").exists()
     assert not result_root.joinpath("metrics_summary.json").exists()
     assert result_root.joinpath("user_note.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_infer_from_events_takes_only_the_skill_name_from_a_skill_path(monkeypatch):
+    from skill_uplift.analysis.harness import records
+
+    monkeypatch.setattr(records, "available_skill_names", lambda: set())
+    # A web search result's URL with a query and citation markup, and Codex's
+    # built-in .system skills folder.
+    text = (
+        "(https://agskills.dev/NVIDIA/skills/nvflare-fed-stats?file=references%2Fx.md)\\nciteturn0 "
+        "/root/.codex/skills/.system/openai-docs/SKILL.md"
+    )
+
+    assert records.infer_from_events(text)["skill"] == "nvflare-fed-stats"
