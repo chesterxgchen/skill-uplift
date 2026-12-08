@@ -265,3 +265,57 @@ def test_a_wrongly_typed_extension_field_falls_back_to_the_trajectory(tmp_path: 
     (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"result": 42}]}))
 
     assert load_extension(trial) == {}
+
+
+def test_a_codex_command_that_finishes_after_polling_takes_the_final_exit():
+    # Harbor 0.27.0's Codex converter on a rollout where exec_command returned a
+    # running session, one write_stdin poll was still running, and the next
+    # poll reported exit code 2.
+    events = trajectory_events(FIXTURES / "harbor_codex_polling_trajectory.json", {})
+
+    assert ("python job.py", 2, "failed") in _spans(events)
+
+
+def test_a_command_never_seen_to_finish_stays_pending(tmp_path: Path):
+    content = "Chunk ID: c1\nWall time: 1.0 seconds\nProcess running with session ID 9\nOriginal token count: 1\nOutput:\nstarting\n"
+    path = _one_call_trajectory(tmp_path, "exec_command", {"cmd": "python serve.py"}, {"content": content})
+
+    events = trajectory_events(path, {})
+
+    results = [e for e in events if e["type"] == "user" and e["message"]["content"][0]["type"] == "tool_result"]
+    assert results == []  # no outcome recorded for the command
+
+
+def test_a_pi_tool_error_fails_the_command(tmp_path: Path):
+    # Harbor's Pi converter records a failed tool as extra.is_error.
+    path = _one_call_trajectory(tmp_path, "bash", {"command": "pytest"},
+                                {"content": "1 failed", "extra": {"tool_name": "bash", "is_error": True}})
+
+    assert _spans(trajectory_events(path, {})) == [("pytest", 1, "failed")]
+
+
+def test_printed_exit_text_in_a_successful_command_is_ignored(tmp_path: Path):
+    path = _one_call_trajectory(tmp_path, "bash", {"command": "cat run.log"}, {"content": "step 3\nExit code 7\n"})
+
+    assert _spans(trajectory_events(path, {})) == [("cat run.log", 0, "completed")]
+
+
+def test_claudes_error_header_gives_the_exit_code(tmp_path: Path):
+    path = _one_call_trajectory(tmp_path, "Bash", {"command": "false"},
+                                {"content": "Exit code 3\nboom", "extra": {"tool_result_is_error": True}})
+
+    assert _spans(trajectory_events(path, {})) == [("false", 3, "failed")]
+
+
+def test_an_extension_that_cannot_be_saved_is_used_in_memory(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)
+    trial.chmod(0o555)
+    try:
+        extension = trial_extension(trial)
+    finally:
+        trial.chmod(0o755)
+
+    assert extension["results"][0]["total_cost_usd"] == 0.61
+    assert not (trial / EXTENSION_FILE).exists()

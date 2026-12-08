@@ -209,14 +209,9 @@ def claude_extension(trial_dir: Path) -> dict | None:
 EXTRACTORS = {"claude-code": claude_extension}
 
 
-def ensure_extension(trial_dir: Path) -> Path | None:
-    """The trial's extension file, written from the agent's own output when it
-    is missing and the agent has an extractor. Never written through a link."""
-    path = _no_links(trial_dir, EXTENSION_FILE)
-    if path is None:
-        return None
-    if path.is_file():
-        return path
+def _extract(trial_dir: Path) -> dict | None:
+    """A validated extension from the agent's own output, or None (no
+    extractor for the agent, or its output could not be read)."""
     trajectory_path = _no_links(trial_dir, "agent/trajectory.json")
     try:
         agent = json.loads(trajectory_path.read_text(errors="replace")).get("agent", {}).get("name")
@@ -227,8 +222,10 @@ def ensure_extension(trial_dir: Path) -> Path | None:
         extension = extractor(trial_dir) if extractor else None
     except Exception:  # noqa: BLE001 - a malformed agent log must not stop the report
         return None
-    if not extension or not _valid(extension):
-        return None
+    return extension if extension and _valid(extension) else None
+
+
+def _save(path: Path, extension: dict) -> None:
     from skill_uplift.runlock import replacement_temp
 
     fd, tmp = replacement_temp(path)  # exclusive, never through a planted link
@@ -239,7 +236,40 @@ def ensure_extension(trial_dir: Path) -> Path | None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return path
+
+
+def trial_extension(trial_dir: Path) -> dict:
+    """The trial's extension for the report: the saved file when valid, else
+    extracted from the agent's own output and saved next to result.json. When
+    it cannot be saved (a read-only trial, a link at the name), the extracted
+    data is used in memory; when there is none, the report uses the trajectory
+    alone ({})."""
+    saved = load_extension(trial_dir)
+    if saved:
+        return saved
+    extension = _extract(trial_dir)
+    if not extension:
+        return {}
+    path = _no_links(trial_dir, EXTENSION_FILE)
+    if path is not None and not path.exists():
+        try:
+            _save(path, extension)
+        except OSError:
+            pass  # optional: the report uses the extracted data either way
+    return extension
+
+
+def ensure_extension(trial_dir: Path) -> Path | None:
+    """The trial's extension file, written once when it is missing and the
+    agent has an extractor; None when there is no file (or it cannot be
+    written). Never written through a link."""
+    path = _no_links(trial_dir, EXTENSION_FILE)
+    if path is None:
+        return None
+    if path.is_file():
+        return path
+    trial_extension(trial_dir)
+    return path if path.is_file() else None
 
 
 def load_extension(trial_dir: Path) -> dict:

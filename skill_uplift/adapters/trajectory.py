@@ -9,11 +9,16 @@ normalized here, at the boundary:
 - A shell call is a ``Bash`` tool call with ``{"command": ...}``, whatever
   the agent names it (Codex ``exec_command`` with ``cmd``, ``shell``,
   ``bash``, ``run_shell_command``, ...).
-- A command's outcome comes from structured fields first (an error flag,
-  ``extra.error``, an ``exit_code`` in the result metadata); text is read only
-  from a recognized tool header (Codex's "Process exited with code N" before
-  its "Output:" line), never from what the command printed. It is passed on
-  as ``tool_use_result.exit_code`` and the error flag.
+- A command's outcome comes from Harbor's structured fields (error flags such
+  as ``tool_result_is_error``, ``is_error``, or ``error``, and an ``exit_code``
+  in the result metadata). Text is read only from a recognized tool header:
+  Codex's "Process exited with code N" above its "Output:" line, and Claude's
+  "Exit code N" opening a result Claude flagged as an error. What a command
+  printed is never read. Every result carries an explicit
+  ``tool_use_result.exit_code``, so the report never falls back to text.
+- A Codex command still running when ``exec_command`` returns ("Process
+  running with session ID N") is resolved by the later ``write_stdin`` poll of
+  that session that reports its exit; until then its outcome stays pending.
 - Malformed parts of a trajectory (a step, call, or result that is not an
   object) are skipped, and a step without a timestamp takes its neighbor's,
   in trajectory order, so the events keep their order.
@@ -38,6 +43,8 @@ _COMMAND_KEYS = ("command", "cmd")
 # Codex's exec_command output header: "Chunk ID: ...", "Wall time: ...",
 # "Process exited with code N", ..., then "Output:" and what the command printed.
 _CODEX_HEADER_EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.MULTILINE)
+_CODEX_HEADER_RUNNING = re.compile(r"^Process running with session ID (\S+)$", re.MULTILINE)
+_CLAUDE_ERROR_HEADER = re.compile(r"\AExit code (\d+)\b")
 _HEADER_LINES = 8
 
 
@@ -110,25 +117,43 @@ def _structured_exit(extra: dict, tool_result: dict) -> int | None:
     return None
 
 
-def _header_exit(content: str) -> int | None:
-    """The exit code in Codex's output header, read only above its "Output:"
-    line, so text the command printed is never taken as its status."""
+def _codex_header(content: str) -> str | None:
+    """Codex's exec_command output header (above its "Output:" line), or None."""
     header, separator, _ = content.partition("\nOutput:")
     if not separator or header.count("\n") >= _HEADER_LINES or not header.startswith("Chunk ID:"):
         return None
-    match = _CODEX_HEADER_EXIT.search(header)
-    return int(match.group(1)) if match else None
+    return header
 
 
-def _result_event(result: dict, session: str, stamp, uuid: str) -> dict:
-    """A tool_result event carrying the command's outcome as structured fields."""
+def _flagged_error(extra: dict, tool_result: dict) -> bool:
+    for value in (extra.get("tool_result_is_error"), extra.get("is_error"), tool_result.get("is_error")):
+        if value is True:
+            return True
+    return extra.get("error") not in (None, "", False)
+
+
+def _result_event(result: dict, session: str, stamp, uuid: str) -> tuple[dict, str | None]:
+    """A tool_result event with the command's outcome as structured fields, and
+    the Codex session ID when the command is still running."""
     extra = _dict(result.get("extra"))
     content = _text(result.get("content"))
     tool_result = dict(_dict(_dict(extra.get("tool_result_metadata")).get("tool_use_result")))
-    is_error = bool(extra.get("tool_result_is_error")) or bool(tool_result.get("is_error")) or extra.get("error") not in (None, "", False)
+    is_error = _flagged_error(extra, tool_result)
     code = _structured_exit(extra, tool_result)
-    if code is None:
-        code = _header_exit(content)
+    running = None
+    header = _codex_header(content)
+    if code is None and header is not None:
+        exited = _CODEX_HEADER_EXIT.search(header)
+        if exited:
+            code = int(exited.group(1))
+        else:
+            match = _CODEX_HEADER_RUNNING.search(header)
+            running = match.group(1) if match else None
+    if code is None and is_error:
+        claude = _CLAUDE_ERROR_HEADER.match(content)
+        code = int(claude.group(1)) if claude else 1
+    if code is None and not tool_result.get("interrupted"):
+        code = 0  # no failure signal: the report must not read the output for one
     if code is not None:
         tool_result["exit_code"] = code
         is_error = is_error or code != 0
@@ -143,10 +168,29 @@ def _result_event(result: dict, session: str, stamp, uuid: str) -> dict:
             "role": "user",
             "content": [{"type": "tool_result", "tool_use_id": result.get("source_call_id"), "content": content, "is_error": is_error}],
         },
+        "tool_use_result": tool_result,
     }
-    if tool_result:
-        event["tool_use_result"] = tool_result
-    return event
+    return event, running
+
+
+def _resolve_poll(event: dict, pending: dict, poll_session) -> dict | None:
+    """A write_stdin poll's result: when it reports an exit, the pending
+    command of that session takes this result's time and outcome, and is
+    returned; otherwise None (still running)."""
+    if poll_session is None or str(poll_session) not in pending:
+        return None
+    tool_result = event["tool_use_result"]
+    content = event["message"]["content"][0]["content"]
+    header = _codex_header(content)
+    if header is None or not _CODEX_HEADER_EXIT.search(header):
+        return None  # still running
+    command = pending.pop(str(poll_session))
+    command["timestamp"] = event["timestamp"]
+    command["tool_use_result"] = dict(tool_result)
+    item = command["message"]["content"][0]
+    item["is_error"] = bool(tool_result.get("is_error"))
+    item["content"] = f"{item['content']}\n{content}"
+    return command
 
 
 def _filled_times(steps: list[dict], end: str | None) -> list[str | None]:
@@ -207,6 +251,8 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
         }
     ]
     last_text = ""
+    call_names: dict[str, tuple[str, dict]] = {}
+    pending: dict[str, dict] = {}  # running Codex commands by session ID
     for position, step in enumerate(steps):
         stamp = times[position]
         # Without the extension, a tool result is stamped with the next step's
@@ -231,6 +277,9 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
         # step's usage goes on the first.
         blocks = [{"type": "text", "text": text}] if text else []
         blocks += [_tool_block(call) for call in _dicts(step.get("tool_calls"))]
+        for block in blocks:
+            if block.get("type") == "tool_use":
+                call_names[str(block.get("id"))] = (str(block.get("name")), _dict(block.get("input")))
         if text:
             last_text = text
         for index, block in enumerate(blocks or [{"type": "text", "text": ""}]):
@@ -253,7 +302,17 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
             events.append(event)
         for index, item in enumerate(_dicts(_dict(step.get("observation")).get("results"))):
             finished = _dict(ext_calls.get(item.get("source_call_id") or "")).get("finished_at")
-            events.append(_result_event(item, session, finished or result_stamp, f"{uuid}-result-{index}"))
+            event, running = _result_event(item, session, finished or result_stamp, f"{uuid}-result-{index}")
+            name, arguments = call_names.get(str(item.get("source_call_id")), ("", {}))
+            if running is not None and name == "Bash":
+                pending[running] = event  # resolved by a later poll, or left pending
+                continue
+            events.append(event)
+            if name == "write_stdin":
+                # A command resolved by this poll goes in at the poll's time.
+                resolved = _resolve_poll(event, pending, arguments.get("session_id"))
+                if resolved is not None:
+                    events.append(resolved)
 
     for index, item in enumerate(_dicts(extension.get("progress"))):
         if item.get("timestamp"):

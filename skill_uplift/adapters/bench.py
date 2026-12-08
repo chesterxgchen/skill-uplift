@@ -143,15 +143,15 @@ def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: dat
     """agent_events.jsonl from Harbor's trajectory (the same format for every
     agent), in the event shape the copied report's parsers read."""
     from skill_uplift.adapters.trajectory import trajectory_events
-    from skill_uplift.adapters.trajectory_ext import ensure_extension, load_extension
+    from skill_uplift.adapters.trajectory_ext import trial_extension
 
-    # Details the trajectory lacks, kept next to result.json (written once from
-    # the agent's own output when the agent has an extractor).
-    ensure_extension(trial_dir)
+    # Details the trajectory lacks, kept next to result.json (saved once from
+    # the agent's own output when the agent has an extractor; used in memory
+    # when it cannot be saved).
     events = trajectory_events(
         _unlinked_path(trial_dir, "agent/trajectory.json"),
         _load(trial_dir / "result.json", {}) or {},
-        load_extension(trial_dir),
+        trial_extension(trial_dir),
     )
     raw_times = [_parse_ts(e.get("timestamp")) for e in events]
     known = sum(1 for t in raw_times if t is not None)
