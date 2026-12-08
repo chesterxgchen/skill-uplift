@@ -155,6 +155,9 @@ bin/run.sh pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check si
 
 In both cases the agent works in `/workspace`, with your project at
 `./source`. Write the prompt as a user would, without mentioning the skills.
+Runs are unattended, so every prompt, in both arms, ends with the same
+authorization to install needed dependencies after an audited install plan
+(agent-skills-bench's `--unattended-dependency-install` text).
 
 The project is copied into the container image as it is, except for files that
 commonly hold secrets (`.env`, key files, `.ssh/`, …); see
