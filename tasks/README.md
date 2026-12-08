@@ -83,7 +83,8 @@ to select the headerless criteria. For an ad hoc pair, pass
 ## Adding a task
 
 1. Create `tasks/<sdk>/<task>/` with `task.toml` and `prompt.md`.
-2. Write the prompt as a user would, without naming the skills.
+2. Write the prompt as a user would, without naming the skills. The run appends
+   the unattended dependency-install authorization; do not add your own.
 3. Point `source` at the starting project.
 4. Run it once with no agent to check the setup:
    `bin/run.sh tasks/<sdk>/<task> --agent nop`
