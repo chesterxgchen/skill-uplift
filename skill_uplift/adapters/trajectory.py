@@ -1,11 +1,10 @@
 """Agent events from Harbor's trajectory (agent/trajectory.json) instead of an
 agent's own log.
 
-PROTOTYPE: maps each trajectory step to the event shape the copied report's
-parsers already read (assistant messages with tool_use blocks, user messages
-with tool_result blocks, a closing result event), so the report can be built
-from the trajectory and compared with the report built from the agent's own
-log. Harbor writes the same trajectory format for every agent it runs.
+Harbor writes the same trajectory format for every agent it runs. Each step
+maps to the event shape the copied report's parsers read (assistant messages
+with one text or tool_use block each, user messages with tool_result blocks,
+a closing result event), so every agent is parsed the same way.
 """
 
 from __future__ import annotations
@@ -39,12 +38,18 @@ def _text(message) -> str:
     return "" if message is None else str(message)
 
 
-def trajectory_events(trial_dir: Path, result: dict) -> list[dict]:
-    """Events for one trial from agent/trajectory.json, each with a timestamp."""
-    path = trial_dir / "agent" / "trajectory.json"
-    if not path.is_file() or path.is_symlink():
+def trajectory_events(path: Path | None, result: dict) -> list[dict]:
+    """Events for one trial from its trajectory file (the caller resolves the
+    path without following links), each with a timestamp. A missing or
+    unreadable trajectory gives no events."""
+    if path is None or not path.is_file():
         return []
-    trajectory = json.loads(path.read_text())
+    try:
+        trajectory = json.loads(path.read_text(errors="replace"))
+    except ValueError:
+        return []
+    if not isinstance(trajectory, dict):
+        return []
     agent = trajectory.get("agent") or {}
     session = trajectory.get("session_id") or ""
     steps = trajectory.get("steps") or []

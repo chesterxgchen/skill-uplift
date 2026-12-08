@@ -28,7 +28,8 @@ from pathlib import Path
 
 import pytest
 
-from skill_uplift.adapters.bench import _codex_times, arm_trials, build_result_root, has_agent_events, write_agent_events
+from skill_uplift.adapters.bench import arm_trials, build_result_root, has_agent_events, write_agent_events
+from skill_uplift.adapters.trajectory import trajectory_events
 from skill_uplift.task import TaskInput, materialize
 
 T0 = "2026-12-06T22:00:00.000Z"
@@ -38,47 +39,47 @@ def _ts(seconds: int) -> str:
     return f"2026-12-06T22:{seconds // 60:02d}:{seconds % 60:02d}.000Z"
 
 
-def _claude_stream(with_skill: bool) -> list[dict]:
-    events = [
-        {"type": "system", "subtype": "init", "session_id": "s", "uuid": "u0", "written_at": _ts(1)},
+def _trajectory(with_skill: bool, agent: str = "claude-code") -> dict:
+    """A Harbor trajectory (agent/trajectory.json): the same format for every agent."""
+    steps = [
+        {"step_id": 1, "timestamp": _ts(1), "source": "user", "message": "Convert ./source to a federated job."},
         {
-            "type": "assistant",
-            "uuid": "u1",
-            "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls -la"}}]},
+            "step_id": 2,
+            "timestamp": _ts(2),
+            "source": "agent",
+            "message": "",
+            "model_name": "model-x",
+            "metrics": {"prompt_tokens": 10, "completion_tokens": 5, "cached_tokens": 0},
+            "tool_calls": [{"tool_call_id": "t1", "function_name": "Bash", "arguments": {"command": "ls -la"}}],
+            "observation": {"results": [{"source_call_id": "t1", "content": "train.py"}]},
         },
-        {"type": "user", "uuid": "u2", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "train.py"}]}},
     ]
     if with_skill:
-        events.append(
+        steps.append(
             {
-                "type": "assistant",
-                "uuid": "u3",
-                "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": {"skill": "demo-skill"}}]},
+                "step_id": 3,
+                "timestamp": _ts(4),
+                "source": "agent",
+                "message": "",
+                "tool_calls": [{"tool_call_id": "t2", "function_name": "Skill", "arguments": {"skill": "demo-skill"}}],
             }
         )
-    events.append(
-        {
-            "type": "result",
-            "subtype": "success",
-            "result": "Converted and validated.",
-            "usage": {"input_tokens": 10, "output_tokens": 5},
-            "total_cost_usd": 0.01,
-            "written_at": _ts(30),
-        }
-    )
-    return events
+    steps.append({"step_id": len(steps) + 1, "timestamp": _ts(30), "source": "agent", "message": "Converted and validated."})
+    return {
+        "schema_version": "ATIF-v1.6",
+        "session_id": "s",
+        "agent": {"name": agent, "version": "1.0", "model_name": "model-x"},
+        "steps": steps,
+        "final_metrics": {"total_prompt_tokens": 10, "total_completion_tokens": 5, "total_cost_usd": 0.01},
+    }
 
 
 def _make_trial(
     run_dir: Path, arm: str, *, modified: list[str], created: list[str], rewards: dict, name: str = "task__abc", start: int = 0
 ) -> None:
     trial = run_dir / arm / name
-    (trial / "agent" / "sessions" / "projects" / "-workspace").mkdir(parents=True)
-    stream = _claude_stream(arm == "with_skills")
-    (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in stream) + "\nnot json\n")
-    (trial / "agent" / "sessions" / "projects" / "-workspace" / "s.jsonl").write_text(
-        "\n".join(json.dumps({"uuid": f"u{i}", "timestamp": _ts(2 + i)}) for i in range(4)) + "\n"
-    )
+    (trial / "agent").mkdir(parents=True)
+    (trial / "agent" / "trajectory.json").write_text(json.dumps(_trajectory(arm == "with_skills")))
     (trial / "config.json").write_text(json.dumps({"agent": {"name": "claude-code", "model_name": None}}))
     span = {"started_at": T0, "finished_at": _ts(40)}
     (trial / "result.json").write_text(
@@ -168,12 +169,12 @@ def test_build_result_root_writes_full_report(run_dir: Path):
 
     record = root / runs["with_skills"]["record_dir"]
     activity = json.loads((record / "agent_activity.json").read_text())
-    assert activity["command_count"] == 1  # the Bash tool_use, via the Claude event normalizer
+    assert activity["command_count"] == 1  # the Bash tool call, from the trajectory
     assert activity["tool_counts"].get("Skill") == 1
     events = [json.loads(line) for line in (record / "agent_events.jsonl").read_text().splitlines()]
     assert all(e.get("harness_timestamp") for e in events)
     assert (record / "agent_last_message.txt").read_text() == "Converted and validated."
-    assert "not json" in (record / "agent_stderr.txt").read_text()
+    assert (record / "agent_stderr.txt").read_text() == ""  # the trajectory carries no agent stderr
     manifest = json.loads((record / "workspace_delta_manifest.json").read_text())
     added = sorted(item["path"] if isinstance(item, dict) else item for item in manifest["workspace_added_files"])
     assert added == ["client.py", "job.py"]
@@ -450,60 +451,87 @@ def test_linked_trials_do_not_count(tmp_path: Path, link_arm: bool):
     assert not has_agent_events(run)
 
 
-@pytest.mark.parametrize("agent,stream_name", [("claude", "claude-code.txt"), ("codex", "codex.txt")])
 @pytest.mark.parametrize("link_agent_dir", [True, False])
-def test_linked_agent_streams_are_ignored(tmp_path: Path, agent: str, stream_name: str, link_agent_dir: bool):
+def test_a_linked_trajectory_is_ignored(tmp_path: Path, link_agent_dir: bool):
     trial = tmp_path / "trial"
     agent_dir = trial / "agent"
     agent_dir.mkdir(parents=True)
-    stream = agent_dir / stream_name
-    stream.write_text(json.dumps({"type": "result", "result": "example"}) + "\nexample stderr\n")
-    path = agent_dir if link_agent_dir else stream
+    trajectory = agent_dir / "trajectory.json"
+    trajectory.write_text(json.dumps(_trajectory(False)))
+    path = agent_dir if link_agent_dir else trajectory
     outside = path.rename(tmp_path / "outside")
     path.symlink_to(outside, target_is_directory=link_agent_dir)
     record = tmp_path / "record"
     record.mkdir()
 
-    info = write_agent_events(agent, trial, record, None, None)
+    info = write_agent_events("claude", trial, record, None, None)
 
-    assert info == {"event_count": 0, "timestamped_from_agent_logs": 0, "stderr_lines": 0}
+    assert info == {"event_count": 0, "timestamped_from_trajectory": 0}
     for name in ("agent_events.jsonl", "agent_stderr.txt", "agent_last_message.txt"):
         assert (record / name).read_text() == ""
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-@pytest.mark.parametrize("link_at", ["none", "sessions", "subdirectory", "file"])
-def test_agent_timestamp_logs_must_be_regular_paths(tmp_path: Path, agent: str, link_at: str):
-    trial = tmp_path / "trial"
-    agent_dir = trial / "agent"
-    sessions = agent_dir / "sessions"
-    if agent == "claude":
-        stream_name = "claude-code.txt"
-        event = {"type": "result", "subtype": "success", "result": "Done", "uuid": "event-id"}
-        log = sessions / "projects" / "workspace" / "session.jsonl"
-        entry = {"uuid": "event-id", "timestamp": _ts(5)}
-    else:
-        stream_name = "codex.txt"
-        event = {"type": "thread.started", "thread_id": "fixture"}
-        log = sessions / "2026" / "12" / "06" / "rollout-example.jsonl"
-        entry = {"type": "session_meta", "timestamp": _ts(5)}
-    log.parent.mkdir(parents=True)
-    log.write_text(json.dumps(entry) + "\n")
-    (agent_dir / stream_name).write_text(json.dumps(event) + "\n")
-    if link_at != "none":
-        path = {"sessions": sessions, "subdirectory": log.parent, "file": log}[link_at]
-        outside = path.rename(tmp_path / "outside")
-        path.symlink_to(outside, target_is_directory=link_at != "file")
-    record = tmp_path / "record"
-    record.mkdir()
-    start = datetime.fromisoformat(T0.replace("Z", "+00:00"))
+def test_parallel_tool_calls_become_one_event_each(tmp_path: Path):
+    trajectory = _trajectory(False)
+    trajectory["steps"][1]["tool_calls"].append({"tool_call_id": "t9", "function_name": "Bash", "arguments": {"command": "pwd"}})
+    trajectory["steps"][1]["observation"]["results"].append({"source_call_id": "t9", "content": "/workspace"})
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps(trajectory))
 
-    info = write_agent_events(agent, trial, record, start, None)
+    events = trajectory_events(path, {})
 
-    assert info["event_count"] == 1
-    assert info["timestamped_from_agent_logs"] == int(link_at == "none")
-    event_record = json.loads((record / "agent_events.jsonl").read_text())
-    assert event_record["harness_timestamp"] == (_ts(5) if link_at == "none" else T0)
+    calls = [b for e in events if e["type"] == "assistant" for b in e["message"]["content"] if b["type"] == "tool_use"]
+    assert [c["input"]["command"] for c in calls] == ["ls -la", "pwd"]
+    assert all(len(e["message"]["content"]) == 1 for e in events if e["type"] == "assistant")
+    # The step's usage is counted once, on its first event.
+    usages = [e["message"]["usage"] for e in events if e["type"] == "assistant" and e["message"]["usage"]]
+    assert usages == [{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}]
+
+
+def test_a_tool_result_is_stamped_when_the_agent_next_acts(tmp_path: Path):
+    trajectory = _trajectory(False)
+    trajectory["steps"][1]["observation"]["results"][0]["extra"] = {
+        "tool_result_is_error": True,
+        "tool_result_metadata": {"tool_use_result": {"stdout": "", "stderr": "boom", "interrupted": False}},
+    }
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps(trajectory))
+
+    events = trajectory_events(path, {"agent_execution": {"started_at": _ts(1), "finished_at": _ts(31)}})
+
+    result = next(e for e in events if e["type"] == "user" and e["message"]["content"][0]["type"] == "tool_result")
+    assert result["timestamp"] == _ts(30)  # the next step, not the call's own time
+    assert result["message"]["content"][0]["is_error"] is True
+    assert result["tool_use_result"]["stderr"] == "boom"
+    final = events[-1]
+    assert final["type"] == "result" and final["result"] == "Converted and validated." and final["duration_ms"] == 30_000
+
+
+def test_an_unreadable_trajectory_gives_no_events(tmp_path: Path):
+    path = tmp_path / "trajectory.json"
+    path.write_text("not json")
+    assert trajectory_events(path, {}) == []
+    assert trajectory_events(None, {}) == []
+
+
+def test_every_agent_is_parsed_from_its_trajectory(run_dir: Path):
+    for trial in (run_dir / "baseline").iterdir():
+        (trial / "config.json").write_text(json.dumps({"agent": {"name": "codex", "model_name": None}}))
+    for trial in (run_dir / "with_skills").iterdir():
+        (trial / "config.json").write_text(json.dumps({"agent": {"name": "codex", "model_name": None}}))
+        (trial / "agent" / "trajectory.json").write_text(json.dumps(_trajectory(True, agent="codex")))
+
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    entry = next(e for e in plan["entries"] if e["mode"] == "with_skills")
+    record = root / entry["record_dir"]
+    activity = json.loads((record / "agent_activity.json").read_text())
+    usage = json.loads((record / "agent_usage.json").read_text())
+    assert activity["command_count"] == 1 and activity["tool_counts"].get("Skill") == 1
+    assert "agent=codex" in entry["record_dir"]
+    assert (usage["input_tokens"], usage["output_tokens"], usage["cost"]) == (10, 5, 0.01)
+    assert (record / "agent_last_message.txt").read_text() == "Converted and validated."
 
 
 def test_repeats_map_attempts_and_give_pass_at_k(run_dir: Path):
@@ -534,28 +562,6 @@ def test_repeats_map_attempts_and_give_pass_at_k(run_dir: Path):
     assert by_label["with_skills"]["pass_at_k"]["3"] == 1.0 and by_label["without_skills"]["pass_at_k"]["3"] == 1.0
     assert paired, "paired deltas with confidence intervals are expected for repeated attempts"
     assert (root / "reports" / "scenario_report.md").is_file()
-
-
-def test_codex_times_follow_rollout_order(tmp_path: Path):
-    sessions = tmp_path / "sessions" / "2026" / "12" / "06"
-    sessions.mkdir(parents=True)
-    rollout = [
-        {"timestamp": _ts(0), "type": "session_meta", "payload": {}},
-        {"timestamp": _ts(5), "type": "response_item", "payload": {"type": "custom_tool_call"}},
-        {"timestamp": _ts(7), "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution"}}},
-        {"timestamp": _ts(9), "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "AgentMessage"}}},
-        {"timestamp": _ts(10), "type": "event_msg", "payload": {"type": "task_complete"}},
-    ]
-    (sessions / "rollout-x.jsonl").write_text("\n".join(json.dumps(e) for e in rollout))
-    events = [
-        {"type": "thread.started"},
-        {"type": "item.started", "item": {"id": "item_1", "type": "command_execution"}},
-        {"type": "item.completed", "item": {"id": "item_1", "type": "command_execution"}},
-        {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message"}},
-        {"type": "turn.completed"},
-    ]
-    times = [t.strftime("%M:%S") if t else None for t in _codex_times(events, tmp_path)]
-    assert times == ["00:00", "00:05", "00:07", "00:09", "00:10"]
 
 
 def test_result_root_carries_the_guidance_and_verifier_verdicts(run_dir: Path):

@@ -138,21 +138,27 @@ skill_exposure:
     - "{container_home}/skills_list.json"
 
 # Normalized artifact outputs.
+# skill-uplift builds every agent's events from Harbor's trajectory, in one
+# event shape (skill_uplift.adapters.trajectory), so every agent uses the
+# same parsers as claude.yaml.
 final_message:
-  source_type: file
-  path: "{result_dir}/agent_last_message.txt"
+  source_type: structured_event
+  event_selector:
+    type: result
+    subtype: success
+  parser: generic_structured_event_message
 
 events:
-  parser: codex_jsonl
-  format: jsonl
+  parser: claude_stream_json
+  format: stream-json
 
 usage:
-  parser: codex_cumulative_usage
+  parser: claude_stream_usage
   fidelity: parsed
-  is_cumulative: true
+  is_cumulative: false
 
 activity:
-  parser: codex_jsonl_activity
+  parser: claude_stream_activity
 
 exit:
   classifier: stderr_patterns
