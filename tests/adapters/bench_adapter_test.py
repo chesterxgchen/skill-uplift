@@ -907,7 +907,7 @@ def test_a_malformed_trial_artifact_does_not_abort_the_rebuild(run_dir: Path):
     trajectory = json.loads((trial / "agent" / "trajectory.json").read_text())
     trajectory["steps"].insert(1, None)
     (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory))
-    (trial / "trajectory_ext.json").write_text(json.dumps({"schema_version": 1, "tool_calls": []}))
+    (trial / "trajectory_ext.json").write_text(json.dumps({"schema_version": 2, "tool_calls": []}))
 
     root = build_result_root(run_dir)
 
@@ -960,7 +960,7 @@ def test_a_read_only_trial_still_gets_the_full_report(run_dir: Path):
 def test_an_unreadable_extension_does_not_stop_the_rebuild(run_dir: Path):
     trial = next((run_dir / "with_skills").iterdir())
     extension = trial / "trajectory_ext.json"
-    extension.write_text(json.dumps({"schema_version": 1}))
+    extension.write_text(json.dumps({"schema_version": 2}))
     extension.chmod(0o000)
     try:
         root = build_result_root(run_dir)
