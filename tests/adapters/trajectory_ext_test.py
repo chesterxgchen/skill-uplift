@@ -670,7 +670,7 @@ def test_copied_context_from_a_resumed_session_does_not_count(tmp_path: Path):
     path = tmp_path / "trajectory.json"
     path.write_text(json.dumps({"session_id": "s", "steps": [
         # History from the earlier session that Pi resumed.
-        {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "Running the job.", "is_copied_context": True,
+        {"step_id": 1, "timestamp": "2026-12-06T21:00:01.000Z", "source": "agent", "message": "Running the job.", "is_copied_context": True,
          "metrics": {"prompt_tokens": 40, "completion_tokens": 20},
          "tool_calls": [{"tool_call_id": "old", "function_name": "bash", "arguments": {"command": "python job.py"}}],
          "observation": {"results": [{"source_call_id": "old", "content": failed, "extra": {"is_error": True}}]}},
@@ -686,4 +686,6 @@ def test_copied_context_from_a_resumed_session_does_not_count(tmp_path: Path):
     assert terminal_failure_anchor(event_timeline_from_text(events_path.read_text())) is None
     usage = parse_claude_stream_usage(events_path)
     assert (usage["input_tokens"], usage["output_tokens"]) == (0, 0)
-    assert any(e.get("subtype") == "copied_context" for e in events)  # kept as context
+    # An hour-old copied step neither anchors the run's start nor shows as activity.
+    assert all(e.get("timestamp") != "2026-12-06T21:00:01.000Z" for e in events)
+    assert events[0]["subtype"] == "init" and events[0]["timestamp"] == _ts(5)
