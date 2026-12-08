@@ -19,7 +19,8 @@ Format (``schema_version`` 1; every section optional)::
                             "started_at": "...", "finished_at": "...", "status": "completed"}],
       "reasoning": [{"timestamp": "...", "estimated_tokens": 50}],
       "results": [{"timestamp": "...", "subtype": "success", "is_error": false, "duration_ms": 0,
-                   "duration_api_ms": 0, "num_turns": 0, "total_cost_usd": 0.0, "usage": {}, "result": "..."}]
+                   "duration_api_ms": 0, "num_turns": 0, "total_cost_usd": 0.0, "usage": {},
+                   "model_usage": {"<model>": {...}}, "result": "..."}]
     }
 
 Each agent with more detail than its trajectory gets an extractor here that
@@ -191,6 +192,8 @@ def claude_extension(trial_dir: Path) -> dict | None:
                     "num_turns": event.get("num_turns"),
                     "total_cost_usd": event.get("total_cost_usd"),
                     "usage": event.get("usage") or {},
+                    # Per-model totals: the report counts the primary model's.
+                    "model_usage": event.get("modelUsage") if isinstance(event.get("modelUsage"), dict) else None,
                     "result": event.get("result") if isinstance(event.get("result"), str) else "",
                 }
             )
@@ -303,6 +306,7 @@ _FIELDS = {
     "results": {
         "timestamp": _STR, "subtype": _STR, "is_error": _BOOL, "duration_ms": _NUM, "duration_api_ms": _NUM,
         "num_turns": _NUM, "total_cost_usd": _NUM, "usage": (dict, type(None)), "result": _STR,
+        "model_usage": (dict, type(None)),
     },
 }
 

@@ -136,7 +136,9 @@ def _flagged_error(extra: dict, tool_result: dict) -> bool:
 _CODEX_TOOLS = {"exec_command", "write_stdin"}
 
 
-def _result_event(result: dict, session: str, stamp, uuid: str, agent_tool: str) -> tuple[dict, str | None]:
+def _result_event(
+    result: dict, session: str, stamp, uuid: str, agent_tool: str, call_metadata: dict | None = None
+) -> tuple[dict, str | None, bool]:
     """A tool_result event with the command's outcome as structured fields, and
     the Codex session ID when the command is still running. A text header is
     read only from the tool that writes it: Codex's from its exec_command and
@@ -145,13 +147,18 @@ def _result_event(result: dict, session: str, stamp, uuid: str, agent_tool: str)
     content = _text(result.get("content"))
     tool_result = dict(_dict(_dict(extra.get("tool_result_metadata")).get("tool_use_result")))
     is_error = _flagged_error(extra, tool_result)
+    # Harbor keeps a call's structured metadata (Codex: exit_code) on the step.
     code = _structured_exit(extra, tool_result)
+    if code is None:
+        code = _structured_exit(_dict(call_metadata), {})
+    exit_known = code is not None
     running = None
     header = _codex_header(content) if agent_tool in _CODEX_TOOLS else None
     if code is None and header is not None:
         exited = _CODEX_HEADER_EXIT.search(header)
         if exited:
             code = int(exited.group(1))
+            exit_known = True
         else:
             match = _CODEX_HEADER_RUNNING.search(header)
             running = match.group(1) if match else None
@@ -176,10 +183,10 @@ def _result_event(result: dict, session: str, stamp, uuid: str, agent_tool: str)
         },
         "tool_use_result": tool_result,
     }
-    return event, running
+    return event, running, exit_known
 
 
-def _resolve_poll(event: dict, pending: dict, poll_session) -> dict | None:
+def _resolve_poll(event: dict, pending: dict, poll_session, exit_known: bool) -> dict | None:
     """A write_stdin poll's result. Its output is added to the pending command
     of that session (every chunk, so nothing the command printed is lost);
     when it reports an exit, the command takes this result's time and outcome
@@ -196,13 +203,26 @@ def _resolve_poll(event: dict, pending: dict, poll_session) -> dict | None:
     polls = command["tool_use_result"].setdefault("codex_poll_headers", [])
     polls.append(header)
     item["content"] = item["content"] + output
-    if not _CODEX_HEADER_EXIT.search(header):
-        return None  # still running
+    if not exit_known:
+        return None  # still running (no structured exit, no exit header)
     del pending[str(poll_session)]
     command["timestamp"] = event["timestamp"]
     command["tool_use_result"] = {**tool_result, "codex_poll_headers": polls}
     item["is_error"] = bool(tool_result.get("is_error"))
     return command
+
+
+def _call_metadata(step: dict, call_id: str) -> dict:
+    """Harbor's per-call metadata: extra.tool_call_details[call_id].metadata
+    on a step with several calls, extra.tool_metadata on a single-call step."""
+    extra = _dict(step.get("extra"))
+    details = _dict(_dict(_dict(extra.get("tool_call_details")).get(call_id)).get("metadata"))
+    if details:
+        return details
+    calls = _dicts(step.get("tool_calls"))
+    if len(calls) == 1 and str(calls[0].get("tool_call_id")) == call_id:
+        return _dict(extra.get("tool_metadata"))
+    return {}
 
 
 def _filled_times(steps: list[dict], end: str | None) -> list[str | None]:
@@ -316,14 +336,17 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
             finished = _dict(ext_calls.get(item.get("source_call_id") or "")).get("finished_at")
             name, arguments = call_names.get(str(item.get("source_call_id")), ("", {}))
             agent_tool = str(arguments.get("agent_tool") or name) if name == "Bash" else name
-            event, running = _result_event(item, session, finished or result_stamp, f"{uuid}-result-{index}", agent_tool)
+            event, running, exit_known = _result_event(
+                item, session, finished or result_stamp, f"{uuid}-result-{index}", agent_tool,
+                _call_metadata(step, str(item.get("source_call_id"))),
+            )
             if running is not None and name == "Bash":
                 pending[running] = event  # resolved by a later poll, or left pending
                 continue
             events.append(event)
             if name == "write_stdin":
                 # A command resolved by this poll goes in at the poll's time.
-                resolved = _resolve_poll(event, pending, arguments.get("session_id"))
+                resolved = _resolve_poll(event, pending, arguments.get("session_id"), exit_known)
                 if resolved is not None:
                     events.append(resolved)
 
@@ -391,6 +414,7 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
                     "uuid": f"{session}-result-{index}",
                     **{k: item.get(k) for k in ("subtype", "is_error", "duration_ms", "duration_api_ms", "num_turns", "total_cost_usd", "usage")},
                     "result": item.get("result") or last_text,
+                    **({"modelUsage": item["model_usage"]} if isinstance(item.get("model_usage"), dict) else {}),
                 }
             )
     else:
