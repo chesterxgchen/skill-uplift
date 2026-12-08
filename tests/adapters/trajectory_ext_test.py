@@ -539,3 +539,47 @@ def test_an_older_extension_without_logs_is_ignored(tmp_path: Path):
     (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"total_cost_usd": 0.61}]}))
 
     assert trial_extension(trial) == {}  # the report uses the trajectory alone
+
+
+def _failed_codex_command(output: str) -> str:
+    return f"Chunk ID: a\nWall time: 2 seconds\nProcess exited with code 1\nOutput:\n{output}"
+
+
+def test_a_file_edit_never_erases_the_previous_commands_failure(tmp_path: Path):
+    from skill_uplift.analysis.harness.reports._events import event_timeline_from_text, terminal_failure_anchor
+
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content": _failed_codex_command(
+             "Traceback (most recent call last):\nModuleNotFoundError: No module named 'torchvision'\n")}]}},
+        {"step_id": 2, "timestamp": _ts(3), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c2", "function_name": "apply_patch", "arguments": {"input": "*** Begin Patch"}}],
+         "observation": {"results": [{"source_call_id": "c2", "content": "Success. Updated the following files: job.py"}]}},
+    ]}))
+
+    timeline = event_timeline_from_text(_events_text(trajectory_events(path, {})))
+
+    command = next(item for item in timeline if item["kind"] == "command")
+    assert "ModuleNotFoundError" in command["output"]
+    assert terminal_failure_anchor(timeline) is not None
+
+
+def test_the_task_prompt_is_not_the_agents_prediction(tmp_path: Path):
+    from skill_uplift.analysis.harness.reports._events import predicted_failure_message
+
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "user", "message": "Convert the code. The job will fail if nvflare is missing."},
+        {"step_id": 2, "timestamp": _ts(2), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content": _failed_codex_command(
+             "ModuleNotFoundError: No module named 'nvflare'\n")}]}},
+    ]}))
+    events_text = _events_text(trajectory_events(path, {}))
+
+    assert predicted_failure_message(events_text) is None
+    # The same words from the agent are its prediction.
+    agent_said = events_text.replace('"type": "user"', '"type": "assistant"', 1)
+    assert predicted_failure_message(agent_said) is not None
