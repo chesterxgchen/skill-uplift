@@ -49,7 +49,7 @@ def test_invalid_fedstats_cli_checks_stop_before_sdk_preparation(tmp_path, monke
 def test_valid_fedstats_cli_checks_reach_the_generated_task(tmp_path, monkeypatch, materialize_args):
     prepared = tmp_path / "prepared"
     (prepared / "skills").mkdir(parents=True)
-    (prepared / "lock.json").write_text('{"sdk":"nvflare","skills":[]}')
+    (prepared / "lock.json").write_text('{"sdk":"nvflare","source":{"type":"repo"},"skills":[]}')
     sdk_repo = str(tmp_path / "sdk-source")
 
     def prepare(sdk, *, ref, repo):

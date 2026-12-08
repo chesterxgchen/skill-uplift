@@ -9,8 +9,13 @@ signals, structure correctness, generated-code signals, activity insights, the
 "Why" analysis, cost comparison, SVG charts, pass@k, and paired deltas.
 
 The report engine is kept; its inputs come from Harbor's outputs (agent
-trajectories, trial results, verifier evidence), and the copied runner and
-image-build code are to be removed (see docs/design.md, Roadmap).
+trajectories, trial results, verifier evidence). The copied runner and
+image-build code is removed: `host/runner.py`, `host/build.py`, and
+`container/agent_run.py` keep only what the report uses (report writing and
+replay, pair compilation, evaluation-criteria staging, runtime output roots),
+and modules only the runner used (`background_tasks`, `container/progress`,
+`container/sdk_skills_setup`, `container/skills`, `hooks/`, `sdks/config`,
+`sdks/registry`) are deleted, with their copied tests.
 
 The code reads agent-skills-bench's result-root format (`run_plan.json` and a
 `records/` tree). `skill_uplift.adapters` writes Harbor runs in that format.
@@ -60,13 +65,13 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   report commands take the run lock; `common.write_json_atomic`,
   `host.runner.write_benchmark_reports` and `replay_result_root`, `rca`'s output
   folder, and `metrics_report.write_reports` require it; `ScenarioCompilation.write`
-  and `clean_pair_result_root` refuse such a folder; the insights renderer lists
+  refuses such a folder; the insights renderer lists
   later attempts' diagnostics.
 - The agent profiles' `images.report` names skill-uplift's diagnostics image
   (`skill-uplift-investigator:{agent}`), and `rca._select_agent` takes the
   investigator from `SKILL_UPLIFT_INVESTIGATOR` (set by `skill_uplift.diagnostics`).
 
-The report imports helpers from the copied runner. Harbor runs the agents.
+Harbor runs the agents; nothing here starts a container or an agent.
 
 ## Tests
 

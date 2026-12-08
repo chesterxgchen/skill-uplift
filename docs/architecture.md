@@ -324,9 +324,9 @@ naming the first. The rule is enforced where the writes happen, not per command:
 
 | Layer | Enforcement |
 |---|---|
-| Entry points | the report builder, `bin/diagnose.sh`, and the copied `host.runner report`, RCA, insights, and metrics commands take the lock; the copied `events`, `artifacts`, and `records` commands take the lock of every run their path arguments point into |
+| Entry points | the report builder, `bin/diagnose.sh`, and the copied RCA, insights, and metrics commands take the lock; the copied `events`, `artifacts`, and `records` commands take the lock of every run their path arguments point into |
 | Shared writers | the JSON writer, report rendering and replay, the RCA output folder, and the metrics writer check that the current thread of the current process holds the lock (`UnlockedWrite` otherwise; a forked child holds nothing), so a command that forgets it fails instead of racing |
-| New result trees | `ScenarioCompilation.write` and the pair cleanup refuse a run's `RUN/bench/` (the copied `scenarios` compiler, `pair`, `scenario`) |
+| New result trees | `ScenarioCompilation.write` refuses a run's `RUN/bench/` (the copied `scenarios` compiler) |
 
 A run's report is recognized by the run layout: a folder named `bench` next to
 the run's `task_input.json`. `report --out` may not point inside one, and
