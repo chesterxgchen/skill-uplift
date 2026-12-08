@@ -32,8 +32,13 @@ Conversion tasks share one prompt, apart from the custom aggregator task's
 added request, and statistics tasks share another; both are given as written.
 Conversion tasks start the agent in the project folder, as the prompt's
 "current directory" expects, and install the project's training requirements
-at image build. The `fedstats` tasks include a reference solution, so
-`--agent oracle` checks that their verifier passes a correct result.
+at image build. Every task includes a reference solution (`solution/solve.sh`),
+so `--agent oracle` checks that its verifier passes a correct result: the
+conversion solutions add a Client API `client.py` and a FedAvg `job.py` (plus
+`aggregators.py` for the custom aggregator task, and `server_model.py` for the
+Hugging Face task) without modifying the project's files, and run the job in
+the simulator; the Hugging Face solution downloads the project's small public
+model.
 
 Every task runs with the full NVFLARE skill set in the with_skills arm, as a
 user who installs the skills would have it, including `nvflare-orient` and
