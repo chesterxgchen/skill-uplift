@@ -22,8 +22,7 @@ normalized here, at the boundary:
   still running when the trajectory ends keeps its output, with its exit
   marked unknown (``tool_use_result.exit_status``).
 - Steps Harbor marks ``is_copied_context`` (history from an earlier session
-  of a resumed run) are kept as context messages only: their calls, results,
-  and usage do not count toward this run.
+  of a resumed run) are dropped: they belong to that session.
 - Every event records the agent that issued it (``agent_scope``: "" for the
   root, the subagent's ID prefix otherwise), so intent is matched per agent.
 - Malformed parts of a trajectory (a step, call, or result that is not an
@@ -277,20 +276,6 @@ def _steps_events(
         result_stamp = times[position + 1] if position + 1 < len(times) else end_stamp or stamp
         uuid = f"{session}-{prefix}{step.get('step_id')}"
         text = _text(step.get("message"))
-        if step.get("is_copied_context") is True:
-            # History copied from an earlier session (a resumed run): context
-            # only. Its calls, results, and usage belong to that session.
-            events.append(
-                {
-                    "type": "system",
-                    "subtype": "copied_context",
-                    "session_id": session,
-                    "timestamp": stamp,
-                    "uuid": uuid,
-                    "message": {"role": "system", "content": [{"type": "text", "text": text}]},
-                }
-            )
-            continue
         if step.get("source") in ("user", "system"):
             # The task prompt (user) and environment notes (system) are never
             # the agent's own words.
@@ -369,13 +354,19 @@ def _steps_events(
     return events, last_text
 
 
+def _run_steps(trajectory: dict) -> list[dict]:
+    """The trajectory's steps from this run, without history copied from an
+    earlier session (``is_copied_context``)."""
+    return [step for step in _dicts(trajectory.get("steps")) if step.get("is_copied_context") is not True]
+
+
 def _subagent_events(trajectory: dict, session: str, prefix: str, end_stamp) -> list[dict]:
     """Events of the subagent trajectories Harbor embeds (subagent_trajectories),
     recursively; each one's call IDs are namespaced by its trajectory ID."""
     events: list[dict] = []
     for index, sub in enumerate(_dicts(trajectory.get("subagent_trajectories"))):
         sub_prefix = f"{prefix}{sub.get('trajectory_id') or sub.get('session_id') or index}:"
-        steps = _dicts(sub.get("steps"))
+        steps = _run_steps(sub)
         sub_events, _ = _steps_events(
             steps, _filled_times(steps, end_stamp), _dict(sub.get("agent")), session, sub_prefix, {}, {}, end_stamp
         )
@@ -404,7 +395,7 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
     ext_calls = _dict(extension.get("tool_calls"))
     agent = _dict(trajectory.get("agent"))
     session = str(trajectory.get("session_id") or "")
-    steps = _dicts(trajectory.get("steps"))
+    steps = _run_steps(trajectory)
     execution = _dict(result.get("agent_execution"))
     end_stamp = execution.get("finished_at") if isinstance(execution.get("finished_at"), str) else None
     times = _filled_times(steps, end_stamp)
@@ -524,7 +515,7 @@ def _result_from_trajectory(trajectory: dict, result: dict, steps: list, session
         "session_id": session,
         "timestamp": stamp,
         "uuid": f"{session}-result",
-        "num_turns": sum(1 for s in steps if s.get("source") == "agent" and s.get("is_copied_context") is not True),
+        "num_turns": sum(1 for s in steps if s.get("source") == "agent"),
         "duration_ms": duration_ms,
         "total_cost_usd": final.get("total_cost_usd"),
         "usage": {
