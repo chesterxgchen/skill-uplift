@@ -581,10 +581,12 @@ def _stage_evaluation_criteria(
     source); agent-skills-bench's own staging converts and validates them.
     """
     relative = profile.evaluation_criteria if profile else None
-    commit = (lock.get("source") or {}).get("commit")
-    if not (profile and relative and commit and sdk):
+    source = lock.get("source") or {}
+    # The cache folder: release-<version> for a release, the commit for a ref.
+    folder = f"release-{source.get('version')}" if source.get("type") == "release" else source.get("commit")
+    if not (profile and relative and folder and sdk):
         return None
-    candidate = CACHE_DIR / profile.name / commit / "src" / relative
+    candidate = CACHE_DIR / profile.name / folder / "src" / relative
     if not candidate.exists():
         return None
     staging = result_root / "_criteria"
