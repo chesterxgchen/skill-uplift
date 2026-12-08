@@ -1284,12 +1284,15 @@ def event_timeline_from_text(events_text: str) -> list[dict[str, Any]]:
             elif codex_item.get("type") in ("agent_message", "reasoning"):
                 text = str(codex_item.get("text") or "").strip()
                 if text:
-                    items.append({"kind": "message", "text": text})
+                    items.append({"kind": "message", "role": "agent", "text": text})
             continue
         resolved_tool_result = False
+        has_result_id = False
+        # skill-uplift: keep who wrote a message (the task prompt is a user message).
+        role = {"assistant": "agent", "user": "user"}.get(str(payload.get("type") or ""), "other")
         for entry in message_content_items(payload):
             if entry.get("type") == "text" and str(entry.get("text") or "").strip():
-                items.append({"kind": "message", "text": str(entry["text"]).strip()})
+                items.append({"kind": "message", "role": role, "text": str(entry["text"]).strip()})
             elif entry.get("type") == "tool_use" and isinstance(entry.get("input"), dict):
                 command = str(entry["input"].get("command") or "")
                 if command:
@@ -1299,6 +1302,7 @@ def event_timeline_from_text(events_text: str) -> list[dict[str, Any]]:
                     if tool_id:
                         pending_commands_by_tool_id[tool_id] = command_item
             elif entry.get("type") == "tool_result":
+                has_result_id = has_result_id or bool(entry.get("tool_use_id"))
                 command_item = pending_commands_by_tool_id.pop(str(entry.get("tool_use_id") or ""), None)
                 if command_item is None:
                     continue
@@ -1307,7 +1311,19 @@ def event_timeline_from_text(events_text: str) -> list[dict[str, Any]]:
                 command_item["exit_code"], command_item["status"] = tool_result_exit(payload, entry, output)
                 resolved_tool_result = True
         result = payload.get("tool_use_result")
-        if not resolved_tool_result and isinstance(result, dict) and items and items[-1]["kind"] == "command":
+        # skill-uplift: results are attached by call ID. Only a result without
+        # one may fall back to the last command, and only while that command is
+        # still waiting for its output: another tool's result (a file edit)
+        # must never overwrite a completed command's evidence.
+        if (
+            not resolved_tool_result
+            and not has_result_id
+            and isinstance(result, dict)
+            and items
+            and items[-1]["kind"] == "command"
+            and "status" not in items[-1]
+            and not items[-1]["output"]
+        ):
             items[-1]["output"] = "\n".join(
                 str(result.get(key) or "") for key in ("stdout", "stderr") if result.get(key)
             )
@@ -1683,7 +1699,8 @@ def predicted_failure_message(events_text: str) -> dict[str, str] | None:
     anchor_index, signature = anchored
     subject = signature["subject"].split(".")[0].lower()
     for item in timeline[:anchor_index]:
-        if item["kind"] != "message":
+        # skill-uplift: only the agent's own messages can be its prediction.
+        if item["kind"] != "message" or item.get("role", "agent") != "agent":
             continue
         lowered = str(item.get("text") or "").lower()
         if subject in lowered and any(pattern.search(lowered) for pattern in _FAILURE_PREDICTION_CUE_PATTERNS):
