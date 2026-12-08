@@ -77,3 +77,24 @@ def test_release_is_the_default_only_when_no_sdk_is_given(tmp_path: Path, monkey
     sdk.prepare("demo", ref=ref, repo=repo)
 
     assert chosen == [expected]
+
+
+def test_report_finds_a_release_s_evaluation_files_in_its_cache(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from skill_uplift.adapters import bench
+
+    (tmp_path / "demo" / "release-1.0.0" / "src" / "skills").mkdir(parents=True)
+    monkeypatch.setattr(bench, "CACHE_DIR", tmp_path)
+    seen = []
+
+    def stage(**kwargs):
+        seen.append(kwargs["explicit_path"])
+        return SimpleNamespace(staged_entrypoint="e", sha256="s", source_format="f", source_path="p")
+
+    monkeypatch.setattr(bench, "resolve_and_stage_evaluation_criteria", stage)
+    profile = SimpleNamespace(name="demo", evaluation_criteria="skills")
+    lock = {"source": {"type": "release", "version": "1.0.0", "commit": "abc"}}
+
+    assert bench._stage_evaluation_criteria(profile, lock, "demo", tmp_path / "root") is not None
+    assert seen == [str(tmp_path / "demo" / "release-1.0.0" / "src" / "skills")]
