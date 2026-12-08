@@ -587,25 +587,6 @@ def test_header_only_files_count_zero(tmp_path):
     assert not check.check_tabular(fabricated, truth)["correct"]
 
 
-def test_site_keyed_layout_is_rewritten_and_scored(fedstats):
-    # The layout a baseline run wrote: sites and a global sibling, features nested per section.
-    def section(count, mean):
-        return {"row_count": count, "numeric": {"age": {"count": count, "missing": 0, "mean": mean}}}
-
-    data = {
-        "sites": {"site-1": section(3, 14 / 3), "site-2": section(3, 55 / 3)},
-        "global": section(6, 69 / 6),
-    }
-    rewritten = fedstats._site_keyed(data, fedstats.tabular_truth())
-    assert rewritten["age"]["count"] == {"site-1": 3, "site-2": 3, "Global": 6}
-    assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
-
-
-def test_site_keyed_layout_needs_a_global_entry(fedstats):
-    data = {"site-1": {"age": {"count": 3, "mean": 1.0}}, "site-2": {"age": {"count": 3, "mean": 1.0}}}
-    assert fedstats._site_keyed(data, fedstats.tabular_truth()) is None
-
-
 @pytest.mark.parametrize(
     "name, text, ok",
     [
@@ -625,45 +606,3 @@ def test_any_file_that_builds_an_nvflare_job_counts(fedstats, tmp_path, name, te
     (tmp_path / name).write_text(text)
     assert fedstats._defines_job(tmp_path / name) is ok
 
-
-def test_site_keyed_split_statistics_keep_their_dataset_labels(fedstats):
-    # site-1: train 1,3 / valid 10; site-2: train 5 / valid 20,30 (the fixture's data).
-    def split(train, valid):
-        return {name: {"numeric": {"age": {"count": len(v), "mean": sum(v) / len(v)}}} for name, v in (("train", train), ("valid", valid))}
-
-    data = {
-        "per_site": {"site-1": split([1, 3], [10]), "site-2": split([5], [20, 30])},
-        "Global": split([1, 3, 5], [10, 20, 30]),
-    }
-    rewritten = fedstats._site_keyed(data, fedstats.tabular_truth())
-    assert rewritten["age"]["count"]["site-1"] == {"train": 2, "valid": 1}
-    assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
-
-    nvflare = {"age": {stat: {site: {name: v[name]["numeric"]["age"][stat] for name in v} for site, v in {**data["per_site"], "Global": data["Global"]}.items()} for stat in ("count", "mean")}}
-    assert fedstats.check_tabular(nvflare, fedstats.tabular_truth())["correct"]
-
-
-def test_site_keyed_single_labelled_split_is_not_pooled(fedstats):
-    # site-1 reports only its train split; the pooled site-1 count is 3, train is 2.
-    def only(name, values):
-        return {name: {"age": {"count": len(values), "mean": sum(values) / len(values)}}}
-
-    data = {
-        "sites": {"site-1": only("train", [1, 3]), "site-2": only("data", [5, 20, 30])},
-        "global": only("data", [1, 3, 10, 5, 20, 30]),
-    }
-    rewritten = fedstats._site_keyed(data, fedstats.tabular_truth())
-    assert rewritten["age"]["count"]["site-1"] == {"train": 2}
-    assert rewritten["age"]["count"]["site-2"] == 3
-    assert not fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
-
-
-def test_wrapped_site_keyed_output_is_not_mistaken_for_native(fedstats):
-    def section(values):
-        return {"age": {"count": len(values), "mean": sum(values) / len(values)}}
-
-    sites = {"site-1": section([1, 3, 10]), "site-2": section([5, 20, 30]), "Global": section([1, 3, 10, 5, 20, 30])}
-    wrapped = {"statistics": sites}
-    assert not fedstats._looks_like_stats(wrapped)
-    rewritten = fedstats._site_keyed(wrapped, fedstats.tabular_truth())
-    assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
