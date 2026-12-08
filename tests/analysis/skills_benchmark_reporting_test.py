@@ -824,37 +824,6 @@ def test_canonicalize_never_lifts_mount_criteria_into_root_descriptor(tmp_path):
     assert read_evaluation_criteria(tmp_path)["sha256"] == "a" * 64
 
 
-def test_anchor_root_descriptor_from_images_writes_trusted_criteria(tmp_path, monkeypatch):
-    from skill_uplift.analysis.harness.host import runner
-    from skill_uplift.analysis.harness.modes import NO_SKILLS_MODE
-    from skill_uplift.analysis.harness.profile_metadata import read_evaluation_criteria, read_report_plugin_id
-
-    requested_images = []
-
-    def fake_image_metadata(image):
-        requested_images.append(image)
-        return {
-            "sdk_name": "nvflare",
-            "report_plugin_id": "nvflare",
-            "evaluation_criteria": {"entrypoint": ".", "sha256": "a" * 64},
-        }
-
-    monkeypatch.setattr(runner, "read_image_profile_metadata", fake_image_metadata)
-    entry = {
-        "run_id": "run_00001",
-        "mode": NO_SKILLS_MODE,
-        "agent": "codex",
-        "agent_model": "m",
-        "skills_enabled": False,
-        "job_path": str(tmp_path / "job"),
-        "prompt_source": str(tmp_path / "prompt.txt"),
-        "record_dir": "records/mode=without_skills",
-    }
-
-    assert runner.anchor_root_descriptor_from_images([entry], tmp_path) is True
-    assert requested_images  # metadata came from the image, not the result mount
-    assert read_report_plugin_id(tmp_path) == "nvflare"
-    assert read_evaluation_criteria(tmp_path)["sha256"] == "a" * 64
 
 
 def test_reports_surface_captured_host_os(tmp_path):

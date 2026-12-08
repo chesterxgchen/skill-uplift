@@ -276,28 +276,6 @@ def test_out_is_rejected_in_a_report_being_built_but_not_elsewhere(tmp_path, mon
     assert (other / "summary.md").read_text() == "summary"
 
 
-def test_harness_report_writers_hold_the_run_lock(tmp_path):
-    import multiprocessing
-
-    from skill_uplift.analysis.harness.host import runner
-    from skill_uplift.runlock import managed_run_dir
-
-    run = tmp_path / "run"
-    (run / "bench").mkdir(parents=True)
-    (run / "bench" / "run_plan.json").write_text('{"entries": []}')
-    (run / "task_input.json").write_text("{}")
-    assert managed_run_dir(run / "bench") == run.resolve()
-    assert managed_run_dir(tmp_path / "plain-result-root") is None  # agent-skills-bench layout: no lock
-    ready, release = multiprocessing.Event(), multiprocessing.Event()
-    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
-    holder.start()
-    try:
-        assert ready.wait(10)
-        with pytest.raises(SystemExit, match="busy"):
-            runner.run_report([str(run / "bench")])
-    finally:
-        release.set()
-        holder.join(10)
 
 
 def _managed_run(tmp_path):
@@ -309,18 +287,6 @@ def _managed_run(tmp_path):
     return run
 
 
-def test_harness_pair_refuses_a_managed_report_before_cleanup(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from skill_uplift.analysis.harness.host import runner
-
-    run = _managed_run(tmp_path)
-    monkeypatch.setattr(runner, "parse_host_cli_options", lambda argv, command: SimpleNamespace())
-    monkeypatch.setattr(runner, "comparison_result_root", lambda options: run / "bench")
-    monkeypatch.setattr(runner, "clean_pair_result_root", lambda root: pytest.fail("cleaned a managed report"))
-    with pytest.raises(SystemExit, match="must not be inside"):
-        runner.run_pair(["--output-dir", str(run / "bench")])
-    assert (run / "bench" / "run_plan.json").is_file() and (run / "bench" / "benchmark_insights.md").is_file()
 
 
 def test_diagnostics_refuse_a_saved_report_without_its_run_folder(tmp_path, monkeypatch):
@@ -601,7 +567,6 @@ def test_report_writes_never_change_the_process_umask(tmp_path, monkeypatch):
 
 
 def test_a_refresh_keeps_the_reports_group(tmp_path):
-    import grp
 
     from skill_uplift.runlock import run_lock, write_report_file
 

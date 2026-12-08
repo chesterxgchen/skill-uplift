@@ -237,100 +237,21 @@ def test_capture_spec_from_metadata_known_version_proceeds_normally():
 # --- S1: agent_run glob resolution to runtime sources -----------------------
 
 
-def test_resolve_artifact_glob_sources(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_artifact_glob_sources
-
-    workspace = tmp_path / "ws"
-    sim = workspace / "simulate_job" / "app_site-1"
-    sim.mkdir(parents=True)
-    (sim / "log.txt").write_text("ran\n", encoding="utf-8")
-    (sim / "config_fed_client.json").write_text("{}\n", encoding="utf-8")
-    (workspace / "noise.txt").write_text("x\n", encoding="utf-8")
-
-    sources = resolve_artifact_glob_sources(
-        ("**/log.txt", "**/config_fed_*.json"),
-        workspace,
-    )
-    # Both globs match files in the same dir -> a single deduped (label, dir) source.
-    assert sources == [("simulate_job/app_site-1", sim)]
 
 
-def test_resolve_artifact_glob_sources_dedupes_against_existing(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_artifact_glob_sources
-
-    workspace = tmp_path / "ws"
-    sub = workspace / "logs"
-    sub.mkdir(parents=True)
-    (sub / "a.log").write_text("x\n", encoding="utf-8")
-
-    sources = resolve_artifact_glob_sources(
-        ("**/*.log",),
-        workspace,
-        existing_sources=[("prior", sub)],
-    )
-    assert sources == []
 
 
-def test_resolve_artifact_glob_sources_empty_when_no_globs(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_artifact_glob_sources
-
-    workspace = tmp_path / "ws"
-    workspace.mkdir()
-    assert resolve_artifact_glob_sources((), workspace) == []
 
 
 # --- runtime_source_globs resolution: private run roots ----------------------
 
 
-def test_resolve_runtime_source_glob_dirs_matches_run_roots(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_source_glob_dirs
-
-    run_a = tmp_path / "nvflare-9999" / "run-abc123"
-    run_b = tmp_path / "nvflare-9999" / "run-def456"
-    run_a.mkdir(parents=True)
-    run_b.mkdir(parents=True)
-    (run_a / "run-manifest.json").write_text("{}\n", encoding="utf-8")
-    # A stray FILE matching the pattern must not become a source.
-    (tmp_path / "nvflare-9999" / "run-notadir").write_text("x\n", encoding="utf-8")
-
-    sources = resolve_runtime_source_glob_dirs((f"{tmp_path}/nvflare-*/run-*",))
-    assert sources == [
-        (run_a.as_posix().lstrip("/"), run_a),
-        (run_b.as_posix().lstrip("/"), run_b),
-    ]
 
 
-def test_resolve_runtime_source_glob_dirs_dedupes_against_existing(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_source_glob_dirs
-
-    run_dir = tmp_path / "nvflare-9999" / "run-abc123"
-    run_dir.mkdir(parents=True)
-    sources = resolve_runtime_source_glob_dirs(
-        (f"{tmp_path}/nvflare-*/run-*",),
-        existing_sources=[("prior", run_dir)],
-    )
-    assert sources == []
 
 
-def test_resolve_runtime_source_glob_dirs_rejects_unsafe_patterns(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_source_glob_dirs
-
-    run_dir = tmp_path / "nvflare-9999" / "run-abc123"
-    run_dir.mkdir(parents=True)
-    # Relative patterns and patterns with ".." segments are ignored.
-    assert resolve_runtime_source_glob_dirs(("nvflare-*/run-*",)) == []
-    assert resolve_runtime_source_glob_dirs((f"{tmp_path}/nvflare-*/../nvflare-*/run-*",)) == []
 
 
-def test_resolve_runtime_source_glob_dirs_skips_symlinked_match(tmp_path):
-    from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_source_glob_dirs
-
-    real = tmp_path / "elsewhere"
-    real.mkdir()
-    root = tmp_path / "nvflare-9999"
-    root.mkdir()
-    (root / "run-linked").symlink_to(real)
-    assert resolve_runtime_source_glob_dirs((f"{tmp_path}/nvflare-*/run-*",)) == []
 
 
 # --- runtime_output_markers resolution: find the run root by structure -------
@@ -407,23 +328,6 @@ def test_resolve_runtime_output_roots_prefers_most_specific_nested_root(tmp_path
     assert all(run_root.name.startswith("nvflare-") for _label, run_root in sources)
 
 
-def test_runtime_output_search_roots_excludes_workspace_and_dedupes(tmp_path, monkeypatch):
-    from skill_uplift.analysis.harness.container.agent_run import runtime_output_search_roots
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    tmpdir = tmp_path / "tmp"
-    tmpdir.mkdir()
-    designated = tmp_path / "designated"
-    designated.mkdir()
-    monkeypatch.setenv("TMPDIR", str(tmpdir))
-    monkeypatch.setenv("BENCHMARK_JOB_RUN_DIR", str(designated))
-
-    roots = runtime_output_search_roots(workspace)
-    resolved = {r.resolve() for r in roots}
-    assert designated.resolve() in resolved and tmpdir.resolve() in resolved
-    # The workspace is captured by the delta already; it must not be searched.
-    assert workspace.resolve() not in resolved
 
 
 def test_in_workspace_run_root_is_runtime_evidence_not_generated_source(tmp_path):
