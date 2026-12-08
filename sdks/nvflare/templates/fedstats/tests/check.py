@@ -37,6 +37,7 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
   columns = ["age", "visits"]          required for "no_header", in CSV order
 """
 
+import ast
 import csv
 import hashlib
 import json
@@ -209,12 +210,15 @@ def _looks_like_stats(data) -> bool:
     return False
 
 
-def _site_keyed(data, features) -> dict | None:
+def _site_keyed(data, truth: dict) -> dict | None:
     """Rewrite a site-keyed tabular result into the NVFLARE hierarchy.
 
     Finds the first dict (breadth first) keyed by every expected site, with a
-    "global" key (any case) beside the sites or one level up, then collects
-    each expected feature's count and mean under each site and the global entry.
+    "global" key (any case) beside the sites or one level up. Under each site
+    and the global entry, each expected feature's {count, mean} is collected.
+    One occurrence is that site's pooled value; several are per-dataset values
+    labelled by the nearest enclosing key naming one of the site's datasets
+    (file name or a fixed alias), so the usual per-dataset checks apply.
     """
     queue, home = [(data, None)], None
     while queue and home is None:
@@ -231,31 +235,45 @@ def _site_keyed(data, features) -> dict | None:
     if home is None:
         return None
 
-    def stats_of(tree, feature):
-        stack = [tree]
+    def occurrences(tree, feature):
+        found, stack = [], [(tree, ())]
         while stack:
-            node = stack.pop()
+            node, path = stack.pop()
             if isinstance(node, dict):
                 value = node.get(feature)
                 if isinstance(value, dict) and ("count" in value or "mean" in value):
-                    return value
-                stack.extend(node.values())
-        return None
+                    found.append((path, value))
+                else:
+                    stack.extend((child, path + (key,)) for key, child in node.items())
+        return found
 
     out = {}
-    for feature in features:
+    for feature, expected in truth.items():
         for where, tree in home.items():
-            found = stats_of(tree, feature)
+            found = occurrences(tree, feature)
+            names = {_split_key(ds): ds for ds in expected["by_dataset"]["count"].get(where, {})}
+            if len(found) == 1:
+                entries = {None: found[0][1]}
+            else:
+                entries = {}
+                for path, value in found:
+                    label = next((names[_split_key(k)] for k in reversed(path) if _split_key(k) in names), None)
+                    if label is None or label in entries:
+                        entries = {}  # an unlabelled or repeated split: not scorable for this site
+                        break
+                    entries[label] = value
             for stat in ("count", "mean"):
-                if found and stat in found:
-                    out.setdefault(feature, {}).setdefault(stat, {})[where] = found[stat]
+                values = {label: value[stat] for label, value in entries.items() if stat in value}
+                if values:
+                    per_site = out.setdefault(feature, {}).setdefault(stat, {})
+                    per_site[where] = values[None] if None in values else values
     return out if _looks_like_stats(out) else None
 
 
-def find_stats_outputs(features=()) -> list[tuple[Path, dict, bool]]:
+def find_stats_outputs(truth=None) -> list[tuple[Path, dict, bool]]:
     """Statistics-shaped JSON files written during the run, as (path, NVFLARE
     hierarchy, written in that hierarchy). A site-keyed layout is rewritten
-    when features are given (tabular).
+    when tabular truth is given.
 
     Ignores files in the baseline manifest and files not modified after it was
     recorded (at image build, after setup), so a result staged before the
@@ -289,7 +307,7 @@ def find_stats_outputs(features=()) -> list[tuple[Path, dict, bool]]:
                 continue
             if _looks_like_stats(data):
                 found.append((path, data, True))
-            elif features and (rewritten := _site_keyed(data, features)):
+            elif truth and (rewritten := _site_keyed(data, truth)):
                 found.append((path, rewritten, False))
     return found
 
@@ -532,18 +550,37 @@ def check_image(output: dict, truth: dict) -> dict:
     }
 
 
-JOB_MARKERS = ("FedJob", "Recipe")
-
-
 def _defines_job(path: Path) -> bool:
-    """A created Python file that imports nvflare and builds a FedJob or a recipe."""
+    """A created Python file that imports a FedJob or recipe class from nvflare
+    and calls it. Parsed, so a mention in a comment or docstring never counts."""
     if path.suffix != ".py" or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
         return False
     try:
-        text = path.read_text()
-    except (OSError, UnicodeDecodeError):
+        tree = ast.parse(path.read_text())
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
         return False
-    return "nvflare" in text and any(marker in text for marker in JOB_MARKERS)
+
+    def builder(name: str) -> bool:
+        return name.endswith(("Job", "Recipe"))
+
+    classes, modules = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "nvflare":
+            classes |= {alias.asname or alias.name for alias in node.names if builder(alias.name)}
+        elif isinstance(node, ast.Import):
+            modules |= {alias.asname or alias.name for alias in node.names if alias.name.split(".")[0] == "nvflare"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in classes:
+                return True
+            if isinstance(func, ast.Attribute) and builder(func.attr):
+                root = func.value
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                if isinstance(root, ast.Name) and (root.id in modules or root.id == "nvflare"):
+                    return True
+    return False
 
 
 def main() -> None:
@@ -552,7 +589,7 @@ def main() -> None:
     delta = workspace_delta()
     job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)]
     truth = tabular_truth() if kind == "tabular" else image_truth()
-    found = find_stats_outputs(list(truth) if kind == "tabular" else ())
+    found = find_stats_outputs(truth if kind == "tabular" else None)
     outputs = [path for path, _, _ in found]
 
     results = []
