@@ -31,16 +31,19 @@ def test_codex_event_normalizer_returns_agent_event():
     assert re.match(r"\d{4}-\d{2}-\d{2}T", event["harness_timestamp"])
 
 
-def test_known_pending_agent_event_normalizer_fails_fast():
+def test_an_agent_without_its_own_profile_uses_the_generic_harbor_profile():
+    # skill-uplift: every agent runs under Harbor and is read from its trajectory.
     from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
 
+    adapter = load_agent_adapter("hermes")
+    assert adapter.name == "hermes"
+    assert adapter._cfg.events.parser == "claude_stream_json"
     try:
-        load_agent_adapter("hermes")
+        load_agent_adapter("Not An Agent!")
     except ValueError as exc:
-        assert "BENCHMARK_AGENT='hermes'" in str(exc)
-        assert "known but not implemented" in str(exc)
+        assert "BENCHMARK_AGENT='Not An Agent!'" in str(exc)
     else:
-        raise AssertionError("unsupported benchmark agent should fail before event parsing")
+        raise AssertionError("a name that is not an agent id should still be rejected")
 
 
 def test_codex_agent_config_loads_parser_and_classifier_ids():
@@ -51,9 +54,11 @@ def test_codex_agent_config_loads_parser_and_classifier_ids():
     config = AgentConfig.load(config_path)
 
     assert config.name == "codex"
-    assert config.events.parser == "codex_jsonl"
-    assert config.usage.parser == "codex_cumulative_usage"
-    assert config.activity.parser == "codex_jsonl_activity"
+    # skill-uplift builds every agent's events from Harbor's trajectory, so
+    # Codex uses the same parsers as Claude.
+    assert config.events.parser == "claude_stream_json"
+    assert config.usage.parser == "claude_stream_usage"
+    assert config.activity.parser == "claude_stream_activity"
     assert config.exit_classifier == "stderr_patterns"
     assert config.exit_config["rules"]
     assert "{prompt_text}" not in json.dumps(config.raw)
@@ -1063,7 +1068,7 @@ def test_agent_config_rejects_unknown_parser_id(tmp_path):
 
     source_path = BENCHMARK_ROOT / "config" / "agents" / "codex.yaml"
     config_path = tmp_path / "bad_parser.yaml"
-    config_path.write_text(source_path.read_text(encoding="utf-8").replace("codex_jsonl", "missing_parser", 1))
+    config_path.write_text(source_path.read_text(encoding="utf-8").replace("parser: claude_stream_json", "parser: missing_parser", 1))
 
     try:
         AgentConfig.load(config_path)
@@ -1095,7 +1100,7 @@ def test_agent_config_rejects_unknown_final_message_source_type(tmp_path):
 
     source_path = BENCHMARK_ROOT / "config" / "agents" / "codex.yaml"
     config_path = tmp_path / "bad_final_source.yaml"
-    config_path.write_text(source_path.read_text(encoding="utf-8").replace("source_type: file", "source_type: bad"))
+    config_path.write_text(source_path.read_text(encoding="utf-8").replace("source_type: structured_event", "source_type: bad"))
 
     try:
         AgentConfig.load(config_path)
