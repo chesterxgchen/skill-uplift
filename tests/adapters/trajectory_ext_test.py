@@ -558,3 +558,23 @@ def test_a_command_with_an_unknown_exit_is_never_a_success(tmp_path: Path):
     span = agent_command_spans({"agent_events_text": _events_text(trajectory_events(path, {}))})[0]
     assert "Simulation workspace" in span["output"]  # kept as evidence
     assert not command_succeeded(span)
+
+
+def test_a_pending_retry_does_not_hide_an_earlier_failure(tmp_path: Path):
+    from skill_uplift.analysis.harness.reports._events import event_timeline_from_text, terminal_failure_anchor
+
+    failed = "Chunk ID: a\nWall time: 3 seconds\nProcess exited with code 1\nOutput:\nTraceback (most recent call last):\nModuleNotFoundError: No module named 'nvflare.app_opt.pt.recipes'\n"
+    pending = "Chunk ID: b\nWall time: 1 seconds\nProcess running with session ID 4\nOutput:\nSimulation workspace: /tmp/simulation\n"
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content": failed}]}},
+        {"step_id": 2, "timestamp": _ts(5), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c2", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "c2", "content": pending}]}},
+    ]}))
+
+    timeline = event_timeline_from_text(_events_text(trajectory_events(path, {"agent_execution": {"finished_at": _ts(9)}})))
+
+    assert terminal_failure_anchor(timeline) is not None  # the failure still stands
