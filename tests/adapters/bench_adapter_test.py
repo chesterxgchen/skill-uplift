@@ -968,3 +968,15 @@ def test_an_unreadable_extension_does_not_stop_the_rebuild(run_dir: Path):
         extension.chmod(0o644)
 
     assert (root / "benchmark_insights.md").is_file()
+
+
+def test_an_unreadable_trajectory_does_not_stop_the_rebuild(run_dir: Path):
+    trial = next((run_dir / "with_skills").iterdir())
+    trajectory = trial / "agent" / "trajectory.json"
+    trajectory.chmod(0o000)
+    try:
+        root = build_result_root(run_dir)
+    finally:
+        trajectory.chmod(0o644)
+
+    assert (root / "benchmark_insights.md").is_file()
