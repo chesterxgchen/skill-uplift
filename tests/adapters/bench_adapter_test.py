@@ -955,3 +955,16 @@ def test_a_read_only_trial_still_gets_the_full_report(run_dir: Path):
     assert not (trial / "trajectory_ext.json").exists()
     entry = next(e for e in json.loads((root / "run_plan.json").read_text())["entries"] if e["mode"] == "with_skills")
     assert json.loads((root / entry["record_dir"] / "agent_usage.json").read_text())["cost"] == 0.61
+
+
+def test_an_unreadable_extension_does_not_stop_the_rebuild(run_dir: Path):
+    trial = next((run_dir / "with_skills").iterdir())
+    extension = trial / "trajectory_ext.json"
+    extension.write_text(json.dumps({"schema_version": 1}))
+    extension.chmod(0o000)
+    try:
+        root = build_result_root(run_dir)
+    finally:
+        extension.chmod(0o644)
+
+    assert (root / "benchmark_insights.md").is_file()

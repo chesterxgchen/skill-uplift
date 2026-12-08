@@ -250,12 +250,12 @@ def trial_extension(trial_dir: Path) -> dict:
     extension = _extract(trial_dir)
     if not extension:
         return {}
-    path = _no_links(trial_dir, EXTENSION_FILE)
-    if path is not None and not path.exists():
-        try:
+    try:
+        path = _no_links(trial_dir, EXTENSION_FILE)
+        if path is not None and not path.exists():
             _save(path, extension)
-        except OSError:
-            pass  # optional: the report uses the extracted data either way
+    except OSError:
+        pass  # optional: the report uses the extracted data either way
     return extension
 
 
@@ -273,12 +273,14 @@ def ensure_extension(trial_dir: Path) -> Path | None:
 
 
 def load_extension(trial_dir: Path) -> dict:
-    path = _no_links(trial_dir, EXTENSION_FILE)
-    if path is None or not path.is_file():
-        return {}
+    """The saved extension when it is readable and valid; {} otherwise (the
+    report then uses the trajectory alone or a fresh extraction)."""
     try:
+        path = _no_links(trial_dir, EXTENSION_FILE)
+        if path is None or not path.is_file():
+            return {}
         value = json.loads(path.read_text(errors="replace"))
-    except ValueError:
+    except (OSError, ValueError):
         return {}
     if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION or not _valid(value):
         return {}  # the report uses the trajectory alone
