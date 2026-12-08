@@ -84,17 +84,20 @@ else
 fi
 
 agent_args=()
+# Web search and fetch tools are off in both arms: the skills under test come
+# only from the SDK ref, never from released copies on the web.
+no_web=(--ak disable_web_search=true)
 case "$AGENT" in
   claude|claude-code)
     AGENT="claude"
     resolve_claude_credentials
-    agent_args+=(-a claude-code)
+    agent_args+=(-a claude-code "${no_web[@]}")
     [[ -n "$MODEL" ]] && agent_args+=(-m "$MODEL") ;;
   codex)
     resolve_codex_credentials
     codex_home="${CODEX_HOME:-$HOME/.codex}"
     export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-    agent_args+=(-a skill_uplift.agents.codex:Codex)
+    agent_args+=(-a skill_uplift.agents.codex:Codex "${no_web[@]}")
     if [[ -f "$codex_home/config.toml" ]]; then
       agent_args+=(--ak "config=$codex_home/config.toml")
       # Harbor requires a model name; use the CLI default from config.toml.
