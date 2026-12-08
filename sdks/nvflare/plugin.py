@@ -15,6 +15,7 @@ SCORE_LABELS = {
     # templates/fedstats
     "stats_output_found": "Statistics output written",
     "stats_correct": "Statistics match the data",
+    "file_conventions": "Skill file names (client.py, job.py; with skills only)",
 }
 
 

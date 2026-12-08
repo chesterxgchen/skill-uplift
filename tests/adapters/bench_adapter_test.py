@@ -21,6 +21,7 @@ changes, and quality gate.
 """
 
 import json
+import shutil
 import os
 import runpy
 from datetime import datetime
@@ -321,8 +322,24 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(
     main.__globals__.update(
         CONFIG=task_checks, WORKSPACE=work, SOURCE=source, DATA_DIR=data, BASELINE=baseline,
         OUT=out, EVIDENCE=out / "evidence", SEARCH_ROOTS=(work,),
+        INJECTED_SKILLS=run_dir.parent / "runtime-skills",
     )
     main()
+    # Baseline arm (no injected skills): file names are not enforced.
+    assert json.loads((out / "checks.json").read_text())["file_conventions"] == {"enforced": False, "missing": ["client.py"]}
+    if accepted and effective_format == "header" and not legacy_default:
+        skill = run_dir.parent / "runtime-skills" / "nvflare-fed-stats"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: nvflare-fed-stats\n---\n")
+        main()  # with_skills arm, no client.py
+        assert json.loads((out / "reward.json").read_text())["file_conventions"] == 0
+        assert json.loads((out / "reward.json").read_text())["reward"] == 0
+        (source / "client.py").write_text("")
+        main()
+        assert json.loads((out / "reward.json").read_text())["file_conventions"] == 1
+        shutil.rmtree(skill.parent)
+        (source / "client.py").unlink()
+        main()
 
     checks = json.loads((out / "checks.json").read_text())
     assert list(checks["truth"]) == names
