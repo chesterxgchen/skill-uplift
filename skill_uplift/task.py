@@ -6,7 +6,7 @@ Harbor task inside the run folder:
 
     <run>/task/<name>/
     ├── task.toml            template task.toml + the input's [harbor.*] overrides
-    ├── instruction.md       the prompt, verbatim
+    ├── instruction.md       the prompt, verbatim, then the unattended-install authorization
     ├── environment/         template environment/ + sdk/ (wheels, lock.json) + source/
     │                        + task_setup.sh (the input's setup command, run at image build)
     ├── tests/               template tests/ + task_checks.json (+ the input's tests/ as tests/task/)
@@ -30,6 +30,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from skill_uplift.analysis.harness.scenario_prompt import UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION
 from skill_uplift.sdk import CACHE_DIR, ROOT, SDKS_DIR, load_profile, prepare
 
 COPY_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".venv", "*.pyc", ".DS_Store", ".ipynb_checkpoints")
@@ -337,7 +338,10 @@ def materialize(
     config = _deep_merge(config, task.harbor)
     config.setdefault("metadata", {}).update({"task": task.name, "template": template_name})
     (out / "task.toml").write_text(_dump_toml(config) + "\n")
-    (out / "instruction.md").write_text(task.prompt)
+    # Runs are unattended: no one can approve an install. Both arms get the same
+    # explicit authorization agent-skills-bench appends with --unattended-dependency-install.
+    separator = "\n" if task.prompt.endswith("\n") else "\n\n"
+    (out / "instruction.md").write_text(f"{task.prompt}{separator}{UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION}")
 
     sdk_dir = out / "environment" / "sdk"
     sdk_dir.mkdir(parents=True, exist_ok=True)
