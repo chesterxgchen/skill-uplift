@@ -912,3 +912,29 @@ def test_a_malformed_trial_artifact_does_not_abort_the_rebuild(run_dir: Path):
     root = build_result_root(run_dir)
 
     assert (root / "benchmark_insights.md").is_file()
+
+
+@pytest.mark.parametrize("agent", ["opencode", "hermes", "openclaw"])
+def test_a_generic_agent_builds_and_replays_in_a_fresh_process(run_dir: Path, agent: str):
+    import subprocess
+    import sys
+
+    for arm in ("baseline", "with_skills"):
+        for trial in (run_dir / arm).iterdir():
+            (trial / "config.json").write_text(json.dumps({"agent": {"name": agent, "model_name": None}}))
+            (trial / "agent" / "trajectory.json").write_text(json.dumps(_trajectory(arm == "with_skills", agent=agent)))
+    root = build_result_root(run_dir)
+
+    # Replay in a new interpreter: nothing registered in this process carries over.
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from skill_uplift.runlock import run_lock\n"
+        "from skill_uplift.analysis.harness.host.runner import replay_result_root\n"
+        "with run_lock(Path(sys.argv[1]), 'replay test'):\n"
+        "    replay_result_root(Path(sys.argv[2]))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script, str(run_dir), str(root)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+    plan = json.loads((root / "run_plan.json").read_text())
+    assert {e["agent"] for e in plan["entries"]} == {agent}

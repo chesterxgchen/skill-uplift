@@ -111,12 +111,10 @@ def _bench_agent_name(trial_config: dict) -> str:
         return "codex"
     # Any other Harbor agent: its events come from the trajectory in the shared
     # shape, so it is reported under its own name with the generic profile.
-    label = re.sub(r"[^a-z0-9_-]+", "-", name or import_path.rsplit(":", 1)[-1].rsplit(".", 1)[-1]).strip("-")
+    label = re.sub(r"[^a-z0-9_-]+", "-", name or import_path.rsplit(":", 1)[-1].rsplit(".", 1)[-1]).strip("-_")
     if not label:
         raise SystemExit("Harbor trial config names no agent")
-    from skill_uplift.analysis.harness.agents.registry import register_harbor_agent
-
-    return register_harbor_agent(label)
+    return label  # the registry gives it the generic Harbor profile (harbor.yaml)
 
 
 # ---------- agent events ----------

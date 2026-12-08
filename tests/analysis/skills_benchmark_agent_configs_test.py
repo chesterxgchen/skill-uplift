@@ -31,16 +31,19 @@ def test_codex_event_normalizer_returns_agent_event():
     assert re.match(r"\d{4}-\d{2}-\d{2}T", event["harness_timestamp"])
 
 
-def test_known_pending_agent_event_normalizer_fails_fast():
+def test_an_agent_without_its_own_profile_uses_the_generic_harbor_profile():
+    # skill-uplift: every agent runs under Harbor and is read from its trajectory.
     from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
 
+    adapter = load_agent_adapter("hermes")
+    assert adapter.name == "hermes"
+    assert adapter._cfg.events.parser == "claude_stream_json"
     try:
-        load_agent_adapter("hermes")
+        load_agent_adapter("Not An Agent!")
     except ValueError as exc:
-        assert "BENCHMARK_AGENT='hermes'" in str(exc)
-        assert "known but not implemented" in str(exc)
+        assert "BENCHMARK_AGENT='Not An Agent!'" in str(exc)
     else:
-        raise AssertionError("unsupported benchmark agent should fail before event parsing")
+        raise AssertionError("a name that is not an agent id should still be rejected")
 
 
 def test_codex_agent_config_loads_parser_and_classifier_ids():

@@ -9,8 +9,11 @@ normalized here, at the boundary:
 - A shell call is a ``Bash`` tool call with ``{"command": ...}``, whatever
   the agent names it (Codex ``exec_command`` with ``cmd``, ``shell``,
   ``bash``, ``run_shell_command``, ...).
-- An exit status that an agent reports only as text ("Process exited with
-  code 1") becomes an explicit exit code and error flag.
+- A command's outcome comes from structured fields first (an error flag,
+  ``extra.error``, an ``exit_code`` in the result metadata); text is read only
+  from a recognized tool header (Codex's "Process exited with code N" before
+  its "Output:" line), never from what the command printed. It is passed on
+  as ``tool_use_result.exit_code`` and the error flag.
 - Malformed parts of a trajectory (a step, call, or result that is not an
   object) are skipped, and a step without a timestamp takes its neighbor's,
   in trajectory order, so the events keep their order.
@@ -32,7 +35,10 @@ _SHELL_TOOLS = {
     "shell_command", "run_command", "execute_command", "terminal", "run_terminal_cmd",
 }
 _COMMAND_KEYS = ("command", "cmd")
-_EXIT_TEXT = re.compile(r"(?:process exited with code|exit code:?|exit status:?|exited with code)\s*(-?\d+)", re.IGNORECASE)
+# Codex's exec_command output header: "Chunk ID: ...", "Wall time: ...",
+# "Process exited with code N", ..., then "Output:" and what the command printed.
+_CODEX_HEADER_EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.MULTILINE)
+_HEADER_LINES = 8
 
 
 def _dict(value) -> dict:
@@ -96,22 +102,38 @@ def _tool_block(call: dict) -> dict:
     return {"type": "tool_use", "id": call.get("tool_call_id"), "name": name, "input": arguments}
 
 
+def _structured_exit(extra: dict, tool_result: dict) -> int | None:
+    for source in (tool_result, extra, _dict(extra.get("metadata")), _dict(extra.get("tool_result_metadata"))):
+        value = source.get("exit_code")
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _header_exit(content: str) -> int | None:
+    """The exit code in Codex's output header, read only above its "Output:"
+    line, so text the command printed is never taken as its status."""
+    header, separator, _ = content.partition("\nOutput:")
+    if not separator or header.count("\n") >= _HEADER_LINES or not header.startswith("Chunk ID:"):
+        return None
+    match = _CODEX_HEADER_EXIT.search(header)
+    return int(match.group(1)) if match else None
+
+
 def _result_event(result: dict, session: str, stamp, uuid: str) -> dict:
-    """A tool_result event with an explicit exit status when the agent reported one."""
+    """A tool_result event carrying the command's outcome as structured fields."""
     extra = _dict(result.get("extra"))
     content = _text(result.get("content"))
-    is_error = bool(extra.get("tool_result_is_error"))
     tool_result = dict(_dict(_dict(extra.get("tool_result_metadata")).get("tool_use_result")))
-    match = _EXIT_TEXT.search(content)
-    if match:
-        code = int(match.group(1))
-        tool_result.setdefault("exit_code", code)
-        if code != 0:
-            is_error = True
-            tool_result["is_error"] = True
-        if not re.search(r"\bExit code\s+[0-9]+\b", content, re.IGNORECASE):
-            # The report reads an exit status from "Exit code N" in the output.
-            content = f"Exit code {code}\n{content}"
+    is_error = bool(extra.get("tool_result_is_error")) or bool(tool_result.get("is_error")) or extra.get("error") not in (None, "", False)
+    code = _structured_exit(extra, tool_result)
+    if code is None:
+        code = _header_exit(content)
+    if code is not None:
+        tool_result["exit_code"] = code
+        is_error = is_error or code != 0
+    if is_error:
+        tool_result["is_error"] = True
     event = {
         "type": "user",
         "session_id": session,

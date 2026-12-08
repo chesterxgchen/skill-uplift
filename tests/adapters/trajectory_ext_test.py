@@ -203,3 +203,65 @@ def test_a_missing_timestamp_keeps_the_command_span(tmp_path: Path):
     order = [(e["type"], (e.get("message") or {}).get("content", [{}])[0].get("type")) for e in events]
     assert order.index(("assistant", "tool_use")) < order.index(("user", "tool_result"))
     assert [s["command"] for s in agent_command_spans({"agent_events_text": _events_text(events)})] == ["sleep 5"]
+
+
+def _spans(events: list[dict]) -> list[tuple]:
+    from skill_uplift.analysis.harness.reports._events import agent_command_spans
+
+    return [(s["command"], s["exit_code"], s["status"]) for s in agent_command_spans({"agent_events_text": _events_text(events)})]
+
+
+def _one_call_trajectory(tmp_path: Path, name: str, arguments: dict, result: dict) -> Path:
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "t1", "function_name": name, "arguments": arguments}],
+         "observation": {"results": [{"source_call_id": "t1", **result}]}},
+        {"step_id": 2, "timestamp": _ts(5), "source": "agent", "message": "Done."},
+    ]}))
+    return path
+
+
+def test_printed_exit_text_never_overrides_the_codex_header(tmp_path: Path):
+    content = "Chunk ID: a1\nWall time: 0.1 seconds\nProcess exited with code 0\nOriginal token count: 4\nOutput:\nExit code 7\n"
+    path = _one_call_trajectory(tmp_path, "exec_command", {"cmd": "echo 'Exit code 7'"}, {"content": content})
+
+    assert _spans(trajectory_events(path, {})) == [("echo 'Exit code 7'", 0, "completed")]
+
+
+def test_exit_text_outside_a_recognized_header_is_ignored(tmp_path: Path):
+    path = _one_call_trajectory(tmp_path, "bash", {"command": "cat log"}, {"content": "Process exited with code 3\n"})
+
+    assert _spans(trajectory_events(path, {})) == [("cat log", 0, "completed")]
+
+
+def test_an_opencode_tool_error_fails_the_command(tmp_path: Path):
+    # Harbor's OpenCode converter records a failed tool in the result's extra.error.
+    path = _one_call_trajectory(tmp_path, "bash", {"command": "python job.py"},
+                                {"content": "No such file", "extra": {"error": "No such file"}})
+
+    assert _spans(trajectory_events(path, {})) == [("python job.py", 1, "failed")]
+
+
+def test_a_structured_exit_code_wins(tmp_path: Path):
+    path = _one_call_trajectory(tmp_path, "run_shell_command", {"command": "make"},
+                                {"content": "Exit code 0", "extra": {"metadata": {"exit_code": 2}}})
+
+    assert _spans(trajectory_events(path, {})) == [("make", 2, "failed")]
+
+
+def test_the_extractor_skips_a_null_step(tmp_path: Path):
+    trial = _claude_trial(tmp_path)
+    trajectory = json.loads((trial / "agent" / "trajectory.json").read_text())
+    trajectory["steps"].insert(1, None)
+    (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory))
+
+    assert ensure_extension(trial) == trial / EXTENSION_FILE
+    assert load_extension(trial)["steps"] == {"2": {"request_id": "req-1"}, "3": {"request_id": "req-2"}}
+
+
+def test_a_wrongly_typed_extension_field_falls_back_to_the_trajectory(tmp_path: Path):
+    trial = _claude_trial(tmp_path)
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"result": 42}]}))
+
+    assert load_extension(trial) == {}
