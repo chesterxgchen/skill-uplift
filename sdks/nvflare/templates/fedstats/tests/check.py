@@ -199,13 +199,19 @@ def image_truth() -> dict:
 # ---------- statistics output ----------
 
 
+# NVFLARE statistic names; the native layout is {feature: {statistic: {site: ...}}}.
+STATISTICS = {"count", "sum", "mean", "stddev", "var", "histogram", "quantile", "min", "max", "failure_count"}
+
+
 def _looks_like_stats(data) -> bool:
+    """The native layout: a feature whose statistic entry (a known name) has a Global site.
+    A Global key at any other level (a wrapper around site-keyed output) does not count."""
     if not isinstance(data, dict) or not data:
         return False
     for stats in data.values():
         if isinstance(stats, dict):
-            for per_site in stats.values():
-                if isinstance(per_site, dict) and "Global" in per_site:
+            for stat, per_site in stats.items():
+                if stat in STATISTICS and isinstance(per_site, dict) and "Global" in per_site:
                     return True
     return False
 
