@@ -474,39 +474,6 @@ def test_an_older_extension_is_extracted_again_and_replaced(tmp_path: Path):
     assert json.loads((trial / EXTENSION_FILE).read_text())["schema_version"] == 2
 
 
-def _v1_extension() -> dict:
-    return {"schema_version": 1, "agent": "claude-code", "steps": {"2": {"request_id": "req-saved"}},
-            "results": [{"timestamp": _ts(51), "subtype": "success", "total_cost_usd": 0.61, "duration_api_ms": 9000,
-                         "usage": {"input_tokens": 3, "output_tokens": 4}, "result": "Finished."}]}
-
-
-def test_an_earlier_extension_without_logs_is_upgraded_not_dropped(tmp_path: Path):
-    from skill_uplift.adapters.trajectory_ext import trial_extension
-
-    trial = _claude_trial(tmp_path)
-    (trial / "agent" / "claude-code.txt").unlink()
-    (trial / "agent" / "sessions" / "projects" / "-workspace" / "s.jsonl").unlink()
-    (trial / EXTENSION_FILE).write_text(json.dumps(_v1_extension()))
-
-    extension = trial_extension(trial)
-
-    assert extension["schema_version"] == 2 and extension["results"][0]["total_cost_usd"] == 0.61
-    assert json.loads((trial / EXTENSION_FILE).read_text())["results"][0]["total_cost_usd"] == 0.61
-
-
-def test_an_upgrade_merges_fresh_sections_over_saved_ones(tmp_path: Path):
-    from skill_uplift.adapters.trajectory_ext import trial_extension
-
-    trial = _claude_trial(tmp_path)
-    (trial / "agent" / "claude-code.txt").unlink()  # only the session log is left
-    (trial / EXTENSION_FILE).write_text(json.dumps(_v1_extension()))
-
-    extension = trial_extension(trial)
-
-    assert extension["results"][0]["total_cost_usd"] == 0.61  # kept: the stream is gone
-    assert extension["steps"]["2"] == {"request_id": "req-1"}  # fresh from the session log
-
-
 def test_a_command_still_running_at_the_end_keeps_its_output_with_an_unknown_exit(tmp_path: Path):
     content = "Chunk ID: a\nWall time: 1 seconds\nProcess running with session ID 4\nOutput:\nnvflare ConfigError: bad job\n"
     path = _one_call_trajectory(tmp_path, "exec_command", {"cmd": "python job.py"}, {"content": content})
@@ -518,23 +485,6 @@ def test_a_command_still_running_at_the_end_keeps_its_output_with_an_unknown_exi
     spans = agent_command_spans({"agent_events_text": _events_text(events)})
     assert [(s["command"], s["exit_code"], s["status"]) for s in spans] == [("python job.py", None, "unknown")]
     assert "ConfigError: bad job" in spans[0]["output"]
-
-
-def test_a_partly_recovered_section_keeps_unmatched_saved_records(tmp_path: Path):
-    from skill_uplift.adapters.trajectory_ext import trial_extension
-
-    trial = _claude_trial(tmp_path)  # its stream has one result summary, at _ts(51)
-    saved = _v1_extension()
-    saved["results"] = [
-        {"timestamp": _ts(51), "total_cost_usd": 0.30, "result": "first"},
-        {"timestamp": _ts(55), "total_cost_usd": 0.31, "result": "second"},
-    ]
-    (trial / EXTENSION_FILE).write_text(json.dumps(saved))
-
-    extension = trial_extension(trial)
-
-    assert [r["timestamp"] for r in extension["results"]] == [_ts(51), _ts(55)]  # the second is kept
-    assert extension["results"][0]["total_cost_usd"] == 0.61  # the recovered one is refreshed
 
 
 def test_a_malformed_extension_version_is_ignored(tmp_path: Path):
@@ -578,3 +528,14 @@ def test_a_pending_retry_does_not_hide_an_earlier_failure(tmp_path: Path):
     timeline = event_timeline_from_text(_events_text(trajectory_events(path, {"agent_execution": {"finished_at": _ts(9)}})))
 
     assert terminal_failure_anchor(timeline) is not None  # the failure still stands
+
+
+def test_an_older_extension_without_logs_is_ignored(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)
+    (trial / "agent" / "claude-code.txt").unlink()
+    (trial / "agent" / "sessions" / "projects" / "-workspace" / "s.jsonl").unlink()
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"total_cost_usd": 0.61}]}))
+
+    assert trial_extension(trial) == {}  # the report uses the trajectory alone
