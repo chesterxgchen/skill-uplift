@@ -1,0 +1,51 @@
+# skill-uplift: the profile for any Harbor agent without its own profile here
+# (opencode, pi, Gemini CLI, ...). Harbor runs these agents, so the launch and
+# skill exposure sections are descriptive only; the report reads their events
+# from Harbor's trajectory (skill_uplift.adapters.trajectory), in the same
+# event shape and with the same parsers as claude.yaml and codex.yaml.
+name: harbor
+display_name: Harbor agent
+default_model: unspecified_default
+agent_home_env: HARBOR_AGENT_HOME
+container_home: /workspace/.agent
+
+images:
+  skills: agent-skills-benchmark:{agent}-skills
+  baseline: agent-skills-benchmark:{agent}-baseline
+  report: skill-uplift-investigator:claude
+
+launch:
+  prompt_input_mode: stdin
+  argv:
+    - harbor-agent
+
+skill_exposure:
+  mechanism_type: launch_flag
+  skill_root: "{container_home}/skills"
+  launch_args: []
+
+final_message:
+  source_type: structured_event
+  event_selector:
+    type: result
+    subtype: success
+  parser: generic_structured_event_message
+
+events:
+  parser: claude_stream_json
+  format: stream-json
+
+usage:
+  parser: claude_stream_usage
+  fidelity: parsed
+  is_cumulative: false
+
+activity:
+  parser: claude_stream_activity
+
+exit:
+  classifier: stderr_patterns
+  rules:
+    - category: agent_cli_missing
+      exit_codes:
+        - 127

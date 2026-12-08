@@ -872,3 +872,43 @@ def test_partial_assessments_fail_and_are_retried(run_dir: Path, monkeypatch):
     assert not any((d / "code_quality_assessment.json").exists() for d in calls)
     diagnostics.run_code_quality_evaluation(root, lambda p, c: "", "fake")
     assert len(calls) == 2 * len(first["failed"])  # retried, not skipped
+
+
+def test_any_harbor_agent_with_a_trajectory_gets_the_full_report(run_dir: Path):
+    for arm in ("baseline", "with_skills"):
+        for trial in (run_dir / arm).iterdir():
+            (trial / "config.json").write_text(json.dumps({"agent": {"name": "opencode", "model_name": None}}))
+            trajectory = _trajectory(arm == "with_skills", agent="opencode")
+            # opencode names its shell tool "bash".
+            trajectory["steps"][1]["tool_calls"][0]["function_name"] = "bash"
+            (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory))
+    assert has_agent_events(run_dir)
+
+    root = build_result_root(run_dir)
+
+    plan = json.loads((root / "run_plan.json").read_text())
+    entry = next(e for e in plan["entries"] if e["mode"] == "with_skills")
+    assert "agent=opencode" in entry["record_dir"]
+    activity = json.loads((root / entry["record_dir"] / "agent_activity.json").read_text())
+    assert activity["command_count"] == 1
+    assert (root / "benchmark_insights.md").is_file()
+
+
+def test_runs_without_trajectories_get_the_summary_only(run_dir: Path):
+    for trial in (*(run_dir / "baseline").iterdir(), *(run_dir / "with_skills").iterdir()):
+        (trial / "agent" / "trajectory.json").unlink()
+        (trial / "config.json").write_text(json.dumps({"agent": {"name": "oracle"}}))
+
+    assert not has_agent_events(run_dir)
+
+
+def test_a_malformed_trial_artifact_does_not_abort_the_rebuild(run_dir: Path):
+    trial = next((run_dir / "with_skills").iterdir())
+    trajectory = json.loads((trial / "agent" / "trajectory.json").read_text())
+    trajectory["steps"].insert(1, None)
+    (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory))
+    (trial / "trajectory_ext.json").write_text(json.dumps({"schema_version": 1, "tool_calls": []}))
+
+    root = build_result_root(run_dir)
+
+    assert (root / "benchmark_insights.md").is_file()

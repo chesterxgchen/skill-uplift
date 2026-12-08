@@ -228,9 +228,11 @@ Harbor, or SDK installation), re-creatable with
 | Summary | `jobs/{run}/report.md` | Verifier scores per arm, time, tokens, cost, one line per trial |
 | Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (charts), `reports/scenario_report.md` (aggregates, winner policy) |
 
-The full report is produced for Claude Code and Codex runs, from Harbor's
-trajectory; no-op and reference-solution runs have no agent events and get
-the summary only.
+The full report is produced for every run whose trials have a Harbor
+trajectory, for any agent: Claude Code and Codex use their own profiles, and
+any other Harbor agent is reported under its own name with the generic
+profile (`harbor.yaml`). No-op and reference-solution runs have no trajectory
+and get the summary only.
 
 ### Common evidence structure and adapters
 

@@ -29,6 +29,7 @@ Harbor-specific inputs and how they map:
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
@@ -108,7 +109,14 @@ def _bench_agent_name(trial_config: dict) -> str:
         return "claude"
     if "codex" in name or "codex" in import_path:
         return "codex"
-    raise SystemExit(f"No agent-skills-bench event parser for Harbor agent {name or import_path!r}")
+    # Any other Harbor agent: its events come from the trajectory in the shared
+    # shape, so it is reported under its own name with the generic profile.
+    label = re.sub(r"[^a-z0-9_-]+", "-", name or import_path.rsplit(":", 1)[-1].rsplit(".", 1)[-1]).strip("-")
+    if not label:
+        raise SystemExit("Harbor trial config names no agent")
+    from skill_uplift.analysis.harness.agents.registry import register_harbor_agent
+
+    return register_harbor_agent(label)
 
 
 # ---------- agent events ----------
@@ -554,15 +562,16 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
 
 
 def has_agent_events(run_dir: Path) -> bool:
-    """True when the run's trials come from an agent this adapter can parse (Claude, Codex)."""
-    config_path = _first_trial_config(run_dir.resolve())
-    if config_path is None:
-        return False
-    try:
-        _bench_agent_name(_load(config_path, {}) or {})
-    except SystemExit:
-        return False
-    return True
+    """True when the run's trials have Harbor agent trajectories (any agent;
+    the no-op and reference-solution agents write none)."""
+    run_dir = run_dir.resolve()
+    for arm in ARM_FOR_MODE.values():
+        for trial in _arm_trial_dirs(run_dir, arm):
+            trajectory = _unlinked_path(trial, "agent/trajectory.json")
+            config = _unlinked_path(trial, "config.json")
+            if trajectory is not None and trajectory.is_file() and config is not None and config.is_file():
+                return True
+    return False
 
 
 def _stage_evaluation_criteria(

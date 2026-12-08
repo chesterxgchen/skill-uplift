@@ -123,3 +123,83 @@ def test_an_unknown_extension_version_is_ignored(tmp_path: Path):
     (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 99, "results": [{"total_cost_usd": 9}]}))
 
     assert load_extension(trial) == {}
+
+
+# ---------- agent-neutral events (any Harbor agent) ----------
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _events_text(events: list[dict]) -> str:
+    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
+
+    adapter = load_agent_adapter("codex")
+    lines = []
+    for event in events:
+        normalized = adapter.normalize_event(json.dumps(event)) or event
+        normalized["harness_timestamp"] = event.get("timestamp")
+        lines.append(json.dumps(normalized))
+    return "\n".join(lines) + "\n"
+
+
+def test_codex_commands_and_exit_codes_from_harbor_output():
+    # Produced by Harbor 0.27.0's own Codex converter (Codex.convert_trajectory)
+    # from a rollout with two exec_command calls; the second exited with code 1.
+    events = trajectory_events(FIXTURES / "harbor_codex_trajectory.json", {})
+
+    from skill_uplift.analysis.harness.reports._events import agent_command_spans
+
+    spans = agent_command_spans({"agent_events_text": _events_text(events)})
+    assert [(s["command"], s["exit_code"]) for s in spans] == [("ls -la", 0), ("python job.py", 1)]
+    assert [s["status"] for s in spans] == ["completed", "failed"]
+
+
+def test_malformed_trajectory_parts_are_skipped(tmp_path: Path):
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({
+        "session_id": "s",
+        "agent": "not an object",
+        "steps": [
+            None,
+            "text",
+            {"step_id": 2, "timestamp": _ts(2), "source": "agent", "message": "",
+             "tool_calls": [None, {"tool_call_id": "t1", "function_name": "Bash", "arguments": {"command": "ls"}}],
+             "observation": {"results": [None, {"source_call_id": "t1", "content": "ok"}]},
+             "metrics": "bad"},
+        ],
+        "final_metrics": [],
+    }))
+
+    events = trajectory_events(path, {"agent_execution": "bad"}, {"tool_calls": []})
+
+    assert [b["input"]["command"] for e in events if e["type"] == "assistant" for b in e["message"]["content"] if b["type"] == "tool_use"] == ["ls"]
+
+
+def test_an_invalid_extension_falls_back_to_the_trajectory(tmp_path: Path):
+    trial = _claude_trial(tmp_path)
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "tool_calls": ["not", "a", "map"]}))
+
+    assert load_extension(trial) == {}
+    assert trajectory_events(trial / "agent" / "trajectory.json", {}, load_extension(trial))
+
+
+def test_a_missing_timestamp_keeps_the_command_span(tmp_path: Path):
+    trajectory = {
+        "session_id": "s",
+        "steps": [
+            {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+             "tool_calls": [{"tool_call_id": "t1", "function_name": "Bash", "arguments": {"command": "sleep 5"}}],
+             "observation": {"results": [{"source_call_id": "t1", "content": "done"}]}},
+            {"step_id": 2, "source": "agent", "message": "Done."},  # no timestamp
+        ],
+    }
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps(trajectory))
+
+    events = trajectory_events(path, {"agent_execution": {"finished_at": _ts(9)}})
+
+    from skill_uplift.analysis.harness.reports._events import agent_command_spans
+
+    order = [(e["type"], (e.get("message") or {}).get("content", [{}])[0].get("type")) for e in events]
+    assert order.index(("assistant", "tool_use")) < order.index(("user", "tool_result"))
+    assert [s["command"] for s in agent_command_spans({"agent_events_text": _events_text(events)})] == ["sleep 5"]
