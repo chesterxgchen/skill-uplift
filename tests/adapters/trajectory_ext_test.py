@@ -640,3 +640,50 @@ def test_a_system_note_is_not_the_agents_prediction(tmp_path: Path):
 
     assert [e["type"] for e in events if "Note:" in json.dumps(e)] == ["system"]
     assert predicted_failure_message(_events_text(events)) is None
+
+
+def test_a_parent_message_is_not_a_subagent_commands_intent(tmp_path: Path):
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import _recent_command_intent
+
+    output = "usage: job.py [-h] [--epochs EPOCHS]\njob.py: error: unrecognized arguments: --epcohs 3\n"
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "agent",
+         "message": "Preflight: the argument parser should reject invalid arguments."},
+    ], "subagent_trajectories": [{"trajectory_id": "child-1", "steps": [
+        {"step_id": 1, "timestamp": _ts(2), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py --epcohs 3"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content":
+             f"Chunk ID: a\nWall time: 1 seconds\nProcess exited with code 2\nOutput:\n{output}"}]}},
+    ]}]}))
+
+    intents = _recent_command_intent({"agent_events_text": _events_text(trajectory_events(path, {}))})
+
+    assert all("Preflight" not in text for texts in intents.values() for text in texts)
+
+
+def test_copied_context_from_a_resumed_session_does_not_count(tmp_path: Path):
+    from skill_uplift.analysis.harness.agents.parsers import parse_claude_stream_usage
+    from skill_uplift.analysis.harness.reports._events import event_timeline_from_text, terminal_failure_anchor
+
+    failed = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'torchvision'\n"
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        # History from the earlier session that Pi resumed.
+        {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "Running the job.", "is_copied_context": True,
+         "metrics": {"prompt_tokens": 40, "completion_tokens": 20},
+         "tool_calls": [{"tool_call_id": "old", "function_name": "bash", "arguments": {"command": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "old", "content": failed, "extra": {"is_error": True}}]}},
+        {"step_id": 2, "timestamp": _ts(5), "source": "agent", "message": "Done.",
+         "metrics": {"prompt_tokens": 0, "completion_tokens": 0}},
+    ], "final_metrics": {"total_prompt_tokens": 0, "total_completion_tokens": 0}}))
+
+    events = trajectory_events(path, {})
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text(_events_text(events))
+
+    assert _spans(events) == []  # the historical command is not this run's activity
+    assert terminal_failure_anchor(event_timeline_from_text(events_path.read_text())) is None
+    usage = parse_claude_stream_usage(events_path)
+    assert (usage["input_tokens"], usage["output_tokens"]) == (0, 0)
+    assert any(e.get("subtype") == "copied_context" for e in events)  # kept as context

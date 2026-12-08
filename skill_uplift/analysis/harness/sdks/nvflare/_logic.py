@@ -956,27 +956,30 @@ _ARGPARSE_UNRECOGNIZED_RE = re.compile(
 
 
 def _recent_command_intent(run: dict[str, Any]) -> dict[tuple[str, str], set[str]]:
-    """Map command results to the nearest bounded preceding agent message."""
+    """Map command results to the nearest bounded preceding agent message.
+
+    skill-uplift: only the agent's own messages count, and only from the agent
+    (root or subagent, the timeline item's scope) that issued the command."""
 
     intent_by_result: dict[tuple[str, str], set[str]] = {}
-    recent_message = ""
-    commands_since_message = 4
+    recent: dict[str, tuple[str, int]] = {}  # scope -> (message, commands since it)
     for item in event_timeline_from_text(str(run.get("agent_events_text") or "")):
+        scope = str(item.get("scope") or "")
         if item.get("kind") == "message":
             if item.get("role", "agent") != "agent":
-                continue  # skill-uplift: the task prompt or a system note is not the agent's intent
-            recent_message = str(item.get("text") or "").strip()
-            commands_since_message = 0
+                continue  # the task prompt or a system note is not the agent's intent
+            recent[scope] = (str(item.get("text") or "").strip(), 0)
             continue
         if item.get("kind") != "command":
             continue
-        if recent_message and commands_since_message <= 3:
+        message, commands_since_message = recent.get(scope, ("", 4))
+        if message and commands_since_message <= 3:
             key = (
                 str(item.get("command") or "").strip(),
                 strip_ansi(str(item.get("output") or "")).strip(),
             )
-            intent_by_result.setdefault(key, set()).add(recent_message)
-        commands_since_message += 1
+            intent_by_result.setdefault(key, set()).add(message)
+        recent[scope] = (message, commands_since_message + 1)
     return intent_by_result
 
 

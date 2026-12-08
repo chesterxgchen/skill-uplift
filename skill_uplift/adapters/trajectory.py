@@ -21,6 +21,11 @@ normalized here, at the boundary:
   later ``write_stdin`` poll of that session that reports its exit. A command
   still running when the trajectory ends keeps its output, with its exit
   marked unknown (``tool_use_result.exit_status``).
+- Steps Harbor marks ``is_copied_context`` (history from an earlier session
+  of a resumed run) are kept as context messages only: their calls, results,
+  and usage do not count toward this run.
+- Every event records the agent that issued it (``agent_scope``: "" for the
+  root, the subagent's ID prefix otherwise), so intent is matched per agent.
 - Malformed parts of a trajectory (a step, call, or result that is not an
   object) are skipped, and a step without a timestamp takes its neighbor's,
   in trajectory order, so the events keep their order.
@@ -272,6 +277,20 @@ def _steps_events(
         result_stamp = times[position + 1] if position + 1 < len(times) else end_stamp or stamp
         uuid = f"{session}-{prefix}{step.get('step_id')}"
         text = _text(step.get("message"))
+        if step.get("is_copied_context") is True:
+            # History copied from an earlier session (a resumed run): context
+            # only. Its calls, results, and usage belong to that session.
+            events.append(
+                {
+                    "type": "system",
+                    "subtype": "copied_context",
+                    "session_id": session,
+                    "timestamp": stamp,
+                    "uuid": uuid,
+                    "message": {"role": "system", "content": [{"type": "text", "text": text}]},
+                }
+            )
+            continue
         if step.get("source") in ("user", "system"):
             # The task prompt (user) and environment notes (system) are never
             # the agent's own words.
@@ -344,6 +363,9 @@ def _steps_events(
         command["tool_use_result"] = {"exit_status": "unknown", **({"codex_poll_headers": polls} if polls else {})}
         command["message"]["content"][0]["is_error"] = False
         events.append(command)
+    for event in events:
+        # Which agent issued it: the root ("") or a subagent (its ID prefix).
+        event["agent_scope"] = prefix
     return events, last_text
 
 
@@ -502,7 +524,7 @@ def _result_from_trajectory(trajectory: dict, result: dict, steps: list, session
         "session_id": session,
         "timestamp": stamp,
         "uuid": f"{session}-result",
-        "num_turns": sum(1 for s in steps if s.get("source") == "agent"),
+        "num_turns": sum(1 for s in steps if s.get("source") == "agent" and s.get("is_copied_context") is not True),
         "duration_ms": duration_ms,
         "total_cost_usd": final.get("total_cost_usd"),
         "usage": {
