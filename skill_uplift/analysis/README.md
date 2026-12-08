@@ -39,8 +39,8 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   counts such a command as a success, whatever its output shows.
 - `reports/_events.event_timeline_from_text` attaches tool results by call ID
   (a result without one updates only a command still waiting for output) and
-  records each message's role; `predicted_failure_message` reads only agent
-  messages.
+  records each message's role; `predicted_failure_message`, `agent_message_texts`,
+  and the NVFLARE plugin's `_recent_command_intent` read only agent messages.
 - `config/agents/harbor.yaml` and `agents.registry.get_agent_adapter`: any agent
   without its own supported profile (opencode, pi, and the pending hermes and
   openclaw entries) gets this generic profile under its own name, in every

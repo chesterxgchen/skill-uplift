@@ -100,15 +100,17 @@ def _command(arguments: dict) -> str | None:
     return None
 
 
-def _tool_block(call: dict) -> dict:
+def _tool_block(call: dict, prefix: str = "") -> dict:
     """A tool_use block; a shell call from any agent becomes Bash/command."""
     name = str(call.get("function_name") or "")
     arguments = _dict(call.get("arguments"))
     command = _command(arguments)
+    call_id = call.get("tool_call_id")
+    call_id = f"{prefix}{call_id}" if prefix and call_id else call_id
     if command is not None and (name.lower() in _SHELL_TOOLS or name == "Bash"):
-        return {"type": "tool_use", "id": call.get("tool_call_id"), "name": "Bash",
+        return {"type": "tool_use", "id": call_id, "name": "Bash",
                 "input": {**arguments, "command": command, "agent_tool": name}}
-    return {"type": "tool_use", "id": call.get("tool_call_id"), "name": name, "input": arguments}
+    return {"type": "tool_use", "id": call_id, "name": name, "input": arguments}
 
 
 def _structured_exit(extra: dict, tool_result: dict) -> int | None:
@@ -253,6 +255,112 @@ def _filled_times(steps: list[dict], end: str | None) -> list[str | None]:
     return times
 
 
+def _steps_events(
+    steps: list[dict], times: list, agent: dict, session: str, prefix: str,
+    ext_steps: dict, ext_calls: dict, end_stamp,
+) -> tuple[list[dict], str]:
+    """Events for one trajectory's steps (the root, or an embedded subagent
+    trajectory whose call IDs carry ``prefix``), and the last agent message."""
+    events: list[dict] = []
+    last_text = ""
+    call_names: dict[str, tuple[str, dict]] = {}
+    pending: dict[str, dict] = {}  # running Codex commands by session ID
+    for position, step in enumerate(steps):
+        stamp = times[position]
+        # Without the extension, a tool result is stamped with the next step's
+        # time (the agent's next action after reading it), including model latency.
+        result_stamp = times[position + 1] if position + 1 < len(times) else end_stamp or stamp
+        uuid = f"{session}-{prefix}{step.get('step_id')}"
+        text = _text(step.get("message"))
+        if step.get("source") in ("user", "system"):
+            # The task prompt (user) and environment notes (system) are never
+            # the agent's own words.
+            kind = str(step.get("source"))
+            events.append(
+                {
+                    "type": kind,
+                    **({"subtype": "message"} if kind == "system" else {}),
+                    "session_id": session,
+                    "timestamp": stamp,
+                    "uuid": uuid,
+                    "message": {"role": kind, "content": [{"type": "text", "text": text}]},
+                }
+            )
+            continue
+        request_id = _dict(ext_steps.get(str(step.get("step_id")))).get("request_id")
+        # One event per content block: a step with parallel tool calls becomes
+        # one event per call (the parsers read one tool call per event). The
+        # step's usage goes on the first.
+        blocks = [{"type": "text", "text": text}] if text else []
+        blocks += [_tool_block(call, prefix) for call in _dicts(step.get("tool_calls"))]
+        for block in blocks:
+            if block.get("type") == "tool_use":
+                call_names[str(block.get("id"))] = (str(block.get("name")), _dict(block.get("input")))
+        if text:
+            last_text = text
+        for index, block in enumerate(blocks or [{"type": "text", "text": ""}]):
+            call_times = _dict(ext_calls.get(str(block.get("id") or "")[len(prefix):] if prefix else block.get("id") or ""))
+            event = {
+                "type": "assistant",
+                "session_id": session,
+                "timestamp": call_times.get("started_at") or stamp,
+                "uuid": f"{uuid}-{index}",
+                "message": {
+                    "role": "assistant",
+                    "model": step.get("model_name") or agent.get("model_name"),
+                    "content": [block],
+                    "usage": _usage(step.get("metrics")) if index == 0 else {},
+                    "stop_reason": _dict(step.get("extra")).get("stop_reason"),
+                },
+            }
+            if request_id:
+                event["request_id"] = request_id
+            events.append(event)
+        for index, item in enumerate(_dicts(_dict(step.get("observation")).get("results"))):
+            call_id = str(item.get("source_call_id") or "")
+            finished = _dict(ext_calls.get(call_id)).get("finished_at")
+            item = {**item, "source_call_id": f"{prefix}{call_id}" if call_id else item.get("source_call_id")}
+            name, arguments = call_names.get(f"{prefix}{call_id}", ("", {}))
+            agent_tool = str(arguments.get("agent_tool") or name) if name == "Bash" else name
+            event, running, exit_known = _result_event(
+                item, session, finished or result_stamp, f"{uuid}-result-{index}", agent_tool,
+                _call_metadata(step, call_id),
+            )
+            if running is not None and name == "Bash":
+                pending[running] = event  # resolved by a later poll, or left pending
+                continue
+            events.append(event)
+            if name == "write_stdin":
+                # A command resolved by this poll goes in at the poll's time.
+                resolved = _resolve_poll(event, pending, arguments.get("session_id"), exit_known)
+                if resolved is not None:
+                    events.append(resolved)
+
+    for command in pending.values():
+        # Still running when the trajectory ended: keep everything it printed,
+        # with its exit unknown (the report shows neither success nor failure).
+        command["timestamp"] = end_stamp or (times[-1] if times else None) or command["timestamp"]
+        polls = command["tool_use_result"].get("codex_poll_headers")
+        command["tool_use_result"] = {"exit_status": "unknown", **({"codex_poll_headers": polls} if polls else {})}
+        command["message"]["content"][0]["is_error"] = False
+        events.append(command)
+    return events, last_text
+
+
+def _subagent_events(trajectory: dict, session: str, prefix: str, end_stamp) -> list[dict]:
+    """Events of the subagent trajectories Harbor embeds (subagent_trajectories),
+    recursively; each one's call IDs are namespaced by its trajectory ID."""
+    events: list[dict] = []
+    for index, sub in enumerate(_dicts(trajectory.get("subagent_trajectories"))):
+        sub_prefix = f"{prefix}{sub.get('trajectory_id') or sub.get('session_id') or index}:"
+        steps = _dicts(sub.get("steps"))
+        sub_events, _ = _steps_events(
+            steps, _filled_times(steps, end_stamp), _dict(sub.get("agent")), session, sub_prefix, {}, {}, end_stamp
+        )
+        events += sub_events + _subagent_events(sub, session, sub_prefix, end_stamp)
+    return events
+
+
 def trajectory_events(path: Path | None, result: dict, extension: dict | None = None) -> list[dict]:
     """Events for one trial from its trajectory file (the caller resolves the
     path without following links), each with a timestamp. A missing or
@@ -291,82 +399,8 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
             "uuid": f"{session}-init",
         }
     ]
-    last_text = ""
-    call_names: dict[str, tuple[str, dict]] = {}
-    pending: dict[str, dict] = {}  # running Codex commands by session ID
-    for position, step in enumerate(steps):
-        stamp = times[position]
-        # Without the extension, a tool result is stamped with the next step's
-        # time (the agent's next action after reading it), including model latency.
-        result_stamp = times[position + 1] if position + 1 < len(times) else end_stamp or stamp
-        uuid = f"{session}-{step.get('step_id')}"
-        text = _text(step.get("message"))
-        if step.get("source") == "user":
-            events.append(
-                {
-                    "type": "user",
-                    "session_id": session,
-                    "timestamp": stamp,
-                    "uuid": uuid,
-                    "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-                }
-            )
-            continue
-        request_id = _dict(ext_steps.get(str(step.get("step_id")))).get("request_id")
-        # One event per content block: a step with parallel tool calls becomes
-        # one event per call (the parsers read one tool call per event). The
-        # step's usage goes on the first.
-        blocks = [{"type": "text", "text": text}] if text else []
-        blocks += [_tool_block(call) for call in _dicts(step.get("tool_calls"))]
-        for block in blocks:
-            if block.get("type") == "tool_use":
-                call_names[str(block.get("id"))] = (str(block.get("name")), _dict(block.get("input")))
-        if text:
-            last_text = text
-        for index, block in enumerate(blocks or [{"type": "text", "text": ""}]):
-            call_times = _dict(ext_calls.get(block.get("id") or ""))
-            event = {
-                "type": "assistant",
-                "session_id": session,
-                "timestamp": call_times.get("started_at") or stamp,
-                "uuid": f"{uuid}-{index}",
-                "message": {
-                    "role": "assistant",
-                    "model": step.get("model_name") or agent.get("model_name"),
-                    "content": [block],
-                    "usage": _usage(step.get("metrics")) if index == 0 else {},
-                    "stop_reason": _dict(step.get("extra")).get("stop_reason"),
-                },
-            }
-            if request_id:
-                event["request_id"] = request_id
-            events.append(event)
-        for index, item in enumerate(_dicts(_dict(step.get("observation")).get("results"))):
-            finished = _dict(ext_calls.get(item.get("source_call_id") or "")).get("finished_at")
-            name, arguments = call_names.get(str(item.get("source_call_id")), ("", {}))
-            agent_tool = str(arguments.get("agent_tool") or name) if name == "Bash" else name
-            event, running, exit_known = _result_event(
-                item, session, finished or result_stamp, f"{uuid}-result-{index}", agent_tool,
-                _call_metadata(step, str(item.get("source_call_id"))),
-            )
-            if running is not None and name == "Bash":
-                pending[running] = event  # resolved by a later poll, or left pending
-                continue
-            events.append(event)
-            if name == "write_stdin":
-                # A command resolved by this poll goes in at the poll's time.
-                resolved = _resolve_poll(event, pending, arguments.get("session_id"), exit_known)
-                if resolved is not None:
-                    events.append(resolved)
-
-    for command in pending.values():
-        # Still running when the trajectory ended: keep everything it printed,
-        # with its exit unknown (the report shows neither success nor failure).
-        command["timestamp"] = end_stamp or (times[-1] if times else None) or command["timestamp"]
-        polls = command["tool_use_result"].get("codex_poll_headers")
-        command["tool_use_result"] = {"exit_status": "unknown", **({"codex_poll_headers": polls} if polls else {})}
-        command["message"]["content"][0]["is_error"] = False
-        events.append(command)
+    root_events, last_text = _steps_events(steps, times, agent, session, "", ext_steps, ext_calls, end_stamp)
+    events += root_events + _subagent_events(trajectory, session, "", end_stamp)
     for index, item in enumerate(_dicts(extension.get("progress"))):
         if item.get("timestamp"):
             events.append(
