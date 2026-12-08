@@ -10,9 +10,8 @@ Scores the run against ground truth computed from the task's own data:
   structure score already counts a missing job.py.
 - stats_output_found: a statistics result JSON was written during the run (not
   present before the agent started), with the NVFLARE hierarchy
-  {feature: {statistic: {site: {dataset: value}}}} and a Global entry, or
-  (tabular) a site-keyed layout {site: {... feature: {count, mean}}} with a
-  global sibling (recorded as nvflare_format: false on that output).
+  {feature: {statistic: {site: {dataset: value}}}} and a Global entry. That
+  format is required: NVFLARE's statistics visualization reads it.
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global. Blank cells are skipped, and
@@ -199,91 +198,19 @@ def image_truth() -> dict:
 # ---------- statistics output ----------
 
 
-# NVFLARE statistic names; the native layout is {feature: {statistic: {site: ...}}}.
-STATISTICS = {"count", "sum", "mean", "stddev", "var", "histogram", "quantile", "min", "max", "failure_count"}
-
-
 def _looks_like_stats(data) -> bool:
-    """The native layout: a feature whose statistic entry (a known name) has a Global site.
-    A Global key at any other level (a wrapper around site-keyed output) does not count."""
     if not isinstance(data, dict) or not data:
         return False
     for stats in data.values():
         if isinstance(stats, dict):
-            for stat, per_site in stats.items():
-                if stat in STATISTICS and isinstance(per_site, dict) and "Global" in per_site:
+            for per_site in stats.values():
+                if isinstance(per_site, dict) and "Global" in per_site:
                     return True
     return False
 
 
-def _site_keyed(data, truth: dict) -> dict | None:
-    """Rewrite a site-keyed tabular result into the NVFLARE hierarchy.
-
-    Finds the first dict (breadth first) keyed by every expected site, with a
-    "global" key (any case) beside the sites or one level up. Under each site
-    and the global entry, each expected feature's {count, mean} is collected.
-    Each is labelled by the nearest enclosing key naming one of the site's
-    datasets (file name or a fixed alias), so the usual per-dataset checks
-    apply, even to a single labelled split; only a single unlabelled entry is
-    the site's pooled value.
-    """
-    queue, home = [(data, None)], None
-    while queue and home is None:
-        node, parent = queue.pop(0)
-        if not isinstance(node, dict):
-            continue
-        if set(SITES) <= set(node):
-            for holder in (node, parent or {}):
-                key = next((k for k in holder if str(k).lower() == "global"), None)
-                if key is not None:
-                    home = {**{site: node[site] for site in SITES}, "Global": holder[key]}
-                    break
-        queue.extend((child, node) for child in node.values())
-    if home is None:
-        return None
-
-    def occurrences(tree, feature):
-        found, stack = [], [(tree, ())]
-        while stack:
-            node, path = stack.pop()
-            if isinstance(node, dict):
-                value = node.get(feature)
-                if isinstance(value, dict) and ("count" in value or "mean" in value):
-                    found.append((path, value))
-                else:
-                    stack.extend((child, path + (key,)) for key, child in node.items())
-        return found
-
-    out = {}
-    for feature, expected in truth.items():
-        for where, tree in home.items():
-            found = occurrences(tree, feature)
-            names = {_split_key(ds): ds for ds in expected["by_dataset"]["count"].get(where, {})}
-            labelled = [
-                (next((names[_split_key(k)] for k in reversed(path) if _split_key(k) in names), None), value)
-                for path, value in found
-            ]
-            entries = {}
-            for label, value in labelled:
-                if label is None and len(labelled) == 1:
-                    entries[None] = value  # one unlabelled entry: the site's pooled value
-                elif label is None or label in entries:
-                    entries = {}  # an unlabelled or repeated split: not scorable for this site
-                    break
-                else:
-                    entries[label] = value
-            for stat in ("count", "mean"):
-                values = {label: value[stat] for label, value in entries.items() if stat in value}
-                if values:
-                    per_site = out.setdefault(feature, {}).setdefault(stat, {})
-                    per_site[where] = values[None] if None in values else values
-    return out if _looks_like_stats(out) else None
-
-
-def find_stats_outputs(truth=None) -> list[tuple[Path, dict, bool]]:
-    """Statistics-shaped JSON files written during the run, as (path, NVFLARE
-    hierarchy, written in that hierarchy). A site-keyed layout is rewritten
-    when tabular truth is given.
+def find_stats_outputs() -> list[Path]:
+    """Statistics-shaped JSON files written during the run.
 
     Ignores files in the baseline manifest and files not modified after it was
     recorded (at image build, after setup), so a result staged before the
@@ -316,9 +243,7 @@ def find_stats_outputs(truth=None) -> list[tuple[Path, dict, bool]]:
             except (OSError, ValueError, UnicodeDecodeError):
                 continue
             if _looks_like_stats(data):
-                found.append((path, data, True))
-            elif truth and (rewritten := _site_keyed(data, truth)):
-                found.append((path, rewritten, False))
+                found.append(path)
     return found
 
 
@@ -603,16 +528,16 @@ def main() -> None:
     delta = workspace_delta()
     job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)]
     truth = tabular_truth() if kind == "tabular" else image_truth()
-    found = find_stats_outputs(truth if kind == "tabular" else None)
-    outputs = [path for path, _, _ in found]
+    outputs = find_stats_outputs()
 
     results = []
-    for path, output, standard in found:
+    for path in outputs:
+        output = json.loads(path.read_text())
         try:
             result = check_tabular(output, truth) if kind == "tabular" else check_image(output, truth)
         except Exception as exc:  # malformed output must fail the check, not the verifier
             result = {"correct": False, "problems": [f"could not score this output: {type(exc).__name__}: {exc}"]}
-        results.append({"path": str(path), "nvflare_format": standard, **result})
+        results.append({"path": str(path), **result})
     best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
     best = results[best_index] if results else None
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
