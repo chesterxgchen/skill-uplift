@@ -583,3 +583,60 @@ def test_the_task_prompt_is_not_the_agents_prediction(tmp_path: Path):
     # The same words from the agent are its prediction.
     agent_said = events_text.replace('"type": "user"', '"type": "assistant"', 1)
     assert predicted_failure_message(agent_said) is not None
+
+
+def test_the_task_prompt_is_not_the_agents_intent(tmp_path: Path):
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import _recent_command_intent
+
+    output = "usage: job.py [-h] [--epochs EPOCHS]\njob.py: error: unrecognized arguments: --epcohs 3\n"
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "user",
+         "message": "Convert the code. The argument parser should reject invalid arguments."},
+        {"step_id": 2, "timestamp": _ts(2), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py --epcohs 3"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content":
+             f"Chunk ID: a\nWall time: 1 seconds\nProcess exited with code 2\nOutput:\n{output}"}]}},
+    ]}))
+
+    intents = _recent_command_intent({"agent_events_text": _events_text(trajectory_events(path, {}))})
+
+    assert all("argument parser should reject" not in text for texts in intents.values() for text in texts)
+
+
+def test_subagent_commands_are_reported_with_namespaced_call_ids(tmp_path: Path):
+    path = tmp_path / "trajectory.json"
+    failed = "Chunk ID: a\nWall time: 1 seconds\nProcess exited with code 1\nOutput:\nTraceback: boom\n"
+    passed = "Chunk ID: b\nWall time: 1 seconds\nProcess exited with code 0\nOutput:\nfiles\n"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "call_1", "function_name": "exec_command", "arguments": {"cmd": "ls"}}],
+         "observation": {"results": [{"source_call_id": "call_1", "content": passed}]}},
+    ], "subagent_trajectories": [{"trajectory_id": "child-1", "session_id": "s", "steps": [
+        # The subagent reuses the root's call ID; the two must not be confused.
+        {"step_id": 1, "timestamp": _ts(3), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "call_1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "call_1", "content": failed}]}},
+    ]}]}))
+
+    spans = _spans(trajectory_events(path, {}))
+
+    assert spans == [("ls", 0, "completed"), ("python job.py", 1, "failed")]
+
+
+def test_a_system_note_is_not_the_agents_prediction(tmp_path: Path):
+    from skill_uplift.analysis.harness.reports._events import predicted_failure_message
+
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        {"step_id": 1, "timestamp": _ts(1), "source": "system", "message": "Note: the job will fail if nvflare is missing."},
+        {"step_id": 2, "timestamp": _ts(2), "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "bash", "arguments": {"command": "python job.py"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content": "ModuleNotFoundError: No module named 'nvflare'\n",
+                                      "extra": {"is_error": True}}]}},
+    ]}))
+
+    events = trajectory_events(path, {})
+
+    assert [e["type"] for e in events if "Note:" in json.dumps(e)] == ["system"]
+    assert predicted_failure_message(_events_text(events)) is None

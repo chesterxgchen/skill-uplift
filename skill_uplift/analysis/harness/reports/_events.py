@@ -472,6 +472,8 @@ def agent_message_texts(run: dict[str, Any]) -> list[str]:
             text = strip_ansi(str(item.get("text") or "")).strip()
             if text:
                 messages.append(text)
+        if str(payload.get("type") or "") in ("user", "system"):
+            continue  # skill-uplift: the task prompt and system notes are not agent messages
         for content_item in message_content_items(payload):
             if content_item.get("type") not in {"text", "agent_message"}:
                 continue

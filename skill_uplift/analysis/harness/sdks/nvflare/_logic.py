@@ -963,6 +963,8 @@ def _recent_command_intent(run: dict[str, Any]) -> dict[tuple[str, str], set[str
     commands_since_message = 4
     for item in event_timeline_from_text(str(run.get("agent_events_text") or "")):
         if item.get("kind") == "message":
+            if item.get("role", "agent") != "agent":
+                continue  # skill-uplift: the task prompt or a system note is not the agent's intent
             recent_message = str(item.get("text") or "").strip()
             commands_since_message = 0
             continue
