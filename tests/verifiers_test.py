@@ -656,3 +656,14 @@ def test_site_keyed_single_labelled_split_is_not_pooled(fedstats):
     assert rewritten["age"]["count"]["site-1"] == {"train": 2}
     assert rewritten["age"]["count"]["site-2"] == 3
     assert not fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
+
+
+def test_wrapped_site_keyed_output_is_not_mistaken_for_native(fedstats):
+    def section(values):
+        return {"age": {"count": len(values), "mean": sum(values) / len(values)}}
+
+    sites = {"site-1": section([1, 3, 10]), "site-2": section([5, 20, 30]), "Global": section([1, 3, 10, 5, 20, 30])}
+    wrapped = {"statistics": sites}
+    assert not fedstats._looks_like_stats(wrapped)
+    rewritten = fedstats._site_keyed(wrapped, fedstats.tabular_truth())
+    assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
