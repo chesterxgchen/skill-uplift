@@ -84,8 +84,8 @@ else
 fi
 
 agent_args=()
-# Web search and fetch tools are off in both arms: the skills under test come
-# only from the SDK ref, never from released copies on the web.
+# Web search and fetch tools are off in both arms, so an agent cannot look up
+# released copies of the skills under test (they come from the SDK ref).
 no_web=(--ak disable_web_search=true)
 case "$AGENT" in
   claude|claude-code)
