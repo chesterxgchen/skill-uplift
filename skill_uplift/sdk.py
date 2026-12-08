@@ -4,8 +4,9 @@ An SDK plugin is a folder ``sdks/<name>/`` with ``profile.toml``, Harbor task
 templates under ``templates/<template>/``, and an optional ``plugin.py``. ``prepare`` turns a profile into
 what every run of that SDK needs:
 
-- wheels: built from a git revision (``source.type = "repo"``) or copied from
-  prebuilt files (``source.type = "wheels"``);
+- wheels: built from a git revision (``source.type = "repo"``), downloaded as
+  the latest release from PyPI (``source.release_package``, when no ref or
+  checkout is given), or copied from prebuilt files (``source.type = "wheels"``);
 - the skills folder the with-skills arm injects;
 - ``lock.json``: SDK id, source, revision, wheel hashes, skill names.
 
@@ -28,6 +29,7 @@ import tarfile
 import tempfile
 import threading
 import tomllib
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -138,6 +140,64 @@ def _prepare_from_repo(profile: Profile, ref: str | None, repo_override: str | N
     return _publish_dir(work, out)
 
 
+def _latest_release(package: str) -> tuple[str, list[dict]]:
+    """The latest release on PyPI and its wheel files (filename, url, digests)."""
+    with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/json", timeout=60) as response:
+        data = json.load(response)
+    return data["info"]["version"], [f for f in data["urls"] if f.get("packagetype") == "bdist_wheel"]
+
+
+def _download(entry: dict, dest: Path) -> None:
+    path = dest / Path(entry["filename"]).name
+    with urllib.request.urlopen(entry["url"], timeout=300) as response, open(path, "wb") as out:
+        shutil.copyfileobj(response, out)
+    if _sha256(path) != entry["digests"]["sha256"]:
+        raise SystemExit(f"{path.name}: SHA-256 does not match PyPI")
+
+
+def _prepare_release(profile: Profile) -> Path:
+    """The latest PyPI release of the SDK, with the source and skills from that
+    release's git tag in the checkout, so the wheel and the skills are the same
+    version."""
+    package = profile.source["release_package"]
+    repo = Path(os.path.expanduser(profile.source["repo"]))
+    version, files = _latest_release(package)
+    try:
+        sha = _git(repo, "rev-parse", "--verify", f"refs/tags/{version}^{{commit}}")
+    except subprocess.CalledProcessError:
+        raise SystemExit(f"{package} {version} is the latest release, but {repo} has no tag {version}; run git fetch --tags")
+    out = CACHE_DIR / profile.name / f"release-{version}"
+    if (out / "lock.json").is_file():
+        return out
+
+    work = _staging_dir(out)
+    dist, src = work / "dist", work / "src"
+    dist.mkdir(parents=True)
+    src.mkdir()
+    for entry in files:
+        _download(entry, dist)
+    with tempfile.TemporaryFile() as archive:
+        # The whole tagged source, as for a ref: tasks may use a project in it (sdk_path).
+        subprocess.run(["git", "-C", str(repo), "archive", sha], check=True, stdout=archive)
+        archive.seek(0)
+        with tarfile.open(fileobj=archive) as tar:
+            tar.extractall(src, filter="data")
+    if not (src / profile.skills_path).is_dir():
+        shutil.rmtree(work, ignore_errors=True)
+        raise SystemExit(f"tag {version} in {repo} has no {profile.skills_path}/ folder")
+    shutil.copytree(src / profile.skills_path, work / "skills")
+    wheels = sorted(dist.glob(profile.build.get("wheel_glob", "*.whl")))
+    if not wheels:
+        shutil.rmtree(work, ignore_errors=True)
+        raise SystemExit(f"PyPI has no wheel for {package} {version}")
+    _write_lock(
+        work, profile,
+        {"type": "release", "package": package, "version": version, "repo": str(repo), "tag": version, "commit": sha},
+        wheels,
+    )
+    return _publish_dir(work, out)
+
+
 def _prepare_from_wheels(profile: Profile) -> Path:
     wheel_paths = sorted(
         Path(p) for pattern in profile.source["wheels"] for p in glob.glob(os.path.expanduser(pattern))
@@ -208,7 +268,10 @@ def prepare(name: str, ref: str | None = None, repo: str | None = None) -> Path:
     """Build or collect the SDK; return its cache folder (lock.json, dist/, skills/, src/)."""
     profile = load_profile(name)
     source_type = profile.source.get("type", "repo")
-    if source_type == "repo":
+    sdk_given = ref or repo or os.environ.get("SDK_REPO")
+    if source_type == "repo" and profile.source.get("release_package") and not sdk_given:
+        prepared = _prepare_release(profile)
+    elif source_type == "repo":
         prepared = _prepare_from_repo(profile, ref, repo)
     elif source_type == "wheels":
         prepared = _prepare_from_wheels(profile)

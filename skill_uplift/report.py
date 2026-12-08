@@ -125,6 +125,8 @@ def render(run_dir: Path) -> str:
     source = lock.get("source", {})
     wheels = ", ".join(w["name"] for w in lock.get("wheels", [])) or "unknown"
     revision = f" ({source['commit'][:12]})" if source.get("commit") else ""
+    if source.get("type") == "release":
+        revision = f" (release {source.get('version')}, PyPI; skills from tag {source.get('tag')})"
 
     lines = [
         f"# Skill uplift: {lock.get('display_name', 'SDK')} · {first.task}",
