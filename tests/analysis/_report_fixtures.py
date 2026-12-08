@@ -114,35 +114,35 @@ def _write_json(path: Path, payload: object) -> None:
 
 
 def _command_event_lines(command: str, description: str, start: str, end: str, output: str, item_id: str) -> list[str]:
-    """Codex-style command_execution event pair with FIXED timestamps."""
+    """A command as skill-uplift writes it from Harbor's trajectory (one event
+    shape for every agent): the Bash tool call, then its result, with FIXED
+    timestamps."""
 
     return [
         json.dumps(
             {
-                "type": "item.started",
+                "type": "assistant",
+                "timestamp": start,
                 "harness_timestamp": start,
-                "item": {
-                    "command": command,
-                    "description": description,
-                    "id": item_id,
-                    "status": "in_progress",
-                    "type": "command_execution",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": item_id,
+                            "name": "Bash",
+                            "input": {"command": command, "description": description},
+                        }
+                    ]
                 },
             }
         ),
         json.dumps(
             {
-                "type": "item.completed",
+                "type": "user",
+                "timestamp": end,
                 "harness_timestamp": end,
-                "item": {
-                    "aggregated_output": output,
-                    "command": command,
-                    "description": description,
-                    "exit_code": 0,
-                    "id": item_id,
-                    "status": "completed",
-                    "type": "command_execution",
-                },
+                "message": {"content": [{"type": "tool_result", "tool_use_id": item_id, "content": output, "is_error": False}]},
+                "tool_use_result": {"stdout": output, "stderr": "", "interrupted": False},
             }
         ),
     ]
@@ -173,7 +173,15 @@ def _agent_events_text(mode: str) -> str:
         )
     for index, (command, description, start, end, output) in enumerate(_MODE_INPUTS[mode]["commands"], start=1):
         lines.extend(_command_event_lines(command, description, start, end, output, f"{mode}-cmd-{index}"))
-    return "\n".join(lines) + "\n"
+    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
+
+    adapter = load_agent_adapter(AGENT)
+    normalized = []
+    for line in lines:
+        event = adapter.normalize_event(line) or json.loads(line)
+        event["harness_timestamp"] = json.loads(line)["harness_timestamp"]
+        normalized.append(json.dumps(event, sort_keys=True))
+    return "\n".join(normalized) + "\n"
 
 
 def _server_workflow_config() -> dict:

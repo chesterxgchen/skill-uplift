@@ -8,10 +8,9 @@ detection, failure analysis and RCA, validation-metric extraction, quality
 signals, structure correctness, generated-code signals, activity insights, the
 "Why" analysis, cost comparison, SVG charts, pass@k, and paired deltas.
 
-This copy is transitional. After feature parity is verified, the analysis is
-reimplemented natively on Harbor's outputs (trial results, verifier evidence,
-agent trajectories), checked section by section against this copy's reports on
-the same runs, and this package is removed (see docs/design.md, Roadmap).
+The report engine is kept; its inputs come from Harbor's outputs (agent
+trajectories, trial results, verifier evidence), and the copied runner and
+image-build code are to be removed (see docs/design.md, Roadmap).
 
 The code reads agent-skills-bench's result-root format (`run_plan.json` and a
 `records/` tree). `skill_uplift.adapters` writes Harbor runs in that format.
@@ -33,6 +32,9 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   Record synthesis uses the verifier's source policy when the adapter provides
   it. The NVFLARE plugin cites the statistics JSON selected by the verifier.
 
+- `config/agents/codex.yaml` uses the same event, usage, and activity parsers
+  as `claude.yaml`: skill-uplift builds every agent's events from Harbor's
+  trajectory in one event shape.
 - `rca.py` investigates deeper: topics for avoidable retries and no uplift,
   recovered failures skipped, the skills and verifier results in the evidence,
   gap follow-ups, fixed follow-ups (skill guidance, cost, exact fix), and

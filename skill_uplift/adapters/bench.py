@@ -13,10 +13,10 @@ Harbor-specific inputs and how they map:
 
 | agent-skills-bench record      | Harbor source                                                    |
 |--------------------------------|------------------------------------------------------------------|
-| agent_events.jsonl             | agent/claude-code.txt or agent/codex.txt (JSON lines), with      |
-|                                | per-event timestamps rebuilt from the agent's session log        |
-| agent_stderr.txt               | the non-JSON lines of the same file                              |
-| agent_last_message.txt         | Claude's result event, or Codex's last agent_message             |
+| agent_events.jsonl             | agent/trajectory.json (Harbor's format for every agent) and      |
+|                                | result.json, via skill_uplift.adapters.trajectory                |
+| agent_stderr.txt               | empty: the trajectory carries no agent stderr                    |
+| agent_last_message.txt         | the agent's last message in the trajectory                       |
 | workspace_delta/, manifest     | the generated task's starting project + the verifier's evidence  |
 |                                | (created/modified files, simulation logs), via capture_workspace_delta |
 | timing.json                    | result.json phase timestamps                                     |
@@ -27,7 +27,6 @@ Harbor-specific inputs and how they map:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
@@ -113,24 +112,6 @@ def _bench_agent_name(trial_config: dict) -> str:
 # ---------- agent events ----------
 
 
-def _split_stream(path: Path) -> tuple[list[dict], list[str]]:
-    events, stderr = [], []
-    if not path.is_file():
-        return events, stderr
-    for line in path.read_text(errors="replace").splitlines():
-        try:
-            value = json.loads(line)
-        except ValueError:
-            if line.strip():
-                stderr.append(line)
-            continue
-        if isinstance(value, dict):
-            events.append(value)
-        elif line.strip():
-            stderr.append(line)
-    return events, stderr
-
-
 def _fill_timestamps(times: list[datetime | None], start: datetime | None, end: datetime | None) -> list[datetime]:
     """Fill gaps from the previous known time (or the next, or the run start), keeping order."""
     filled: list[datetime | None] = list(times)
@@ -150,109 +131,13 @@ def _fill_timestamps(times: list[datetime | None], start: datetime | None, end: 
     return [value or fallback for value in filled]
 
 
-def _session_logs(agent_dir: Path, folder: str, pattern: str, *, depth: int | None = None) -> Iterator[Path]:
-    root = _unlinked_path(agent_dir, folder)
-    if root is None or not root.is_dir():
-        return
-    for path in sorted(iter_files_no_symlink_dirs(root)):
-        rel = path.relative_to(root)
-        if not rel.match(pattern) or (depth is not None and len(rel.parts) != depth):
-            continue
-        log = _unlinked_path(root, rel.as_posix())
-        if log is not None and log.is_file():
-            yield log
-
-
-def _claude_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
-    by_uuid: dict[str, datetime] = {}
-    for session in _session_logs(agent_dir, "sessions/projects", "*.jsonl", depth=2):
-        for line in session.read_text(errors="replace").splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            stamp = _parse_ts(entry.get("timestamp")) if isinstance(entry, dict) else None
-            if stamp and entry.get("uuid"):
-                by_uuid[entry["uuid"]] = stamp
-    return [_parse_ts(e.get("written_at")) or by_uuid.get(e.get("uuid") or "") for e in events]
-
-
-_CODEX_ROLLOUT_KINDS = {"CommandExecution": "command_execution", "FileChange": "file_change", "AgentMessage": "agent_message"}
-
-
-def _codex_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
-    """Match stream items to the rollout's item_completed entries by per-kind order.
-
-    The stream (item_N ids) and the rollout (exec-<uuid> ids) list the same
-    command, file-change, and message items in the same order. A started item
-    takes the time of the rollout tool call that launched it.
-    """
-    completed: dict[str, list[datetime]] = {kind: [] for kind in _CODEX_ROLLOUT_KINDS.values()}
-    tool_calls: list[datetime] = []
-    session_start = session_end = None
-    for rollout in _session_logs(agent_dir, "sessions", "rollout-*.jsonl"):
-        for line in rollout.read_text(errors="replace").splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            stamp = _parse_ts(entry.get("timestamp"))
-            payload = entry.get("payload") or {}
-            if not stamp:
-                continue
-            if entry.get("type") == "session_meta" and session_start is None:
-                session_start = stamp
-            ptype = payload.get("type")
-            if ptype == "task_complete":
-                session_end = stamp
-            if ptype in ("custom_tool_call", "function_call"):
-                tool_calls.append(stamp)
-            if entry.get("type") == "event_msg" and ptype == "item_completed":
-                kind = _CODEX_ROLLOUT_KINDS.get((payload.get("item") or {}).get("type"))
-                if kind:
-                    completed[kind].append(stamp)
-    index = {kind: 0 for kind in completed}
-    completed_time: dict[str, datetime] = {}
-    times: list[datetime | None] = []
-    for event in events:
-        etype, item = event.get("type"), event.get("item") or {}
-        kind, item_id = item.get("type"), item.get("id")
-        stamp = None
-        if etype == "item.completed" and kind in completed and index[kind] < len(completed[kind]):
-            stamp = completed[kind][index[kind]]
-            index[kind] += 1
-            completed_time[item_id] = stamp
-        elif etype in ("thread.started", "turn.started"):
-            stamp = session_start
-        elif etype == "turn.completed":
-            stamp = session_end
-        times.append(stamp)
-    # A started item: the latest tool call at or before its completion.
-    for i, event in enumerate(events):
-        item = event.get("item") or {}
-        if event.get("type") == "item.started" and item.get("id") in completed_time:
-            done = completed_time[item["id"]]
-            launched = [t for t in tool_calls if t <= done]
-            times[i] = launched[-1] if launched else done
-    return times
-
-
 def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: datetime | None, end: datetime | None) -> dict:
-    events, stderr, raw_times = [], [], []
-    agent_dir = _unlinked_path(trial_dir, "agent")
-    if os.environ.get("SKILL_UPLIFT_EVENTS") == "trajectory":  # PROTOTYPE switch
-        from skill_uplift.adapters.trajectory import trajectory_events
+    """agent_events.jsonl from Harbor's trajectory (the same format for every
+    agent), in the event shape the copied report's parsers read."""
+    from skill_uplift.adapters.trajectory import trajectory_events
 
-        events = trajectory_events(trial_dir, _load(trial_dir / "result.json", {}) or {})
-        raw_times = [_parse_ts(e.get("timestamp")) for e in events]
-        agent_dir = None
-    if agent_dir is not None:
-        stream = _unlinked_path(agent_dir, "claude-code.txt" if agent == "claude" else "codex.txt")
-        if stream is not None:
-            events, stderr = _split_stream(stream)
-        if events:
-            timestamp_events = _claude_times if agent == "claude" else _codex_times
-            raw_times = timestamp_events(events, agent_dir)
+    events = trajectory_events(_unlinked_path(trial_dir, "agent/trajectory.json"), _load(trial_dir / "result.json", {}) or {})
+    raw_times = [_parse_ts(e.get("timestamp")) for e in events]
     known = sum(1 for t in raw_times if t is not None)
     times = _fill_timestamps(raw_times, start, end)
     # agent-skills-bench normalizes each line at capture time (event_type,
@@ -260,27 +145,14 @@ def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: dat
     adapter = load_agent_adapter(agent)
     with (record_dir / "agent_events.jsonl").open("w") as out:
         for event, stamp in zip(events, times):
-            stamped = {"harness_timestamp": _fmt_ts(stamp), **event}
-            stamped.setdefault("timestamp", _fmt_ts(stamp))
+            stamped = {**event, "timestamp": _fmt_ts(stamp)}
             normalized = adapter.normalize_event(json.dumps(stamped)) or stamped
             normalized["harness_timestamp"] = _fmt_ts(stamp)
             out.write(json.dumps(normalized, sort_keys=True) + "\n")
-    (record_dir / "agent_stderr.txt").write_text("\n".join(stderr) + ("\n" if stderr else ""))
-
-    last = ""
-    if agent == "claude":
-        for event in reversed(events):
-            if event.get("type") == "result" and isinstance(event.get("result"), str):
-                last = event["result"]
-                break
-    else:
-        for event in reversed(events):
-            item = event.get("item") or {}
-            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-                last = item.get("text") or ""
-                break
+    (record_dir / "agent_stderr.txt").write_text("")
+    last = next((e.get("result") or "" for e in reversed(events) if e.get("type") == "result"), "")
     (record_dir / "agent_last_message.txt").write_text(last)
-    return {"event_count": len(events), "timestamped_from_agent_logs": known, "stderr_lines": len(stderr)}
+    return {"event_count": len(events), "timestamped_from_trajectory": known}
 
 
 # ---------- workspace delta ----------

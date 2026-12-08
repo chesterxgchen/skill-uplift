@@ -228,8 +228,9 @@ Harbor, or SDK installation), re-creatable with
 | Summary | `jobs/{run}/report.md` | Verifier scores per arm, time, tokens, cost, one line per trial |
 | Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (charts), `reports/scenario_report.md` (aggregates, winner policy) |
 
-The full report is produced for Claude Code and Codex runs; no-op and
-reference-solution runs have no agent events and get the summary only.
+The full report is produced for Claude Code and Codex runs, from Harbor's
+trajectory; no-op and reference-solution runs have no agent events and get
+the summary only.
 
 ### Common evidence structure and adapters
 
@@ -266,8 +267,8 @@ What the Harbor adapter maps:
 | Result-root record | From the Harbor run |
 |---|---|
 | `run_plan.json` | agent-skills-bench's `pair` compilation, including the evaluation task recorded for the SDK template |
-| `agent_events.jsonl` | `agent/claude-code.txt` or `agent/codex.txt`, normalized with the agent's event normalizer; timestamps from `written_at`, the Claude session log (by `uuid`), or the Codex rollout (by item order) |
-| `agent_stderr.txt`, `agent_last_message.txt` | non-JSON lines; Claude's result event or Codex's last message |
+| `agent_events.jsonl` | Harbor's `agent/trajectory.json` (the same format for every agent) and `result.json`, mapped by `adapters/trajectory.py` to one event shape that every agent's profile parses: one event per text or tool call, each tool result stamped with the next step's time, and a closing result event with totals, cost, and run time |
+| `agent_stderr.txt`, `agent_last_message.txt` | empty (the trajectory has no agent stderr); the agent's last message |
 | `workspace_delta/`, manifest | the task's starting project plus the verifier's `evidence/workspace/`, rooted at the project folder; `evidence/runtime/*` and run folders found inside the project (by the capture spec's markers) as runtime artifacts |
 | `input_delta/`, manifest | edits to or deletions of the project's original files. The verifier decides whether source changes fail the trial |
 | records, `timing.json` | agent-skills-bench's record synthesis and timing from `result.json` phases |

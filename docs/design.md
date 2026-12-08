@@ -223,16 +223,21 @@ two repos would have to change together); reimplementing the analysis on
 skill-uplift's own evidence first (most work, and parity is hard to prove
 without a reference).
 
-**The copy is transitional.** Once parity is verified, the analysis will be
-reimplemented natively on Harbor's outputs: its per-trial results, the
-verifier's evidence, and Harbor's structured agent trajectory
-(`agent/trajectory.json`, the same format for every Harbor agent, with steps,
-timestamps, tool calls, and token metrics). A native version supports every
-Harbor agent rather than only Claude Code and Codex, needs no timestamp or
-workspace reconstruction, and removes the copied code. The copied report is
-the reference: each section is reimplemented, checked against the copied
-report on the same runs (golden tests), and the copy is removed when every
-section matches.
+**The report engine stays; its inputs come from Harbor.** The copied report
+is kept, and everything it reads is taken from what Harbor already writes
+rather than from each agent's own output:
+
+- Agent events come from Harbor's trajectory (`agent/trajectory.json`, the
+  same format for every Harbor agent, with steps, timestamps, tool calls,
+  and token metrics), so every agent is parsed the same way and no agent
+  needs its own log parser or timestamp recovery.
+- Run status, timing, rewards, and cost come from each trial's `result.json`.
+- Details the trajectory lacks (when each tool result came back, progress
+  during long commands, provider API time and request IDs, the agent's own
+  cost) go in a standard extension file next to `result.json`, filled by a
+  small per-agent extractor where an agent provides them.
+- The copied runner and image-build code, which duplicate Harbor, are
+  removed.
 
 ## Roadmap
 
@@ -246,10 +251,9 @@ section matches.
 3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
    report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
    id, so one folder holds everything for an SDK.
-4. **Native analysis (after parity).** Reimplement each report section on
-   Harbor's trial results, verifier evidence, and agent trajectories, verified
-   section by section against the copied report on the same runs; then remove
-   `skill_uplift/analysis/` and the adapter.
+4. **Harbor as the report's only input.** Agent events from the trajectory
+   (done), the extension file for timing and cost details, results from
+   `result.json`, and removal of the copied runner and image-build code.
 5. **A second SDK** to prove the plugin boundary.
 6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.
