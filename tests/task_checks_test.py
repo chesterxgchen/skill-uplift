@@ -8,6 +8,7 @@ import pytest
 from skill_uplift import __main__ as cli
 from skill_uplift import sdk
 from skill_uplift import task as tasks
+from skill_uplift.analysis.harness.scenario_prompt import UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION
 
 
 @pytest.fixture
@@ -127,6 +128,8 @@ def test_materialize_loads_validator_helpers_from_each_template(tmp_path, monkey
         task = tasks.TaskInput(name, "custom", "Example", template=name, checks=checks)
         generated, _ = tasks.materialize(task, prepared, tmp_path / name)
         assert json.loads((generated / "tests" / "task_checks.json").read_text()) == {**checks, "validated": True}
+        # Runs are unattended: every prompt ends with the install authorization.
+        assert (generated / "instruction.md").read_text() == f"Example\n\n{UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION}"
 
 
 def test_materialize_does_not_execute_check_validator_outside_sdk_templates(tmp_path):
