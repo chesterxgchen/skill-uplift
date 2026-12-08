@@ -33,7 +33,9 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   it. The NVFLARE plugin cites the statistics JSON selected by the verifier.
 
 - `reports/_events.tool_result_exit` prefers a structured `tool_use_result.exit_code`
-  (set from the trajectory) over an "Exit code N" found in the output.
+  (set from the trajectory) over an "Exit code N" found in the output, and
+  reports `exit_status: "unknown"` (a command still running when the
+  trajectory ended) as neither success nor failure.
 - `config/agents/harbor.yaml` and `agents.registry.get_agent_adapter`: any agent
   without its own supported profile (opencode, pi, and the pending hermes and
   openclaw entries) gets this generic profile under its own name, in every

@@ -17,8 +17,10 @@ normalized here, at the boundary:
   printed is never read. Every result carries an explicit
   ``tool_use_result.exit_code``, so the report never falls back to text.
 - A Codex command still running when ``exec_command`` returns ("Process
-  running with session ID N") is resolved by the later ``write_stdin`` poll of
-  that session that reports its exit; until then its outcome stays pending.
+  running with session ID N", or a structured session ID) is resolved by the
+  later ``write_stdin`` poll of that session that reports its exit. A command
+  still running when the trajectory ends keeps its output, with its exit
+  marked unknown (``tool_use_result.exit_status``).
 - Malformed parts of a trajectory (a step, call, or result that is not an
   object) are skipped, and a step without a timestamp takes its neighbor's,
   in trajectory order, so the events keep their order.
@@ -170,7 +172,7 @@ def _result_event(
     if code is None and is_error:
         claude = _CLAUDE_ERROR_HEADER.match(content) if agent_tool == "Bash" else None
         code = int(claude.group(1)) if claude else 1
-    if code is None and not tool_result.get("interrupted"):
+    if code is None and running is None and not tool_result.get("interrupted"):
         code = 0  # no failure signal: the report must not read the output for one
     if code is not None:
         tool_result["exit_code"] = code
@@ -357,6 +359,14 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
                 if resolved is not None:
                     events.append(resolved)
 
+    for command in pending.values():
+        # Still running when the trajectory ended: keep everything it printed,
+        # with its exit unknown (the report shows neither success nor failure).
+        command["timestamp"] = end_stamp or (times[-1] if times else None) or command["timestamp"]
+        polls = command["tool_use_result"].get("codex_poll_headers")
+        command["tool_use_result"] = {"exit_status": "unknown", **({"codex_poll_headers": polls} if polls else {})}
+        command["message"]["content"][0]["is_error"] = False
+        events.append(command)
     for index, item in enumerate(_dicts(extension.get("progress"))):
         if item.get("timestamp"):
             events.append(

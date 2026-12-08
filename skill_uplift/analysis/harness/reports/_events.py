@@ -209,6 +209,9 @@ def tool_result_exit(payload: dict[str, Any], item: dict[str, Any], output: str)
     if isinstance(result, dict):
         is_error = is_error or bool(result.get("is_error"))
         interrupted = bool(result.get("interrupted"))
+    if isinstance(result, dict) and result.get("exit_status") == "unknown":
+        # skill-uplift: still running when the trajectory ended; neither outcome.
+        return None, "unknown"
     structured = result.get("exit_code") if isinstance(result, dict) else None
     if isinstance(structured, int) and not isinstance(structured, bool):
         # skill-uplift: a structured exit code (set from the trajectory) wins over output text.

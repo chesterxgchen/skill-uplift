@@ -276,14 +276,15 @@ def test_a_codex_command_that_finishes_after_polling_takes_the_final_exit():
     assert ("python job.py", 2, "failed") in _spans(events)
 
 
-def test_a_command_never_seen_to_finish_stays_pending(tmp_path: Path):
+def test_a_command_never_seen_to_finish_has_no_exit_code(tmp_path: Path):
     content = "Chunk ID: c1\nWall time: 1.0 seconds\nProcess running with session ID 9\nOriginal token count: 1\nOutput:\nstarting\n"
     path = _one_call_trajectory(tmp_path, "exec_command", {"cmd": "python serve.py"}, {"content": content})
 
     events = trajectory_events(path, {})
 
     results = [e for e in events if e["type"] == "user" and e["message"]["content"][0]["type"] == "tool_result"]
-    assert results == []  # no outcome recorded for the command
+    assert [r["tool_use_result"]["exit_status"] for r in results] == ["unknown"]  # no outcome recorded
+    assert "starting" in results[0]["message"]["content"][0]["content"]
 
 
 def test_a_pi_tool_error_fails_the_command(tmp_path: Path):
@@ -470,3 +471,49 @@ def test_an_older_extension_is_extracted_again_and_replaced(tmp_path: Path):
 
     assert extension["results"][0]["total_cost_usd"] == 0.61  # from the original logs
     assert json.loads((trial / EXTENSION_FILE).read_text())["schema_version"] == 2
+
+
+def _v1_extension() -> dict:
+    return {"schema_version": 1, "agent": "claude-code", "steps": {"2": {"request_id": "req-saved"}},
+            "results": [{"timestamp": _ts(51), "subtype": "success", "total_cost_usd": 0.61, "duration_api_ms": 9000,
+                         "usage": {"input_tokens": 3, "output_tokens": 4}, "result": "Finished."}]}
+
+
+def test_an_earlier_extension_without_logs_is_upgraded_not_dropped(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)
+    (trial / "agent" / "claude-code.txt").unlink()
+    (trial / "agent" / "sessions" / "projects" / "-workspace" / "s.jsonl").unlink()
+    (trial / EXTENSION_FILE).write_text(json.dumps(_v1_extension()))
+
+    extension = trial_extension(trial)
+
+    assert extension["schema_version"] == 2 and extension["results"][0]["total_cost_usd"] == 0.61
+    assert json.loads((trial / EXTENSION_FILE).read_text())["results"][0]["total_cost_usd"] == 0.61
+
+
+def test_an_upgrade_merges_fresh_sections_over_saved_ones(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)
+    (trial / "agent" / "claude-code.txt").unlink()  # only the session log is left
+    (trial / EXTENSION_FILE).write_text(json.dumps(_v1_extension()))
+
+    extension = trial_extension(trial)
+
+    assert extension["results"][0]["total_cost_usd"] == 0.61  # kept: the stream is gone
+    assert extension["steps"]["2"] == {"request_id": "req-1"}  # fresh from the session log
+
+
+def test_a_command_still_running_at_the_end_keeps_its_output_with_an_unknown_exit(tmp_path: Path):
+    content = "Chunk ID: a\nWall time: 1 seconds\nProcess running with session ID 4\nOutput:\nnvflare ConfigError: bad job\n"
+    path = _one_call_trajectory(tmp_path, "exec_command", {"cmd": "python job.py"}, {"content": content})
+
+    events = trajectory_events(path, {"agent_execution": {"finished_at": _ts(40)}})
+
+    from skill_uplift.analysis.harness.reports._events import agent_command_spans
+
+    spans = agent_command_spans({"agent_events_text": _events_text(events)})
+    assert [(s["command"], s["exit_code"], s["status"]) for s in spans] == [("python job.py", None, "unknown")]
+    assert "ConfigError: bad job" in spans[0]["output"]
