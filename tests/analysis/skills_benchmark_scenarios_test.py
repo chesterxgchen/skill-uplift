@@ -817,19 +817,16 @@ def test_quality_gate_failures_derives_critical_quality_check_failure():
     assert "critical_quality_checks_failed" in failures
 
 
-def test_known_pending_agent_is_rejected(tmp_path):
-    from skill_uplift.analysis.harness.scenarios import ScenarioValidationError, compile_scenario
+def test_an_agent_without_its_own_profile_compiles_with_the_generic_profile(tmp_path):
+    # skill-uplift: every agent runs under Harbor and is read from its trajectory.
+    from skill_uplift.analysis.harness.scenarios import compile_scenario
 
     raw = base_scenario(tmp_path)
     raw["agents"] = [{"name": "hermes"}]
 
-    try:
-        compile_scenario(raw, base_dir=tmp_path)
-    except ScenarioValidationError as exc:
-        assert "BENCHMARK_AGENT='hermes'" in str(exc)
-        assert "known but not implemented" in str(exc)
-    else:
-        raise AssertionError("known-pending agents should fail preflight")
+    compiled = compile_scenario(raw, base_dir=tmp_path)
+
+    assert {entry["agent"] for entry in compiled.run_plan["entries"]} == {"hermes"}
 
 
 def test_claude_scenario_uses_adapter_default_model_when_unspecified(tmp_path):

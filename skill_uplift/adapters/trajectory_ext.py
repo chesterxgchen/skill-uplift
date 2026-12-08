@@ -134,7 +134,10 @@ def claude_extension(trial_dir: Path) -> dict | None:
             trajectory = json.loads(trajectory_path.read_text(errors="replace"))
         except ValueError:
             trajectory = {}
-        for step in trajectory.get("steps") or [] if isinstance(trajectory, dict) else []:
+        steps_list = trajectory.get("steps") if isinstance(trajectory, dict) else None
+        for step in steps_list if isinstance(steps_list, list) else []:
+            if not isinstance(step, dict):
+                continue
             stamp = _parse(step.get("timestamp"))
             request = requests_by_time.get(_fmt(stamp)) if stamp else None
             if request:
@@ -219,9 +222,12 @@ def ensure_extension(trial_dir: Path) -> Path | None:
         agent = json.loads(trajectory_path.read_text(errors="replace")).get("agent", {}).get("name")
     except (AttributeError, OSError, ValueError):
         return None
-    extractor = EXTRACTORS.get(agent or "")
-    extension = extractor(trial_dir) if extractor else None
-    if not extension:
+    extractor = EXTRACTORS.get(agent if isinstance(agent, str) else "")
+    try:
+        extension = extractor(trial_dir) if extractor else None
+    except Exception:  # noqa: BLE001 - a malformed agent log must not stop the report
+        return None
+    if not extension or not _valid(extension):
         return None
     from skill_uplift.runlock import replacement_temp
 
@@ -249,15 +255,41 @@ def load_extension(trial_dir: Path) -> dict:
     return value
 
 
+_STR = (str, type(None))
+_NUM = (int, float, type(None))
+_BOOL = (bool, type(None))
+# The documented field types of each section's items.
+_FIELDS = {
+    "steps": {"request_id": _STR},
+    "tool_calls": {"started_at": _STR, "finished_at": _STR},
+    "progress": {"tool_call_id": _STR, "tool_name": _STR, "elapsed_seconds": _NUM, "timestamp": _STR},
+    "background_tasks": {
+        "task_id": _STR, "tool_call_id": _STR, "description": _STR,
+        "started_at": _STR, "finished_at": _STR, "status": _STR,
+    },
+    "reasoning": {"timestamp": _STR, "estimated_tokens": _NUM},
+    "results": {
+        "timestamp": _STR, "subtype": _STR, "is_error": _BOOL, "duration_ms": _NUM, "duration_api_ms": _NUM,
+        "num_turns": _NUM, "total_cost_usd": _NUM, "usage": (dict, type(None)), "result": _STR,
+    },
+}
+
+
 def _valid(extension: dict) -> bool:
-    """Every present section has its documented shape (objects keyed by id, or
-    lists of objects); one malformed section invalidates the file."""
-    for key in ("steps", "tool_calls"):
-        section = extension.get(key, {})
-        if not isinstance(section, dict) or not all(isinstance(item, dict) for item in section.values()):
+    """Every present section has its documented shape and field types; one
+    malformed value invalidates the file (the report then uses the trajectory
+    alone)."""
+    for key, fields in _FIELDS.items():
+        default = {} if key in ("steps", "tool_calls") else []
+        section = extension.get(key, default)
+        if not isinstance(section, type(default)):
             return False
-    for key in ("progress", "background_tasks", "reasoning", "results"):
-        section = extension.get(key, [])
-        if not isinstance(section, list) or not all(isinstance(item, dict) for item in section):
-            return False
+        items = section.values() if isinstance(section, dict) else section
+        for item in items:
+            if not isinstance(item, dict):
+                return False
+            for name, types in fields.items():
+                value = item.get(name)
+                if not isinstance(value, types) or (types is _NUM and isinstance(value, bool)):
+                    return False
     return True

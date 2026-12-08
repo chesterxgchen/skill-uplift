@@ -209,8 +209,13 @@ def tool_result_exit(payload: dict[str, Any], item: dict[str, Any], output: str)
     if isinstance(result, dict):
         is_error = is_error or bool(result.get("is_error"))
         interrupted = bool(result.get("interrupted"))
-    exit_match = re.search(r"\bExit code\s+([0-9]+)\b", output, flags=re.IGNORECASE)
-    exit_code = int(exit_match.group(1)) if exit_match else None
+    structured = result.get("exit_code") if isinstance(result, dict) else None
+    if isinstance(structured, int) and not isinstance(structured, bool):
+        # skill-uplift: a structured exit code (set from the trajectory) wins over output text.
+        exit_code = structured
+    else:
+        exit_match = re.search(r"\bExit code\s+([0-9]+)\b", output, flags=re.IGNORECASE)
+        exit_code = int(exit_match.group(1)) if exit_match else None
     if interrupted and exit_code is None:
         exit_code = 124
     if is_error and exit_code is None:

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -44,16 +45,6 @@ AGENT_REGISTRY: dict[str, AgentRegistration] = {
 }
 
 
-def register_harbor_agent(agent: str) -> str:
-    """skill-uplift: register a Harbor agent without its own profile, under its
-    own name, with the generic Harbor profile (harbor.yaml): its events come
-    from Harbor's trajectory in the shared event shape."""
-    if agent not in AGENT_REGISTRY:
-        AGENT_REGISTRY[agent] = AgentRegistration(agent, "supported", "harbor.yaml")
-        get_agent_adapter.cache_clear()
-    return agent
-
-
 def supported_agent_names() -> tuple[str, ...]:
     return tuple(name for name, registration in AGENT_REGISTRY.items() if registration.category == "supported")
 
@@ -74,10 +65,20 @@ def validate_benchmark_agent(agent: str) -> str:
     return agent
 
 
+_HARBOR_AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
 @lru_cache(maxsize=None)
 def get_agent_adapter(agent: str) -> AgentAdapter:
-    name = validate_benchmark_agent(agent)
-    registration = AGENT_REGISTRY[name]
+    registration = AGENT_REGISTRY.get(agent)
+    if (registration is None or registration.category != "supported") and _HARBOR_AGENT_NAME.match(agent or ""):
+        # skill-uplift: every agent is run by Harbor and read from its trajectory,
+        # so an agent without its own supported profile uses the generic Harbor
+        # profile under its own name, in any process (build or replay).
+        registration = AgentRegistration(agent, "supported", "harbor.yaml")
+    else:
+        validate_benchmark_agent(agent)
+    name = registration.name
     if not registration.config_name:
         raise ValueError(f"BENCHMARK_AGENT={name!r} is missing an agent config file")
     adapter = ConfigurableAgentAdapter(AGENT_CONFIG_DIR / registration.config_name)
