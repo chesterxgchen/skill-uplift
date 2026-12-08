@@ -615,6 +615,9 @@ def test_site_keyed_layout_needs_a_global_entry(fedstats):
         ("doc.py", '"""Builds an nvflare FedJob."""\n', False),
         ("mod.py", "import nvflare.job_config.api as api\napi.FedJob(name='s')\n", True),
         ("other.py", "from nvflare import FedJob\n", False),
+        ("q.py", "from nvflare.recipe import fedstats\nfedstats.FedStatsRecipe()\n", True),
+        ("bare.py", "nvflare.FedJob(name='s')\n", False),
+        ("dotted.py", "import nvflare.job_config.api\nnvflare.job_config.api.FedJob()\n", True),
         ("job.py", "", False),
     ],
 )
@@ -638,3 +641,18 @@ def test_site_keyed_split_statistics_keep_their_dataset_labels(fedstats):
 
     nvflare = {"age": {stat: {site: {name: v[name]["numeric"]["age"][stat] for name in v} for site, v in {**data["per_site"], "Global": data["Global"]}.items()} for stat in ("count", "mean")}}
     assert fedstats.check_tabular(nvflare, fedstats.tabular_truth())["correct"]
+
+
+def test_site_keyed_single_labelled_split_is_not_pooled(fedstats):
+    # site-1 reports only its train split; the pooled site-1 count is 3, train is 2.
+    def only(name, values):
+        return {name: {"age": {"count": len(values), "mean": sum(values) / len(values)}}}
+
+    data = {
+        "sites": {"site-1": only("train", [1, 3]), "site-2": only("data", [5, 20, 30])},
+        "global": only("data", [1, 3, 10, 5, 20, 30]),
+    }
+    rewritten = fedstats._site_keyed(data, fedstats.tabular_truth())
+    assert rewritten["age"]["count"]["site-1"] == {"train": 2}
+    assert rewritten["age"]["count"]["site-2"] == 3
+    assert not fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]

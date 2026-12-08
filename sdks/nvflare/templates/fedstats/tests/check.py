@@ -216,9 +216,10 @@ def _site_keyed(data, truth: dict) -> dict | None:
     Finds the first dict (breadth first) keyed by every expected site, with a
     "global" key (any case) beside the sites or one level up. Under each site
     and the global entry, each expected feature's {count, mean} is collected.
-    One occurrence is that site's pooled value; several are per-dataset values
-    labelled by the nearest enclosing key naming one of the site's datasets
-    (file name or a fixed alias), so the usual per-dataset checks apply.
+    Each is labelled by the nearest enclosing key naming one of the site's
+    datasets (file name or a fixed alias), so the usual per-dataset checks
+    apply, even to a single labelled split; only a single unlabelled entry is
+    the site's pooled value.
     """
     queue, home = [(data, None)], None
     while queue and home is None:
@@ -252,15 +253,18 @@ def _site_keyed(data, truth: dict) -> dict | None:
         for where, tree in home.items():
             found = occurrences(tree, feature)
             names = {_split_key(ds): ds for ds in expected["by_dataset"]["count"].get(where, {})}
-            if len(found) == 1:
-                entries = {None: found[0][1]}
-            else:
-                entries = {}
-                for path, value in found:
-                    label = next((names[_split_key(k)] for k in reversed(path) if _split_key(k) in names), None)
-                    if label is None or label in entries:
-                        entries = {}  # an unlabelled or repeated split: not scorable for this site
-                        break
+            labelled = [
+                (next((names[_split_key(k)] for k in reversed(path) if _split_key(k) in names), None), value)
+                for path, value in found
+            ]
+            entries = {}
+            for label, value in labelled:
+                if label is None and len(labelled) == 1:
+                    entries[None] = value  # one unlabelled entry: the site's pooled value
+                elif label is None or label in entries:
+                    entries = {}  # an unlabelled or repeated split: not scorable for this site
+                    break
+                else:
                     entries[label] = value
             for stat in ("count", "mean"):
                 values = {label: value[stat] for label, value in entries.items() if stat in value}
@@ -563,12 +567,16 @@ def _defines_job(path: Path) -> bool:
     def builder(name: str) -> bool:
         return name.endswith(("Job", "Recipe"))
 
+    # Names bound by nvflare imports: builder classes, and modules (anything else).
     classes, modules = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "nvflare":
-            classes |= {alias.asname or alias.name for alias in node.names if builder(alias.name)}
+            for alias in node.names:
+                (classes if builder(alias.name) else modules).add(alias.asname or alias.name)
         elif isinstance(node, ast.Import):
-            modules |= {alias.asname or alias.name for alias in node.names if alias.name.split(".")[0] == "nvflare"}
+            for alias in node.names:
+                if alias.name.split(".")[0] == "nvflare":
+                    modules.add(alias.asname or alias.name.split(".")[0])
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
@@ -578,7 +586,7 @@ def _defines_job(path: Path) -> bool:
                 root = func.value
                 while isinstance(root, ast.Attribute):
                     root = root.value
-                if isinstance(root, ast.Name) and (root.id in modules or root.id == "nvflare"):
+                if isinstance(root, ast.Name) and root.id in modules:
                     return True
     return False
 
