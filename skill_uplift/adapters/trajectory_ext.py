@@ -36,12 +36,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 EXTENSION_FILE = "trajectory_ext.json"
-# 2: results carry model_usage. A valid file of an earlier version is
-# upgraded: its sections are kept, and sections that can be extracted again
-# from the agent's own output replace them.
+# 2: results carry model_usage. A file of any other version is ignored and
+# extracted again from the agent's own output (version 1 never shipped).
 SCHEMA_VERSION = 2
-_UPGRADABLE_VERSIONS = {1}
-_SECTIONS = ("steps", "tool_calls", "progress", "background_tasks", "reasoning", "results")
 
 
 def _no_links(root: Path, rel: str) -> Path | None:
@@ -247,81 +244,24 @@ def _save(path: Path, extension: dict) -> None:
 
 
 def trial_extension(trial_dir: Path) -> dict:
-    """The trial's extension for the report: the saved file when valid and
-    current; otherwise extracted from the agent's own output and merged over
-    the saved sections of an earlier version (nothing saved is lost when the
-    original logs are gone or partial), then saved next to result.json. When
-    it cannot be saved (a read-only trial, a link at the name), it is used in
-    memory; when there is nothing, the report uses the trajectory alone ({})."""
+    """The trial's extension for the report: the saved file when it is valid
+    and current; otherwise extracted from the agent's own output and saved next
+    to result.json (replacing a file of another version). When it cannot be
+    saved (a read-only trial, a link at the name), it is used in memory; when
+    there is nothing to extract, the report uses the trajectory alone ({})."""
     saved = load_extension(trial_dir)
     if saved:
         return saved
-    earlier = _load_earlier(trial_dir)
-    extracted = _extract(trial_dir) or {}
-    if not earlier and not extracted:
-        return {}
-    extension = {"schema_version": SCHEMA_VERSION, "agent": extracted.get("agent") or earlier.get("agent")}
-    for section in _SECTIONS:
-        extension[section] = _merge_section(section, earlier.get(section), extracted.get(section))
-    if not _valid(extension):
+    extension = _extract(trial_dir)
+    if not extension:
         return {}
     try:
         path = _no_links(trial_dir, EXTENSION_FILE)
         if path is not None:
-            _save(path, extension)  # new, or replacing an earlier version
+            _save(path, extension)
     except OSError:
-        pass  # optional: the report uses the data either way
+        pass  # optional: the report uses the extracted data either way
     return extension
-
-
-# How records of each list section are matched when merging (fresh records
-# replace the saved record with the same key; unmatched saved records stay).
-_RECORD_KEYS = {
-    "progress": lambda r: (r.get("tool_call_id"), r.get("timestamp"), r.get("elapsed_seconds")),
-    "background_tasks": lambda r: r.get("task_id"),
-    "reasoning": lambda r: (r.get("timestamp"), r.get("estimated_tokens")),
-    "results": lambda r: r.get("timestamp"),
-}
-
-
-def _merge_section(section: str, saved, fresh):
-    """Saved records with freshly extracted ones merged over them, record by
-    record: a partly recovered section never drops saved records."""
-    if section in ("steps", "tool_calls"):
-        merged = {key: dict(value) for key, value in (saved or {}).items()}
-        for key, value in (fresh or {}).items():
-            merged[key] = {**merged.get(key, {}), **value}
-        return merged
-    key_of = _RECORD_KEYS[section]
-    merged: list[dict] = []
-    positions: dict = {}
-    for record in [*(saved or []), *(fresh or [])]:
-        key = key_of(record)
-        if key is None or (isinstance(key, tuple) and all(part is None for part in key)):
-            merged.append(record)  # no identity: kept as is
-        elif key in positions:
-            merged[positions[key]] = record  # the fresh record replaces the saved one
-        else:
-            positions[key] = len(merged)
-            merged.append(record)
-    return merged
-
-
-def _load_earlier(trial_dir: Path) -> dict:
-    """A valid extension of an earlier, upgradable version, or {}."""
-    try:
-        path = _no_links(trial_dir, EXTENSION_FILE)
-        if path is None or not path.is_file():
-            return {}
-        value = json.loads(path.read_text(errors="replace"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(value, dict):
-        return {}
-    version = value.get("schema_version")
-    if not isinstance(version, int) or isinstance(version, bool) or version not in _UPGRADABLE_VERSIONS or not _valid(value):
-        return {}
-    return value
 
 
 def ensure_extension(trial_dir: Path) -> Path | None:
