@@ -403,3 +403,35 @@ def test_polled_stdout_fragments_are_joined_as_written(tmp_path: Path):
     output = command["message"]["content"][0]["content"]
     assert output.endswith("Output:\nnvflare ConfigError: bad job\ndone\n")
     assert [h.split("\n")[0] for h in command["tool_use_result"]["codex_poll_headers"]] == ["Chunk ID: b", "Chunk ID: c"]
+
+
+def test_a_structured_poll_exit_closes_the_codex_session():
+    # Harbor 0.27.0's Codex converter on a rollout whose final poll returned
+    # structured output ({"output", "metadata": {"exit_code": 2}}) with no text
+    # header; Harbor keeps that metadata in the step's tool_call_details.
+    events = trajectory_events(FIXTURES / "harbor_codex_structured_poll_trajectory.json", {})
+
+    assert ("python job.py", 2, "failed") in _spans(events)
+
+
+def test_per_model_usage_survives_the_extension(tmp_path: Path):
+    from skill_uplift.analysis.harness.agents.parsers import parse_claude_stream_usage
+
+    trial = _claude_trial(tmp_path)
+    stream = [json.loads(line) for line in (trial / "agent" / "claude-code.txt").read_text().splitlines() if line.startswith("{")]
+    for event in stream:
+        if event["type"] == "result":
+            event["usage"] = {"input_tokens": 50, "output_tokens": 50}
+            event["modelUsage"] = {
+                "m": {"inputTokens": 10, "outputTokens": 10, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0},
+                "aux": {"inputTokens": 40, "outputTokens": 40, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0},
+            }
+    (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in stream) + "\n")
+    ensure_extension(trial)
+
+    events = trajectory_events(trial / "agent" / "trajectory.json", {}, load_extension(trial))
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text(_events_text(events))
+
+    usage = parse_claude_stream_usage(events_path)
+    assert (usage["input_tokens"], usage["output_tokens"]) == (10, 10)  # the primary model's, not 100 in total
