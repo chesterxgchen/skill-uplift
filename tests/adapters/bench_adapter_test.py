@@ -306,7 +306,7 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(
     baseline = run_dir.parent / "baseline.json"
     baseline.write_text(json.dumps({p.relative_to(work).as_posix(): verifier["sha256"](p) for p in data.rglob("*.csv")}))
     os.utime(baseline, (1, 1))
-    (source / "job.py").write_text("# generated job\n")
+    (source / "job.py").write_text("from nvflare.recipe import FedStatsRecipe\nFedStatsRecipe()\n")
     stats = {
         name: {
             "count": {"site-1": 2, "site-2": 2, "Global": 4 if accepted else 3},

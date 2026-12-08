@@ -4,10 +4,14 @@ Scores the run against ground truth computed from the task's own data:
 
 - source_unmodified: every file present before the agent ran (including the
   generated data) is unchanged, so the ground truth below is the right one.
-- job_generated: the agent created an NVFLARE job definition (job.py).
+- job_generated: the agent created an NVFLARE job definition: a Python file
+  that imports nvflare and builds a FedJob or a recipe. job.py is the
+  convention; another file name is a quality note, not a failure.
 - stats_output_found: a statistics result JSON was written during the run (not
-  present before the agent started), with the hierarchy
-  {feature: {statistic: {site: {dataset: value}}}} and a Global entry.
+  present before the agent started), with the NVFLARE hierarchy
+  {feature: {statistic: {site: {dataset: value}}}} and a Global entry, or
+  (tabular) a site-keyed layout {site: {... feature: {count, mean}}} with a
+  global sibling. The second layout is a quality note, not a failure.
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global. Blank cells are skipped, and
@@ -204,8 +208,53 @@ def _looks_like_stats(data) -> bool:
     return False
 
 
-def find_stats_outputs() -> list[Path]:
-    """Statistics-shaped JSON files written during the run.
+def _site_keyed(data, features) -> dict | None:
+    """Rewrite a site-keyed tabular result into the NVFLARE hierarchy.
+
+    Finds the first dict (breadth first) keyed by every expected site, with a
+    "global" key (any case) beside the sites or one level up, then collects
+    each expected feature's count and mean under each site and the global entry.
+    """
+    queue, home = [(data, None)], None
+    while queue and home is None:
+        node, parent = queue.pop(0)
+        if not isinstance(node, dict):
+            continue
+        if set(SITES) <= set(node):
+            for holder in (node, parent or {}):
+                key = next((k for k in holder if str(k).lower() == "global"), None)
+                if key is not None:
+                    home = {**{site: node[site] for site in SITES}, "Global": holder[key]}
+                    break
+        queue.extend((child, node) for child in node.values())
+    if home is None:
+        return None
+
+    def stats_of(tree, feature):
+        stack = [tree]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                value = node.get(feature)
+                if isinstance(value, dict) and ("count" in value or "mean" in value):
+                    return value
+                stack.extend(node.values())
+        return None
+
+    out = {}
+    for feature in features:
+        for where, tree in home.items():
+            found = stats_of(tree, feature)
+            for stat in ("count", "mean"):
+                if found and stat in found:
+                    out.setdefault(feature, {}).setdefault(stat, {})[where] = found[stat]
+    return out if _looks_like_stats(out) else None
+
+
+def find_stats_outputs(features=()) -> list[tuple[Path, dict, bool]]:
+    """Statistics-shaped JSON files written during the run, as (path, NVFLARE
+    hierarchy, written in that hierarchy). A site-keyed layout is rewritten
+    when features are given (tabular).
 
     Ignores files in the baseline manifest and files not modified after it was
     recorded (at image build, after setup), so a result staged before the
@@ -238,7 +287,9 @@ def find_stats_outputs() -> list[Path]:
             except (OSError, ValueError, UnicodeDecodeError):
                 continue
             if _looks_like_stats(data):
-                found.append(path)
+                found.append((path, data, True))
+            elif features and (rewritten := _site_keyed(data, features)):
+                found.append((path, rewritten, False))
     return found
 
 
@@ -480,24 +531,44 @@ def check_image(output: dict, truth: dict) -> dict:
     }
 
 
+JOB_MARKERS = ("FedJob", "Recipe")
+
+
+def _defines_job(path: Path) -> bool:
+    """A created Python file that imports nvflare and builds a FedJob or a recipe."""
+    if path.suffix != ".py" or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+        return False
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "nvflare" in text and any(marker in text for marker in JOB_MARKERS)
+
+
 def main() -> None:
     kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
-    job_files = [rel for rel in delta["created"] if Path(rel).name == "job.py"]
+    job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)]
     truth = tabular_truth() if kind == "tabular" else image_truth()
-    outputs = find_stats_outputs()
+    found = find_stats_outputs(list(truth) if kind == "tabular" else ())
+    outputs = [path for path, _, _ in found]
 
     results = []
-    for path in outputs:
-        output = json.loads(path.read_text())
+    for path, output, standard in found:
         try:
             result = check_tabular(output, truth) if kind == "tabular" else check_image(output, truth)
         except Exception as exc:  # malformed output must fail the check, not the verifier
             result = {"correct": False, "problems": [f"could not score this output: {type(exc).__name__}: {exc}"]}
-        results.append({"path": str(path), **result})
+        results.append({"path": str(path), "nvflare_format": standard, **result})
     best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
     best = results[best_index] if results else None
+    # Convention gaps that do not change the result: reported, never scored.
+    quality = []
+    if job_files and not any(Path(rel).name == "job.py" for rel in job_files):
+        quality.append(f"job defined in {', '.join(job_files)}, not job.py")
+    if best and not best["nvflare_format"]:
+        quality.append(f"statistics in a custom layout ({best['path']}), not the NVFLARE stats output format")
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
     scores = {
@@ -517,6 +588,7 @@ def main() -> None:
         "kind": kind,
         "scores": scores,
         "job_files": job_files,
+        "quality_issues": quality,
         "workspace_delta": delta,
         "expected": expected,
         "truth": truth,
