@@ -81,8 +81,9 @@ flowchart LR
 ```
 
 Both arms use the same image, SDK build, prompt, project, agent, and model.
-The agents' web search and fetch tools are off in both arms, so the skills
-under test come only from the SDK ref, not from released copies on the web.
+The agents' web search and fetch tools are off in both arms, so an agent
+cannot look up released copies of the skills; the skills under test come from
+the SDK ref. The shell still has network access (for package installs).
 See [docs/design.md](docs/design.md) for the reasoning and
 [docs/architecture.md](docs/architecture.md) for each stage.
 
