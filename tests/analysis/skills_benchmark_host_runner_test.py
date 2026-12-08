@@ -88,18 +88,13 @@ def test_agent_availability_probe_records_missing_cli(tmp_path, monkeypatch):
     assert probe["exit_code"] == 127
 
 
-def test_host_image_config_rejects_unsupported_agent(monkeypatch):
+def test_host_image_config_names_images_for_a_generic_harbor_agent(monkeypatch):
+    # skill-uplift: an agent without its own profile uses the generic Harbor profile.
     from skill_uplift.analysis.harness.host.common import ImageConfig
 
     monkeypatch.setenv("BENCHMARK_AGENT", "hermes")
 
-    try:
-        ImageConfig.from_env()
-    except SystemExit as exc:
-        assert "BENCHMARK_AGENT='hermes'" in str(exc)
-        assert "known but not implemented" in str(exc)
-    else:
-        raise AssertionError("unsupported benchmark agent should fail before image selection")
+    assert ImageConfig.from_env().image_name == "agent-skills-benchmark:hermes-skills"
 
 
 def test_host_docker_args_use_migrated_container_entrypoint(tmp_path):

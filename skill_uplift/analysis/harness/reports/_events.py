@@ -209,8 +209,16 @@ def tool_result_exit(payload: dict[str, Any], item: dict[str, Any], output: str)
     if isinstance(result, dict):
         is_error = is_error or bool(result.get("is_error"))
         interrupted = bool(result.get("interrupted"))
-    exit_match = re.search(r"\bExit code\s+([0-9]+)\b", output, flags=re.IGNORECASE)
-    exit_code = int(exit_match.group(1)) if exit_match else None
+    if isinstance(result, dict) and result.get("exit_status") == "unknown":
+        # skill-uplift: still running when the trajectory ended; neither outcome.
+        return None, "unknown"
+    structured = result.get("exit_code") if isinstance(result, dict) else None
+    if isinstance(structured, int) and not isinstance(structured, bool):
+        # skill-uplift: a structured exit code (set from the trajectory) wins over output text.
+        exit_code = structured
+    else:
+        exit_match = re.search(r"\bExit code\s+([0-9]+)\b", output, flags=re.IGNORECASE)
+        exit_code = int(exit_match.group(1)) if exit_match else None
     if interrupted and exit_code is None:
         exit_code = 124
     if is_error and exit_code is None:
@@ -464,6 +472,8 @@ def agent_message_texts(run: dict[str, Any]) -> list[str]:
             text = strip_ansi(str(item.get("text") or "")).strip()
             if text:
                 messages.append(text)
+        if str(payload.get("type") or "") in ("user", "system"):
+            continue  # skill-uplift: the task prompt and system notes are not agent messages
         for content_item in message_content_items(payload):
             if content_item.get("type") not in {"text", "agent_message"}:
                 continue
@@ -488,6 +498,10 @@ def command_failed(event: dict[str, Any]) -> bool:
 
 
 def command_succeeded(event: dict[str, Any]) -> bool:
+    if str(event.get("status") or "") == "unknown":
+        # skill-uplift: still running when the trajectory ended; its output stays
+        # as evidence, but without a completion signal it is not a success.
+        return False
     return (event.get("exit_code") == 0 and str(event.get("status") or "") == "completed") or job_output_succeeded(
         str(event.get("output") or "")
     )
@@ -1272,30 +1286,47 @@ def event_timeline_from_text(events_text: str) -> list[dict[str, Any]]:
             elif codex_item.get("type") in ("agent_message", "reasoning"):
                 text = str(codex_item.get("text") or "").strip()
                 if text:
-                    items.append({"kind": "message", "text": text})
+                    items.append({"kind": "message", "role": "agent", "text": text})
             continue
         resolved_tool_result = False
+        has_result_id = False
+        # skill-uplift: keep who wrote a message (the task prompt is a user message).
+        role = {"assistant": "agent", "user": "user"}.get(str(payload.get("type") or ""), "other")
+        scope = str(payload.get("agent_scope") or "")  # skill-uplift: the issuing agent
         for entry in message_content_items(payload):
             if entry.get("type") == "text" and str(entry.get("text") or "").strip():
-                items.append({"kind": "message", "text": str(entry["text"]).strip()})
+                items.append({"kind": "message", "role": role, "scope": scope, "text": str(entry["text"]).strip()})
             elif entry.get("type") == "tool_use" and isinstance(entry.get("input"), dict):
                 command = str(entry["input"].get("command") or "")
                 if command:
-                    command_item = {"kind": "command", "command": command, "output": "", "exit_code": None}
+                    command_item = {"kind": "command", "command": command, "output": "", "exit_code": None, "scope": scope}
                     items.append(command_item)
                     tool_id = str(entry.get("id") or "")
                     if tool_id:
                         pending_commands_by_tool_id[tool_id] = command_item
             elif entry.get("type") == "tool_result":
+                has_result_id = has_result_id or bool(entry.get("tool_use_id"))
                 command_item = pending_commands_by_tool_id.pop(str(entry.get("tool_use_id") or ""), None)
                 if command_item is None:
                     continue
                 output = tool_result_output(payload, entry)
                 command_item["output"] = output
-                command_item["exit_code"], _status = tool_result_exit(payload, entry, output)
+                command_item["exit_code"], command_item["status"] = tool_result_exit(payload, entry, output)
                 resolved_tool_result = True
         result = payload.get("tool_use_result")
-        if not resolved_tool_result and isinstance(result, dict) and items and items[-1]["kind"] == "command":
+        # skill-uplift: results are attached by call ID. Only a result without
+        # one may fall back to the last command, and only while that command is
+        # still waiting for its output: another tool's result (a file edit)
+        # must never overwrite a completed command's evidence.
+        if (
+            not resolved_tool_result
+            and not has_result_id
+            and isinstance(result, dict)
+            and items
+            and items[-1]["kind"] == "command"
+            and "status" not in items[-1]
+            and not items[-1]["output"]
+        ):
             items[-1]["output"] = "\n".join(
                 str(result.get(key) or "") for key in ("stdout", "stderr") if result.get(key)
             )
@@ -1597,6 +1628,10 @@ def terminal_failure_anchor(timeline: list[dict[str, Any]]) -> tuple[int, dict[s
         # recovery evidence.
         if _command_is_inspection_only(command):
             continue
+        if str(item.get("status") or "") == "unknown":
+            # skill-uplift: still running when the trajectory ended; what it
+            # printed is not evidence that it recovered.
+            continue
         output = str(item.get("output") or "")
         # An output-borne success marker only vouches for the job when the
         # command that printed it is itself a genuine job execution: any other
@@ -1667,7 +1702,8 @@ def predicted_failure_message(events_text: str) -> dict[str, str] | None:
     anchor_index, signature = anchored
     subject = signature["subject"].split(".")[0].lower()
     for item in timeline[:anchor_index]:
-        if item["kind"] != "message":
+        # skill-uplift: only the agent's own messages can be its prediction.
+        if item["kind"] != "message" or item.get("role", "agent") != "agent":
             continue
         lowered = str(item.get("text") or "").lower()
         if subject in lowered and any(pattern.search(lowered) for pattern in _FAILURE_PREDICTION_CUE_PATTERNS):

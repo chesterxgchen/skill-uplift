@@ -228,8 +228,11 @@ Harbor, or SDK installation), re-creatable with
 | Summary | `jobs/{run}/report.md` | Verifier scores per arm, time, tokens, cost, one line per trial |
 | Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (charts), `reports/scenario_report.md` (aggregates, winner policy) |
 
-The full report is produced for Claude Code and Codex runs; no-op and
-reference-solution runs have no agent events and get the summary only.
+The full report is produced for every run whose trials have a Harbor
+trajectory, for any agent: Claude Code and Codex use their own profiles, and
+any other Harbor agent is reported under its own name with the generic
+profile (`harbor.yaml`). No-op and reference-solution runs have no trajectory
+and get the summary only.
 
 ### Common evidence structure and adapters
 
@@ -266,13 +269,24 @@ What the Harbor adapter maps:
 | Result-root record | From the Harbor run |
 |---|---|
 | `run_plan.json` | agent-skills-bench's `pair` compilation, including the evaluation task recorded for the SDK template |
-| `agent_events.jsonl` | `agent/claude-code.txt` or `agent/codex.txt`, normalized with the agent's event normalizer; timestamps from `written_at`, the Claude session log (by `uuid`), or the Codex rollout (by item order) |
-| `agent_stderr.txt`, `agent_last_message.txt` | non-JSON lines; Claude's result event or Codex's last message |
+| `agent_events.jsonl` | Harbor's `agent/trajectory.json` (the same format for every agent) and `result.json`, mapped by `adapters/trajectory.py` to one event shape that every agent's profile parses: one event per text or tool call, and a closing result event. Details the trajectory lacks come from `trajectory_ext.json` next to the trial's `result.json` (below); without it, a tool result is stamped with the next step's time and the result event carries Harbor's totals and cost estimate |
+| `agent_stderr.txt`, `agent_last_message.txt` | empty (the trajectory has no agent stderr); the agent's last message |
 | `workspace_delta/`, manifest | the task's starting project plus the verifier's `evidence/workspace/`, rooted at the project folder; `evidence/runtime/*` and run folders found inside the project (by the capture spec's markers) as runtime artifacts |
 | `input_delta/`, manifest | edits to or deletions of the project's original files. The verifier decides whether source changes fail the trial |
 | records, `timing.json` | agent-skills-bench's record synthesis and timing from `result.json` phases |
 | acceptance checks | `adapters/verifier_checks.py`: the overall verifier reward decides the acceptance check. Component scores explain the result |
 | `benchmark_profile_metadata.json`, `evaluation_rules/` | the SDK's `analysis_plugin` id and its staged `evaluation_criteria` |
+
+**Trajectory extension.** `trajectory_ext.json`, next to each trial's
+`result.json`, holds what Harbor's trajectory does not record, in one format
+for every agent (`adapters/trajectory_ext.py`): each tool call's start and
+finish times, provider request IDs per step, progress during long commands,
+background tasks, reasoning events, and the agent's own session summaries
+(cost, provider API time). It is written once, when the report is first built,
+by an extractor for the agent that reads the agent's own output (Claude Code
+today). An agent without an extractor has no file, and its report uses the
+trajectory alone: approximate command times, Harbor's cost estimate, and no
+provider API time or request counts.
 
 A verifier can name its chosen result in `checks.json` as
 `selected_result_artifact`, a path relative to `evidence/runtime/`. The

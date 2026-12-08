@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -64,13 +65,29 @@ def validate_benchmark_agent(agent: str) -> str:
     return agent
 
 
+_HARBOR_AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
 @lru_cache(maxsize=None)
 def get_agent_adapter(agent: str) -> AgentAdapter:
-    name = validate_benchmark_agent(agent)
-    registration = AGENT_REGISTRY[name]
+    registration = AGENT_REGISTRY.get(agent)
+    if (registration is None or registration.category != "supported") and _HARBOR_AGENT_NAME.match(agent or ""):
+        # skill-uplift: every agent is run by Harbor and read from its trajectory,
+        # so an agent without its own supported profile uses the generic Harbor
+        # profile under its own name, in any process (build or replay).
+        registration = AgentRegistration(agent, "supported", "harbor.yaml")
+    else:
+        validate_benchmark_agent(agent)
+    name = registration.name
     if not registration.config_name:
         raise ValueError(f"BENCHMARK_AGENT={name!r} is missing an agent config file")
-    return ConfigurableAgentAdapter(AGENT_CONFIG_DIR / registration.config_name)
+    adapter = ConfigurableAgentAdapter(AGENT_CONFIG_DIR / registration.config_name)
+    if registration.config_name == "harbor.yaml":
+        # skill-uplift: the generic Harbor profile takes the agent's own name.
+        from dataclasses import replace
+
+        adapter._cfg = replace(adapter._cfg, name=name, display_name=name)
+    return adapter
 
 
 def load_agent_adapter(agent: str) -> AgentAdapter:

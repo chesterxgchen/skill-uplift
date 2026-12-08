@@ -1,0 +1,93 @@
+{
+  "schema_version": "ATIF-v1.7",
+  "session_id": "thread-1",
+  "agent": {
+    "name": "codex",
+    "version": "0.130.0",
+    "model_name": "gpt-5.5",
+    "extra": {
+      "originator": "codex_exec",
+      "cwd": "/workspace/source"
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-06T22:00:01.000Z",
+      "source": "user",
+      "message": "Convert the project."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-06T22:00:02.000Z",
+      "source": "agent",
+      "model_name": "gpt-5.5",
+      "message": "",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_1",
+          "function_name": "exec_command",
+          "arguments": {
+            "cmd": "ls -la",
+            "workdir": "/workspace/source"
+          }
+        },
+        {
+          "tool_call_id": "call_2",
+          "function_name": "exec_command",
+          "arguments": {
+            "cmd": "python job.py"
+          }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_1",
+            "content": "Chunk ID: a1\nWall time: 0.0100 seconds\nProcess exited with code 0\nOriginal token count: 3\nOutput:\ntrain.py\n"
+          },
+          {
+            "source_call_id": "call_2",
+            "content": "Chunk ID: a2\nWall time: 15.0000 seconds\nProcess exited with code 1\nOriginal token count: 5\nOutput:\nTraceback: boom\n"
+          }
+        ]
+      },
+      "llm_call_count": 1,
+      "extra": {
+        "api_call_id": "api_call_1",
+        "tool_call_details": {
+          "call_1": {
+            "raw_arguments": "{\"cmd\": \"ls -la\", \"workdir\": \"/workspace/source\"}",
+            "item_type": "function_call"
+          },
+          "call_2": {
+            "raw_arguments": "{\"cmd\": \"python job.py\"}",
+            "item_type": "function_call"
+          }
+        }
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-06T22:00:22.000Z",
+      "source": "agent",
+      "model_name": "gpt-5.5",
+      "message": "The job failed.",
+      "llm_call_count": 1,
+      "extra": {
+        "api_call_id": "api_call_2"
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 100,
+    "total_completion_tokens": 20,
+    "total_cached_tokens": 40,
+    "total_steps": 3,
+    "extra": {
+      "reasoning_output_tokens": null,
+      "total_tokens": 120,
+      "last_token_usage": null
+    }
+  }
+}

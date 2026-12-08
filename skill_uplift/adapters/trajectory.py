@@ -1,0 +1,528 @@
+"""Agent events from Harbor's trajectory (agent/trajectory.json).
+
+Harbor writes the same trajectory format for every agent it runs. Each step
+maps to one event shape that the copied report's parsers read, whatever the
+agent: assistant messages with one text or tool_use block each, user messages
+with tool_result blocks, and closing result events. Agent differences are
+normalized here, at the boundary:
+
+- A shell call is a ``Bash`` tool call with ``{"command": ...}``, whatever
+  the agent names it (Codex ``exec_command`` with ``cmd``, ``shell``,
+  ``bash``, ``run_shell_command``, ...).
+- A command's outcome comes from Harbor's structured fields (error flags such
+  as ``tool_result_is_error``, ``is_error``, or ``error``, and an ``exit_code``
+  in the result metadata). Text is read only from a recognized tool header:
+  Codex's "Process exited with code N" above its "Output:" line, and Claude's
+  "Exit code N" opening a result Claude flagged as an error. What a command
+  printed is never read. Every result carries an explicit
+  ``tool_use_result.exit_code``, so the report never falls back to text.
+- A Codex command still running when ``exec_command`` returns ("Process
+  running with session ID N", or a structured session ID) is resolved by the
+  later ``write_stdin`` poll of that session that reports its exit. A command
+  still running when the trajectory ends keeps its output, with its exit
+  marked unknown (``tool_use_result.exit_status``).
+- Steps Harbor marks ``is_copied_context`` (history from an earlier session
+  of a resumed run) are dropped: they belong to that session.
+- Every event records the agent that issued it (``agent_scope``: "" for the
+  root, the subagent's ID prefix otherwise), so intent is matched per agent.
+- Malformed parts of a trajectory (a step, call, or result that is not an
+  object) are skipped, and a step without a timestamp takes its neighbor's,
+  in trajectory order, so the events keep their order.
+
+``trajectory_ext.json`` (``skill_uplift.adapters.trajectory_ext``) adds what
+the trajectory lacks when it is present.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+# Tool names agents use for running a shell command.
+_SHELL_TOOLS = {
+    "bash", "shell", "exec_command", "local_shell", "local_shell_call", "run_shell_command",
+    "shell_command", "run_command", "execute_command", "terminal", "run_terminal_cmd",
+}
+_COMMAND_KEYS = ("command", "cmd")
+# Codex's exec_command output header: "Chunk ID: ...", "Wall time: ...",
+# "Process exited with code N", ..., then "Output:" and what the command printed.
+_CODEX_HEADER_EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.MULTILINE)
+_CODEX_HEADER_RUNNING = re.compile(r"^Process running with session ID (\S+)$", re.MULTILINE)
+_CLAUDE_ERROR_HEADER = re.compile(r"\AExit code (\d+)\b")
+_HEADER_LINES = 8
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _dicts(value) -> list[dict]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _usage(metrics) -> dict:
+    """Usage from a trajectory step's metrics: prompt_tokens there includes
+    cached and cache-creation tokens, which the event shape counts separately."""
+    metrics = _dict(metrics)
+    if not metrics:
+        return {}
+    extra = _dict(metrics.get("extra"))
+    cache_read = _int(metrics.get("cached_tokens") or extra.get("cache_read_input_tokens"))
+    cache_creation = _int(extra.get("cache_creation_input_tokens"))
+    return {
+        "input_tokens": max(_int(metrics.get("prompt_tokens")) - cache_read - cache_creation, 0),
+        "output_tokens": _int(metrics.get("completion_tokens")),
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_creation,
+    }
+
+
+def _text(message) -> str:
+    if isinstance(message, str):
+        return message
+    if isinstance(message, list):
+        return "\n".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in message)
+    return "" if message is None else str(message)
+
+
+def _command(arguments: dict) -> str | None:
+    for key in _COMMAND_KEYS:
+        value = arguments.get(key)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, list) and value and all(isinstance(part, str) for part in value):
+            return " ".join(value)
+    return None
+
+
+def _tool_block(call: dict, prefix: str = "") -> dict:
+    """A tool_use block; a shell call from any agent becomes Bash/command."""
+    name = str(call.get("function_name") or "")
+    arguments = _dict(call.get("arguments"))
+    command = _command(arguments)
+    call_id = call.get("tool_call_id")
+    call_id = f"{prefix}{call_id}" if prefix and call_id else call_id
+    if command is not None and (name.lower() in _SHELL_TOOLS or name == "Bash"):
+        return {"type": "tool_use", "id": call_id, "name": "Bash",
+                "input": {**arguments, "command": command, "agent_tool": name}}
+    return {"type": "tool_use", "id": call_id, "name": name, "input": arguments}
+
+
+def _structured_exit(extra: dict, tool_result: dict) -> int | None:
+    for source in (tool_result, extra, _dict(extra.get("metadata")), _dict(extra.get("tool_result_metadata"))):
+        for key in ("exit_code", "exitCode"):  # Claude's tool results use exitCode
+            value = source.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
+def _codex_header(content: str) -> str | None:
+    """Codex's exec_command output header (above its "Output:" line), or None."""
+    header, separator, _ = content.partition("\nOutput:")
+    if not separator or header.count("\n") >= _HEADER_LINES or not header.startswith("Chunk ID:"):
+        return None
+    return header
+
+
+def _flagged_error(extra: dict, tool_result: dict) -> bool:
+    for value in (extra.get("tool_result_is_error"), extra.get("is_error"), tool_result.get("is_error")):
+        if value is True:
+            return True
+    return extra.get("error") not in (None, "", False)
+
+
+_CODEX_TOOLS = {"exec_command", "write_stdin"}
+
+
+def _result_event(
+    result: dict, session: str, stamp, uuid: str, agent_tool: str, call_metadata: dict | None = None
+) -> tuple[dict, str | None, bool]:
+    """A tool_result event with the command's outcome as structured fields, and
+    the Codex session ID when the command is still running. A text header is
+    read only from the tool that writes it: Codex's from its exec_command and
+    write_stdin results, Claude's from its Bash results."""
+    extra = _dict(result.get("extra"))
+    content = _text(result.get("content"))
+    tool_result = dict(_dict(_dict(extra.get("tool_result_metadata")).get("tool_use_result")))
+    is_error = _flagged_error(extra, tool_result)
+    # Harbor keeps a call's structured metadata (Codex: exit_code) on the step.
+    code = _structured_exit(extra, tool_result)
+    if code is None:
+        code = _structured_exit(_dict(call_metadata), {})
+    exit_known = code is not None
+    running = None
+    header = _codex_header(content) if agent_tool in _CODEX_TOOLS else None
+    if code is None and header is not None:
+        exited = _CODEX_HEADER_EXIT.search(header)
+        if exited:
+            code = int(exited.group(1))
+            exit_known = True
+        else:
+            match = _CODEX_HEADER_RUNNING.search(header)
+            running = match.group(1) if match else None
+    if code is None and running is None and agent_tool in _CODEX_TOOLS:
+        # Harbor's structured launch metadata: a session ID and no exit yet.
+        session_id = _dict(call_metadata).get("session_id")
+        if isinstance(session_id, (int, str)) and not isinstance(session_id, bool) and str(session_id):
+            running = str(session_id)
+    if code is None and is_error:
+        claude = _CLAUDE_ERROR_HEADER.match(content) if agent_tool == "Bash" else None
+        code = int(claude.group(1)) if claude else 1
+    if code is None and running is None and not tool_result.get("interrupted"):
+        code = 0  # no failure signal: the report must not read the output for one
+    if code is not None:
+        tool_result["exit_code"] = code
+        is_error = is_error or code != 0
+    if is_error:
+        tool_result["is_error"] = True
+    event = {
+        "type": "user",
+        "session_id": session,
+        "timestamp": stamp,
+        "uuid": uuid,
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": result.get("source_call_id"), "content": content, "is_error": is_error}],
+        },
+        "tool_use_result": tool_result,
+    }
+    return event, running, exit_known
+
+
+def _resolve_poll(event: dict, pending: dict, poll_session, exit_known: bool) -> dict | None:
+    """A write_stdin poll's result. Its output is added to the pending command
+    of that session (every chunk, so nothing the command printed is lost);
+    when it reports an exit, the command takes this result's time and outcome
+    and is returned. Otherwise None (still running)."""
+    if poll_session is None or str(poll_session) not in pending:
+        return None
+    tool_result = event["tool_use_result"]
+    content = event["message"]["content"][0]["content"]
+    command = pending[str(poll_session)]
+    item = command["message"]["content"][0]
+    header, separator, output = content.partition("\nOutput:\n")
+    if not separator or not header.startswith("Chunk ID:"):
+        header, output = "", content  # no tool header: the whole result is output
+    # The command's output is its stdout fragments joined as written, so text
+    # split across polls stays whole; each poll's header is kept apart.
+    polls = command["tool_use_result"].setdefault("codex_poll_headers", [])
+    polls.append(header)
+    item["content"] = item["content"] + output
+    if not exit_known:
+        return None  # still running (no structured exit, no exit header)
+    del pending[str(poll_session)]
+    command["timestamp"] = event["timestamp"]
+    command["tool_use_result"] = {**tool_result, "codex_poll_headers": polls}
+    item["is_error"] = bool(tool_result.get("is_error"))
+    return command
+
+
+def _call_metadata(step: dict, call_id: str) -> dict:
+    """Harbor's per-call metadata: extra.tool_call_details[call_id].metadata
+    on a step with several calls, extra.tool_metadata on a single-call step."""
+    extra = _dict(step.get("extra"))
+    details = _dict(_dict(_dict(extra.get("tool_call_details")).get(call_id)).get("metadata"))
+    if details:
+        return details
+    calls = _dicts(step.get("tool_calls"))
+    if len(calls) == 1 and str(calls[0].get("tool_call_id")) == call_id:
+        return _dict(extra.get("tool_metadata"))
+    return {}
+
+
+def _filled_times(steps: list[dict], end: str | None) -> list[str | None]:
+    """Each step's timestamp; a missing one takes the previous step's (or the
+    next one's), so events keep the trajectory's order."""
+    times: list[str | None] = [step.get("timestamp") if isinstance(step.get("timestamp"), str) else None for step in steps]
+    known = None
+    for index, value in enumerate(times):
+        if value:
+            known = value
+        else:
+            times[index] = known
+    following = end
+    for index in range(len(times) - 1, -1, -1):
+        if times[index]:
+            following = times[index]
+        else:
+            times[index] = following
+    return times
+
+
+def _steps_events(
+    steps: list[dict], times: list, agent: dict, session: str, prefix: str,
+    ext_steps: dict, ext_calls: dict, end_stamp,
+) -> tuple[list[dict], str]:
+    """Events for one trajectory's steps (the root, or an embedded subagent
+    trajectory whose call IDs carry ``prefix``), and the last agent message."""
+    events: list[dict] = []
+    last_text = ""
+    call_names: dict[str, tuple[str, dict]] = {}
+    pending: dict[str, dict] = {}  # running Codex commands by session ID
+    for position, step in enumerate(steps):
+        stamp = times[position]
+        # Without the extension, a tool result is stamped with the next step's
+        # time (the agent's next action after reading it), including model latency.
+        result_stamp = times[position + 1] if position + 1 < len(times) else end_stamp or stamp
+        uuid = f"{session}-{prefix}{step.get('step_id')}"
+        text = _text(step.get("message"))
+        if step.get("source") in ("user", "system"):
+            # The task prompt (user) and environment notes (system) are never
+            # the agent's own words.
+            kind = str(step.get("source"))
+            events.append(
+                {
+                    "type": kind,
+                    **({"subtype": "message"} if kind == "system" else {}),
+                    "session_id": session,
+                    "timestamp": stamp,
+                    "uuid": uuid,
+                    "message": {"role": kind, "content": [{"type": "text", "text": text}]},
+                }
+            )
+            continue
+        request_id = _dict(ext_steps.get(str(step.get("step_id")))).get("request_id")
+        # One event per content block: a step with parallel tool calls becomes
+        # one event per call (the parsers read one tool call per event). The
+        # step's usage goes on the first.
+        blocks = [{"type": "text", "text": text}] if text else []
+        blocks += [_tool_block(call, prefix) for call in _dicts(step.get("tool_calls"))]
+        for block in blocks:
+            if block.get("type") == "tool_use":
+                call_names[str(block.get("id"))] = (str(block.get("name")), _dict(block.get("input")))
+        if text:
+            last_text = text
+        for index, block in enumerate(blocks or [{"type": "text", "text": ""}]):
+            call_times = _dict(ext_calls.get(str(block.get("id") or "")[len(prefix):] if prefix else block.get("id") or ""))
+            event = {
+                "type": "assistant",
+                "session_id": session,
+                "timestamp": call_times.get("started_at") or stamp,
+                "uuid": f"{uuid}-{index}",
+                "message": {
+                    "role": "assistant",
+                    "model": step.get("model_name") or agent.get("model_name"),
+                    "content": [block],
+                    "usage": _usage(step.get("metrics")) if index == 0 else {},
+                    "stop_reason": _dict(step.get("extra")).get("stop_reason"),
+                },
+            }
+            if request_id:
+                event["request_id"] = request_id
+            events.append(event)
+        for index, item in enumerate(_dicts(_dict(step.get("observation")).get("results"))):
+            call_id = str(item.get("source_call_id") or "")
+            finished = _dict(ext_calls.get(call_id)).get("finished_at")
+            item = {**item, "source_call_id": f"{prefix}{call_id}" if call_id else item.get("source_call_id")}
+            name, arguments = call_names.get(f"{prefix}{call_id}", ("", {}))
+            agent_tool = str(arguments.get("agent_tool") or name) if name == "Bash" else name
+            event, running, exit_known = _result_event(
+                item, session, finished or result_stamp, f"{uuid}-result-{index}", agent_tool,
+                _call_metadata(step, call_id),
+            )
+            if running is not None and name == "Bash":
+                pending[running] = event  # resolved by a later poll, or left pending
+                continue
+            events.append(event)
+            if name == "write_stdin":
+                # A command resolved by this poll goes in at the poll's time.
+                resolved = _resolve_poll(event, pending, arguments.get("session_id"), exit_known)
+                if resolved is not None:
+                    events.append(resolved)
+
+    for command in pending.values():
+        # Still running when the trajectory ended: keep everything it printed,
+        # with its exit unknown (the report shows neither success nor failure).
+        command["timestamp"] = end_stamp or (times[-1] if times else None) or command["timestamp"]
+        polls = command["tool_use_result"].get("codex_poll_headers")
+        command["tool_use_result"] = {"exit_status": "unknown", **({"codex_poll_headers": polls} if polls else {})}
+        command["message"]["content"][0]["is_error"] = False
+        events.append(command)
+    for event in events:
+        # Which agent issued it: the root ("") or a subagent (its ID prefix).
+        event["agent_scope"] = prefix
+    return events, last_text
+
+
+def _run_steps(trajectory: dict) -> list[dict]:
+    """The trajectory's steps from this run, without history copied from an
+    earlier session (``is_copied_context``)."""
+    return [step for step in _dicts(trajectory.get("steps")) if step.get("is_copied_context") is not True]
+
+
+def _subagent_events(trajectory: dict, session: str, prefix: str, end_stamp) -> list[dict]:
+    """Events of the subagent trajectories Harbor embeds (subagent_trajectories),
+    recursively; each one's call IDs are namespaced by its trajectory ID."""
+    events: list[dict] = []
+    for index, sub in enumerate(_dicts(trajectory.get("subagent_trajectories"))):
+        sub_prefix = f"{prefix}{sub.get('trajectory_id') or sub.get('session_id') or index}:"
+        steps = _run_steps(sub)
+        sub_events, _ = _steps_events(
+            steps, _filled_times(steps, end_stamp), _dict(sub.get("agent")), session, sub_prefix, {}, {}, end_stamp
+        )
+        events += sub_events + _subagent_events(sub, session, sub_prefix, end_stamp)
+    return events
+
+
+def trajectory_events(path: Path | None, result: dict, extension: dict | None = None) -> list[dict]:
+    """Events for one trial from its trajectory file (the caller resolves the
+    path without following links), each with a timestamp. A missing or
+    unreadable trajectory gives no events. ``extension`` is the trial's
+    trajectory extension (skill_uplift.adapters.trajectory_ext), when present:
+    tool call start and finish times, request IDs, progress, background tasks,
+    and the agent's own result summaries."""
+    if path is None or not path.is_file():
+        return []
+    try:
+        trajectory = json.loads(path.read_text(errors="replace"))
+    except (OSError, ValueError):
+        return []  # unreadable: like a missing trajectory, the other trials still report
+    if not isinstance(trajectory, dict):
+        return []
+    result = _dict(result)
+    extension = _dict(extension)
+    ext_steps = _dict(extension.get("steps"))
+    ext_calls = _dict(extension.get("tool_calls"))
+    agent = _dict(trajectory.get("agent"))
+    session = str(trajectory.get("session_id") or "")
+    steps = _run_steps(trajectory)
+    execution = _dict(result.get("agent_execution"))
+    end_stamp = execution.get("finished_at") if isinstance(execution.get("finished_at"), str) else None
+    times = _filled_times(steps, end_stamp)
+
+    events: list[dict] = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": session,
+            "model": agent.get("model_name"),
+            "claude_code_version": agent.get("version"),
+            "cwd": (_dict(agent.get("extra")).get("cwds") or [None])[0] if isinstance(_dict(agent.get("extra")).get("cwds"), list) else None,
+            "timestamp": times[0] if times else end_stamp,
+            "uuid": f"{session}-init",
+        }
+    ]
+    root_events, last_text = _steps_events(steps, times, agent, session, "", ext_steps, ext_calls, end_stamp)
+    events += root_events + _subagent_events(trajectory, session, "", end_stamp)
+    for index, item in enumerate(_dicts(extension.get("progress"))):
+        if item.get("timestamp"):
+            events.append(
+                {
+                    "type": "tool_progress",
+                    "session_id": session,
+                    "timestamp": item["timestamp"],
+                    "uuid": f"{session}-progress-{index}",
+                    "tool_use_id": item.get("tool_call_id"),
+                    "tool_name": item.get("tool_name"),
+                    "elapsed_time_seconds": item.get("elapsed_seconds"),
+                }
+            )
+    for task in _dicts(extension.get("background_tasks")):
+        if task.get("started_at"):
+            events.append(
+                {
+                    "type": "system",
+                    "subtype": "task_started",
+                    "session_id": session,
+                    "timestamp": task["started_at"],
+                    "uuid": f"{session}-task-{task.get('task_id')}-start",
+                    "task_id": task.get("task_id"),
+                    "tool_use_id": task.get("tool_call_id"),
+                    "description": task.get("description"),
+                }
+            )
+        if task.get("finished_at"):
+            events.append(
+                {
+                    "type": "system",
+                    "subtype": "task_notification",
+                    "session_id": session,
+                    "timestamp": task["finished_at"],
+                    "uuid": f"{session}-task-{task.get('task_id')}-end",
+                    "task_id": task.get("task_id"),
+                    "status": task.get("status"),
+                }
+            )
+    for index, item in enumerate(_dicts(extension.get("reasoning"))):
+        if item.get("timestamp"):
+            events.append(
+                {
+                    "type": "system",
+                    "subtype": "thinking_tokens",
+                    "session_id": session,
+                    "timestamp": item["timestamp"],
+                    "uuid": f"{session}-reasoning-{index}",
+                    "estimated_tokens": item.get("estimated_tokens"),
+                }
+            )
+    last_stamp = (times[-1] if times else None) or end_stamp
+    results = _dicts(extension.get("results"))
+    if results:
+        # The agent's own session summaries: its cost and provider API time.
+        for index, item in enumerate(results):
+            events.append(
+                {
+                    "type": "result",
+                    "session_id": session,
+                    "timestamp": item.get("timestamp") or last_stamp,
+                    "uuid": f"{session}-result-{index}",
+                    **{k: item.get(k) for k in ("subtype", "is_error", "duration_ms", "duration_api_ms", "num_turns", "total_cost_usd", "usage")},
+                    "result": item.get("result") or last_text,
+                    **({"modelUsage": item["model_usage"]} if isinstance(item.get("model_usage"), dict) else {}),
+                }
+            )
+    else:
+        events.append(_result_from_trajectory(trajectory, result, steps, session, last_text, last_stamp))
+    # Merged sources in time order; equal times keep their trajectory order.
+    return sorted(events, key=_sort_time)
+
+
+def _sort_time(event: dict) -> float:
+    try:
+        stamp = datetime.fromisoformat(str(event.get("timestamp")).replace("Z", "+00:00"))
+    except ValueError:
+        return float("-inf")
+    return stamp.timestamp() if stamp.tzinfo else stamp.replace(tzinfo=None).timestamp()
+
+
+def _result_from_trajectory(trajectory: dict, result: dict, steps: list, session: str, last_text: str, stamp) -> dict:
+    execution = _dict(result.get("agent_execution"))
+    final = _dict(trajectory.get("final_metrics"))
+    extra = _dict(final.get("extra"))
+    duration_ms = None
+    try:
+        start = datetime.fromisoformat(str(execution.get("started_at")).replace("Z", "+00:00"))
+        end = datetime.fromisoformat(str(execution.get("finished_at")).replace("Z", "+00:00"))
+        duration_ms = int((end - start).total_seconds() * 1000)
+    except (TypeError, ValueError):
+        pass
+    cache_read = _int(final.get("total_cached_tokens"))
+    cache_creation = _int(extra.get("total_cache_creation_input_tokens"))
+    return {
+        "type": "result",
+        "subtype": "error" if result.get("exception_info") else "success",
+        "is_error": bool(result.get("exception_info")),
+        "session_id": session,
+        "timestamp": stamp,
+        "uuid": f"{session}-result",
+        "num_turns": sum(1 for s in steps if s.get("source") == "agent"),
+        "duration_ms": duration_ms,
+        "total_cost_usd": final.get("total_cost_usd"),
+        "usage": {
+            "input_tokens": max(_int(final.get("total_prompt_tokens")) - cache_read - cache_creation, 0),
+            "output_tokens": _int(final.get("total_completion_tokens")),
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_creation,
+        },
+        "result": last_text,
+    }
