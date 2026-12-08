@@ -27,6 +27,7 @@ Harbor-specific inputs and how they map:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
@@ -239,6 +240,12 @@ def _codex_times(events: list[dict], agent_dir: Path) -> list[datetime | None]:
 def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: datetime | None, end: datetime | None) -> dict:
     events, stderr, raw_times = [], [], []
     agent_dir = _unlinked_path(trial_dir, "agent")
+    if os.environ.get("SKILL_UPLIFT_EVENTS") == "trajectory":  # PROTOTYPE switch
+        from skill_uplift.adapters.trajectory import trajectory_events
+
+        events = trajectory_events(trial_dir, _load(trial_dir / "result.json", {}) or {})
+        raw_times = [_parse_ts(e.get("timestamp")) for e in events]
+        agent_dir = None
     if agent_dir is not None:
         stream = _unlinked_path(agent_dir, "claude-code.txt" if agent == "claude" else "codex.txt")
         if stream is not None:
