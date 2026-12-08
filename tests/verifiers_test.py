@@ -596,14 +596,14 @@ def test_site_keyed_layout_is_rewritten_and_scored(fedstats):
         "sites": {"site-1": section(3, 14 / 3), "site-2": section(3, 55 / 3)},
         "global": section(6, 69 / 6),
     }
-    rewritten = fedstats._site_keyed(data, ["age"])
+    rewritten = fedstats._site_keyed(data, fedstats.tabular_truth())
     assert rewritten["age"]["count"] == {"site-1": 3, "site-2": 3, "Global": 6}
     assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
 
 
 def test_site_keyed_layout_needs_a_global_entry(fedstats):
     data = {"site-1": {"age": {"count": 3, "mean": 1.0}}, "site-2": {"age": {"count": 3, "mean": 1.0}}}
-    assert fedstats._site_keyed(data, ["age"]) is None
+    assert fedstats._site_keyed(data, fedstats.tabular_truth()) is None
 
 
 @pytest.mark.parametrize(
@@ -612,9 +612,29 @@ def test_site_keyed_layout_needs_a_global_entry(fedstats):
         ("run_federated_stats.py", "from nvflare import FedJob\njob = FedJob(name='stats')\n", True),
         ("job.py", "from nvflare.recipe import FedStatsRecipe\nFedStatsRecipe()\n", True),
         ("helper.py", "import csv\n", False),
+        ("doc.py", '"""Builds an nvflare FedJob."""\n', False),
+        ("mod.py", "import nvflare.job_config.api as api\napi.FedJob(name='s')\n", True),
+        ("other.py", "from nvflare import FedJob\n", False),
         ("job.py", "", False),
     ],
 )
 def test_any_file_that_builds_an_nvflare_job_counts(fedstats, tmp_path, name, text, ok):
     (tmp_path / name).write_text(text)
     assert fedstats._defines_job(tmp_path / name) is ok
+
+
+def test_site_keyed_split_statistics_keep_their_dataset_labels(fedstats):
+    # site-1: train 1,3 / valid 10; site-2: train 5 / valid 20,30 (the fixture's data).
+    def split(train, valid):
+        return {name: {"numeric": {"age": {"count": len(v), "mean": sum(v) / len(v)}}} for name, v in (("train", train), ("valid", valid))}
+
+    data = {
+        "per_site": {"site-1": split([1, 3], [10]), "site-2": split([5], [20, 30])},
+        "Global": split([1, 3, 5], [10, 20, 30]),
+    }
+    rewritten = fedstats._site_keyed(data, fedstats.tabular_truth())
+    assert rewritten["age"]["count"]["site-1"] == {"train": 2, "valid": 1}
+    assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
+
+    nvflare = {"age": {stat: {site: {name: v[name]["numeric"]["age"][stat] for name in v} for site, v in {**data["per_site"], "Global": data["Global"]}.items()} for stat in ("count", "mean")}}
+    assert fedstats.check_tabular(nvflare, fedstats.tabular_truth())["correct"]
