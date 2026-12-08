@@ -44,6 +44,16 @@ AGENT_REGISTRY: dict[str, AgentRegistration] = {
 }
 
 
+def register_harbor_agent(agent: str) -> str:
+    """skill-uplift: register a Harbor agent without its own profile, under its
+    own name, with the generic Harbor profile (harbor.yaml): its events come
+    from Harbor's trajectory in the shared event shape."""
+    if agent not in AGENT_REGISTRY:
+        AGENT_REGISTRY[agent] = AgentRegistration(agent, "supported", "harbor.yaml")
+        get_agent_adapter.cache_clear()
+    return agent
+
+
 def supported_agent_names() -> tuple[str, ...]:
     return tuple(name for name, registration in AGENT_REGISTRY.items() if registration.category == "supported")
 
@@ -70,7 +80,13 @@ def get_agent_adapter(agent: str) -> AgentAdapter:
     registration = AGENT_REGISTRY[name]
     if not registration.config_name:
         raise ValueError(f"BENCHMARK_AGENT={name!r} is missing an agent config file")
-    return ConfigurableAgentAdapter(AGENT_CONFIG_DIR / registration.config_name)
+    adapter = ConfigurableAgentAdapter(AGENT_CONFIG_DIR / registration.config_name)
+    if registration.config_name == "harbor.yaml":
+        # skill-uplift: the generic Harbor profile takes the agent's own name.
+        from dataclasses import replace
+
+        adapter._cfg = replace(adapter._cfg, name=name, display_name=name)
+    return adapter
 
 
 def load_agent_adapter(agent: str) -> AgentAdapter:

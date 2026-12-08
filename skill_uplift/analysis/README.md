@@ -32,6 +32,9 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   Record synthesis uses the verifier's source policy when the adapter provides
   it. The NVFLARE plugin cites the statistics JSON selected by the verifier.
 
+- `config/agents/harbor.yaml` and `agents.registry.register_harbor_agent`: any
+  other Harbor agent (opencode, pi, ...) is registered under its own name with
+  this generic profile, which uses the same parsers.
 - `config/agents/codex.yaml` uses the same event, usage, and activity parsers
   as `claude.yaml`: skill-uplift builds every agent's events from Harbor's
   trajectory in one event shape.

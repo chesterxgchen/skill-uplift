@@ -141,8 +141,10 @@ def claude_extension(trial_dir: Path) -> dict | None:
                 steps[str(step.get("step_id"))] = {"request_id": request}
 
     progress, tasks, results, reasoning = [], {}, [], []
+    previous = None  # the last known time in the stream, for events without their own
     for event in stream:
         kind, subtype = event.get("type"), event.get("subtype")
+        previous = when(event) or previous
         if kind == "tool_progress" and event.get("tool_use_id"):
             stamp = when(event)
             started = _parse((tool_calls.get(event["tool_use_id"]) or {}).get("started_at"))
@@ -174,7 +176,7 @@ def claude_extension(trial_dir: Path) -> dict | None:
                 if status in ("completed", "failed", "killed", "stopped"):
                     task["finished_at"] = when(event)
         elif kind == "system" and subtype == "thinking_tokens":
-            reasoning.append({"timestamp": when(event), "estimated_tokens": event.get("estimated_tokens")})
+            reasoning.append({"timestamp": previous, "estimated_tokens": event.get("estimated_tokens")})
         elif kind == "result":
             results.append(
                 {
@@ -242,4 +244,20 @@ def load_extension(trial_dir: Path) -> dict:
         value = json.loads(path.read_text(errors="replace"))
     except ValueError:
         return {}
-    return value if isinstance(value, dict) and value.get("schema_version") == SCHEMA_VERSION else {}
+    if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION or not _valid(value):
+        return {}  # the report uses the trajectory alone
+    return value
+
+
+def _valid(extension: dict) -> bool:
+    """Every present section has its documented shape (objects keyed by id, or
+    lists of objects); one malformed section invalidates the file."""
+    for key in ("steps", "tool_calls"):
+        section = extension.get(key, {})
+        if not isinstance(section, dict) or not all(isinstance(item, dict) for item in section.values()):
+            return False
+    for key in ("progress", "background_tasks", "reasoning", "results"):
+        section = extension.get(key, [])
+        if not isinstance(section, list) or not all(isinstance(item, dict) for item in section):
+            return False
+    return True
