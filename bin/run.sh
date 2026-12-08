@@ -19,6 +19,10 @@
 #   --ref REF              SDK git ref (default: the SDK profile's default_ref)
 #   --sdk-repo PATH        SDK checkout (default: SDK_REPO, then the profile's source.repo)
 #
+# When the SDK is given (--ref, --sdk-repo, or SDK_REPO), the agents' web search
+# and fetch tools are off in both arms, so an agent cannot look up released
+# copies of the skills under test. Without them, web search stays on.
+#
 # Nothing under sdks/ or the task folder is written. Each run gets its own folder
 # jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
 # Credentials are discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
@@ -45,6 +49,8 @@ ATTEMPTS=1
 ENV_TYPE="docker"
 CONCURRENT=2
 mat_args=()
+SDK_GIVEN=""
+[[ -n "${SDK_REPO:-}" ]] && SDK_GIVEN=1
 
 if [[ "${1:-}" == "pair" ]]; then MODE="pair"; shift; fi
 while [[ $# -gt 0 ]]; do
@@ -59,8 +65,8 @@ while [[ $# -gt 0 ]]; do
     --concurrent) CONCURRENT="$2"; shift 2 ;;
     --check) mat_args+=(--check "$2"); shift 2 ;;
     --template) mat_args+=(--template "$2"); shift 2 ;;
-    --ref) mat_args+=(--ref "$2"); shift 2 ;;
-    --sdk-repo) mat_args+=(--sdk-repo "$2"); shift 2 ;;
+    --ref) mat_args+=(--ref "$2"); SDK_GIVEN=1; shift 2 ;;
+    --sdk-repo) mat_args+=(--sdk-repo "$2"); SDK_GIVEN=1; shift 2 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *)
       if [[ "$MODE" == "pair" ]]; then JOB_DIR="$1"; else TASK_DIR="$1"; fi
@@ -84,20 +90,17 @@ else
 fi
 
 agent_args=()
-# Web search and fetch tools are off in both arms, so an agent cannot look up
-# released copies of the skills under test (they come from the SDK ref).
-no_web=(--ak disable_web_search=true)
 case "$AGENT" in
   claude|claude-code)
     AGENT="claude"
     resolve_claude_credentials
-    agent_args+=(-a claude-code "${no_web[@]}")
+    agent_args+=(-a claude-code)
     [[ -n "$MODEL" ]] && agent_args+=(-m "$MODEL") ;;
   codex)
     resolve_codex_credentials
     codex_home="${CODEX_HOME:-$HOME/.codex}"
     export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-    agent_args+=(-a skill_uplift.agents.codex:Codex "${no_web[@]}")
+    agent_args+=(-a skill_uplift.agents.codex:Codex)
     if [[ -f "$codex_home/config.toml" ]]; then
       agent_args+=(--ak "config=$codex_home/config.toml")
       # Harbor requires a model name; use the CLI default from config.toml.
@@ -117,6 +120,11 @@ case "$AGENT" in
     agent_args+=(-a oracle) ;;
   *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
+# A given SDK (ref or checkout) is the only source of the skills under test:
+# web search and fetch are off in both arms (nop and oracle run no agent).
+if [[ -n "$SDK_GIVEN" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
+  agent_args+=(--ak disable_web_search=true)
+fi
 
 # mktemp -d creates the folder atomically with a unique suffix, so runs started
 # in the same second (same task or job-folder name and agent) never share one.
