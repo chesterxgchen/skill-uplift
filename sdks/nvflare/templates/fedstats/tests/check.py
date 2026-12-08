@@ -6,8 +6,11 @@ Scores the run against ground truth computed from the task's own data:
   generated data) is unchanged, so the ground truth below is the right one.
 - job_generated: the agent created an NVFLARE job definition: a Python file
   that imports nvflare and builds a FedJob or a recipe. job.py is the
-  convention; another file name is not a failure here. The report's code
-  structure score already counts a missing job.py.
+  convention; another file name is not a failure here.
+- file_conventions: in the with_skills arm (skills present under
+  /runtime/skills, where Harbor injects them), the run created the files the
+  skills use: client.py and job.py, with job.py defining the job. Not enforced
+  in the baseline arm (always 1 there).
 - stats_output_found: a statistics result JSON was written during the run (not
   present before the agent started), with the NVFLARE hierarchy
   {feature: {statistic: {site: {dataset: value}}}} and a Global entry. That
@@ -56,6 +59,9 @@ MEAN_TOLERANCE = float(CONFIG.get("mean_tolerance", 0.002))
 
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
+# Harbor uploads --skill skills here (environment.skills_dir unset), only in the with_skills arm.
+INJECTED_SKILLS = Path("/runtime/skills")
+CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
 SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"))
@@ -542,11 +548,19 @@ def main() -> None:
     best = results[best_index] if results else None
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
+    with_skills = any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    created_names = {Path(rel).name for rel in delta["created"]}
+    missing = [name for name in CONVENTION_FILES if name not in created_names]
+    if "job.py" not in missing and not any(Path(rel).name == "job.py" for rel in job_files):
+        missing.append("job.py (does not define the job)")
+    conventions = {"enforced": with_skills, "missing": missing}
+
     scores = {
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
         "job_generated": int(bool(job_files)),
         "stats_output_found": int(bool(outputs)),
         "stats_correct": int(bool(best and best["correct"])),
+        "file_conventions": int(not (with_skills and missing)),
     }
     scores["reward"] = int(all(scores.values()))
 
@@ -559,6 +573,7 @@ def main() -> None:
         "kind": kind,
         "scores": scores,
         "job_files": job_files,
+        "file_conventions": conventions,
         "workspace_delta": delta,
         "expected": expected,
         "truth": truth,
