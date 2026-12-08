@@ -111,9 +111,10 @@ def _tool_block(call: dict) -> dict:
 
 def _structured_exit(extra: dict, tool_result: dict) -> int | None:
     for source in (tool_result, extra, _dict(extra.get("metadata")), _dict(extra.get("tool_result_metadata"))):
-        value = source.get("exit_code")
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
+        for key in ("exit_code", "exitCode"):  # Claude's tool results use exitCode
+            value = source.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
     return None
 
 
@@ -189,13 +190,17 @@ def _resolve_poll(event: dict, pending: dict, poll_session) -> dict | None:
     content = event["message"]["content"][0]["content"]
     command = pending[str(poll_session)]
     item = command["message"]["content"][0]
-    item["content"] = f"{item['content']}\n{content}"
-    header = _codex_header(content)
-    if header is None or not _CODEX_HEADER_EXIT.search(header):
+    header, _, output = content.partition("\nOutput:\n")
+    # The command's output is its stdout fragments joined as written, so text
+    # split across polls stays whole; each poll's header is kept apart.
+    polls = command["tool_use_result"].setdefault("codex_poll_headers", [])
+    polls.append(header)
+    item["content"] = item["content"] + output
+    if not _CODEX_HEADER_EXIT.search(header):
         return None  # still running
     del pending[str(poll_session)]
     command["timestamp"] = event["timestamp"]
-    command["tool_use_result"] = dict(tool_result)
+    command["tool_use_result"] = {**tool_result, "codex_poll_headers": polls}
     item["is_error"] = bool(tool_result.get("is_error"))
     return command
 
@@ -230,8 +235,8 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
         return []
     try:
         trajectory = json.loads(path.read_text(errors="replace"))
-    except ValueError:
-        return []
+    except (OSError, ValueError):
+        return []  # unreadable: like a missing trajectory, the other trials still report
     if not isinstance(trajectory, dict):
         return []
     result = _dict(result)

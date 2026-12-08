@@ -369,3 +369,37 @@ def test_an_unreadable_extension_is_ignored(tmp_path: Path):
         (trial / EXTENSION_FILE).chmod(0o644)
 
     assert extension["results"][0]["total_cost_usd"] == 0.61
+
+
+def test_claudes_camel_case_exit_code_is_read(tmp_path: Path):
+    # Harbor keeps Claude's tool result metadata, which spells it exitCode.
+    path = _one_call_trajectory(tmp_path, "Bash", {"command": "make"}, {
+        "content": "build failed",
+        "extra": {"tool_result_metadata": {"tool_use_result": {"stdout": "build failed", "exitCode": 7}}},
+    })
+
+    assert _spans(trajectory_events(path, {})) == [("make", 7, "failed")]
+
+
+def test_polled_stdout_fragments_are_joined_as_written(tmp_path: Path):
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [{
+        "step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+        "tool_calls": [
+            {"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}},
+            {"tool_call_id": "c2", "function_name": "write_stdin", "arguments": {"session_id": 7, "chars": ""}},
+            {"tool_call_id": "c3", "function_name": "write_stdin", "arguments": {"session_id": 7, "chars": ""}},
+        ],
+        "observation": {"results": [
+            {"source_call_id": "c1", "content": "Chunk ID: a\nWall time: 1 seconds\nProcess running with session ID 7\nOutput:\nnvflare Config"},
+            {"source_call_id": "c2", "content": "Chunk ID: b\nWall time: 1 seconds\nProcess running with session ID 7\nOutput:\nError: bad job\n"},
+            {"source_call_id": "c3", "content": "Chunk ID: c\nWall time: 1 seconds\nProcess exited with code 0\nOutput:\ndone\n"},
+        ]},
+    }]}))
+
+    events = trajectory_events(path, {})
+
+    command = next(e for e in events if e["type"] == "user" and e["message"]["content"][0]["tool_use_id"] == "c1")
+    output = command["message"]["content"][0]["content"]
+    assert output.endswith("Output:\nnvflare ConfigError: bad job\ndone\n")
+    assert [h.split("\n")[0] for h in command["tool_use_result"]["codex_poll_headers"]] == ["Chunk ID: b", "Chunk ID: c"]
