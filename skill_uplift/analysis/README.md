@@ -13,6 +13,7 @@ trajectories, trial results, verifier evidence). The copied runner and
 image-build code is removed: `host/runner.py`, `host/build.py`, and
 `container/agent_run.py` keep only what the report uses (report writing and
 replay, pair compilation, evaluation-criteria staging, runtime output roots),
+`host/common.py` keeps only `HostCliOptions` and the output helper `emit`,
 and modules only the runner used (`background_tasks`, `container/progress`,
 `container/sdk_skills_setup`, `container/skills`, `hooks/`, `sdks/config`,
 `sdks/registry`) are deleted, with their copied tests.
