@@ -16,6 +16,7 @@ import argparse
 import tempfile
 from pathlib import Path
 
+from datasets import disable_caching
 from transformers import DataCollatorWithPadding, Trainer, set_seed
 
 import nvflare.client.hf as flare
@@ -35,6 +36,8 @@ def parse_args():
 
 def build_trainer(args, site_index: int) -> Trainer:
     set_seed(args.seed)
+    # Tokenize in memory: no cache files written into the project's data folder.
+    disable_caching()
     tokenizer = load_tokenizer(args.model_name_or_path)
     model = load_model(args.model_name_or_path)
     datasets = load_datasets(DataArguments(dataset_path=args.dataset_path), tokenizer)
