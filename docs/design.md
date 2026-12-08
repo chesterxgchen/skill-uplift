@@ -254,7 +254,8 @@ rather than from each agent's own output:
 4. **Harbor as the report's only input.** Agent events from the trajectory
    and the extension file for timing and cost details (done; extractor for
    Claude Code), an extractor for Codex, results from `result.json`, and
-   removal of the copied runner and image-build code.
+   removal of the copied runner and image-build code (done: only the helpers
+   the report uses remain).
 5. **A second SDK** to prove the plugin boundary.
 6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.

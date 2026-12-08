@@ -225,22 +225,6 @@ def test_runtime_env_declares_noninteractive_container_context(agent):
         assert env["IS_SANDBOX"] == "1"
 
 
-@pytest.mark.parametrize("agent", ["codex", "claude"])
-def test_runtime_env_omits_noninteractive_context_for_interactive_shell(agent):
-    # InteractiveRuntimeConfig reports unattended=False because a debug shell
-    # has a follow-up channel.
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-    from skill_uplift.analysis.harness.host.runner import InteractiveRuntimeConfig
-
-    env = load_agent_adapter(agent).runtime_env(
-        InteractiveRuntimeConfig(agent=agent, agent_model="unspecified_default", model_was_explicit=False)
-    )
-
-    assert "AGENT_HARNESS_UNATTENDED" not in env
-    assert "AGENT_HARNESS_SANDBOX" not in env
-    assert "IS_SANDBOX" not in env
-    # The ordinary runtime_env (agent home) still applies to the interactive shell.
-    assert env  # non-empty: home var present
 
 
 def test_claude_launch_spec_omits_model_flag_when_not_explicit(tmp_path):
@@ -691,156 +675,10 @@ def test_claude_stream_parser_uses_exact_shell_tool_allowlist():
     assert "command_text" not in normalized
 
 
-def test_claude_final_message_source_materializes_structured_result_event(tmp_path):
-    from collections import deque
-
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-
-    agent_run = pytest.importorskip("skill_uplift.analysis.harness.container.agent_run")
-    AgentRunConfig = agent_run.AgentRunConfig
-    materialize_final_message = agent_run.materialize_final_message
-
-    adapter = load_agent_adapter("claude")
-    result_dir = tmp_path / "results"
-    result_dir.mkdir()
-    config = AgentRunConfig(
-        mode="with_skills",
-        use_preinstalled_skills=True,
-        job_input_dir=tmp_path / "job",
-        result_dir=result_dir,
-        records_dir=result_dir / "records",
-        run_root=tmp_path / "run",
-        prompt_source=tmp_path / "prompt.txt",
-        progress_interval_seconds=0,
-        sdk_image_kind="test-skills",
-        agent="claude",
-        agent_model="claude-test",
-        agent_home=tmp_path / ".claude",
-        agent_model_was_explicit=True,
-    )
-    with config.agent_events_path.open("w", encoding="utf-8") as stream:
-        stream.write(json.dumps(adapter.normalize_event(json.dumps({"type": "assistant", "message": {}}))) + "\n")
-        stream.write(
-            json.dumps(
-                adapter.normalize_event(
-                    json.dumps({"type": "result", "subtype": "success", "result": "Final Claude response"})
-                )
-            )
-            + "\n"
-        )
-
-    materialize_final_message(config, adapter, deque())
-
-    assert config.agent_last_message_path.read_text(encoding="utf-8") == "Final Claude response"
-    metadata = json.loads((result_dir / "final_message_source.json").read_text(encoding="utf-8"))
-    assert metadata["source_type"] == "structured_event"
-    assert metadata["status"] == "materialized"
-    assert metadata["parser_warnings"]
 
 
-def test_structured_final_message_not_read_when_stdout_reader_active(tmp_path):
-    from collections import deque
-
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-
-    agent_run = pytest.importorskip("skill_uplift.analysis.harness.container.agent_run")
-    AgentRunConfig = agent_run.AgentRunConfig
-    materialize_final_message = agent_run.materialize_final_message
-
-    adapter = load_agent_adapter("claude")
-    result_dir = tmp_path / "results"
-    result_dir.mkdir()
-    config = AgentRunConfig(
-        mode="with_skills",
-        use_preinstalled_skills=True,
-        job_input_dir=tmp_path / "job",
-        result_dir=result_dir,
-        records_dir=result_dir / "records",
-        run_root=tmp_path / "run",
-        prompt_source=tmp_path / "prompt.txt",
-        progress_interval_seconds=0,
-        sdk_image_kind="test-skills",
-        agent="claude",
-        agent_model="claude-test",
-        agent_home=tmp_path / ".claude",
-        agent_model_was_explicit=True,
-    )
-    with config.agent_events_path.open("w", encoding="utf-8") as stream:
-        stream.write(
-            json.dumps(
-                adapter.normalize_event(
-                    json.dumps({"type": "result", "subtype": "success", "result": "Final Claude response"})
-                )
-            )
-            + "\n"
-        )
-
-    materialize_final_message(config, adapter, deque(), stdout_tail_truncated=True)
-
-    assert config.agent_last_message_path.read_text(encoding="utf-8") == ""
-    metadata = json.loads((result_dir / "final_message_source.json").read_text(encoding="utf-8"))
-    assert metadata["status"] == "missing"
-    assert metadata["stdout_tail_truncated"] is True
-    assert "still active" in metadata["message"]
 
 
-def test_launch_spec_metadata_records_sandbox_flags_and_bypass_reason(tmp_path):
-    from skill_uplift.analysis.harness.agents.base import AgentLaunchSpec, SkillExposureResult
-
-    agent_run = pytest.importorskip("skill_uplift.analysis.harness.container.agent_run")
-    AgentRunConfig = agent_run.AgentRunConfig
-    write_launch_spec_metadata = agent_run.write_launch_spec_metadata
-
-    result_dir = tmp_path / "results"
-    result_dir.mkdir()
-    config = AgentRunConfig(
-        mode="with_skills",
-        use_preinstalled_skills=True,
-        job_input_dir=tmp_path / "job",
-        result_dir=result_dir,
-        records_dir=result_dir / "records",
-        run_root=tmp_path / "run",
-        prompt_source=tmp_path / "prompt.txt",
-        progress_interval_seconds=0,
-        sdk_image_kind="test-skills",
-        agent="claude",
-        agent_model="claude-test",
-        agent_home=tmp_path / ".claude",
-        agent_model_was_explicit=True,
-    )
-    launch = AgentLaunchSpec(
-        argv=["claude", "--dangerously-skip-permissions", "--print"],
-        cwd=tmp_path,
-        prompt_file=tmp_path / "prompt.txt",
-        prompt_input_mode="stdin",
-        stdout_events_dest=result_dir / "agent_events.jsonl",
-        stderr_dest=result_dir / "agent_stderr.txt",
-        final_message_dest=result_dir / "agent_last_message.txt",
-        environment={"CLAUDE_CONFIG_DIR": "/workspace/.claude"},
-        sandbox_flags=["--dangerously-skip-permissions"],
-        bypass_reason="isolated benchmark container",
-        launch_timeout=10,
-    )
-    skill_exposure = SkillExposureResult(
-        status="prepared",
-        mechanism_type="launch_flag",
-        launch_args=["--add-dir", "/workspace/.claude/skills"],
-        environment={"CLAUDE_CONFIG_DIR": "/workspace/.claude"},
-    )
-
-    write_launch_spec_metadata(
-        config,
-        [*launch.argv, *skill_exposure.launch_args],
-        {**launch.environment, **skill_exposure.environment},
-        launch,
-        skill_exposure,
-    )
-
-    metadata = json.loads((result_dir / "launch_spec_metadata.json").read_text(encoding="utf-8"))
-    assert metadata["sandbox_flags"] == ["--dangerously-skip-permissions"]
-    assert metadata["bypass_reason"] == "isolated benchmark container"
-    assert metadata["skill_launch_args"] == ["--add-dir", "/workspace/.claude/skills"]
-    assert metadata["environment_keys"] == ["CLAUDE_CONFIG_DIR"]
 
 
 def test_claude_exit_classifier_detects_auth_and_model_failures(tmp_path):
@@ -1271,12 +1109,6 @@ def test_claude_adapter_tracks_caller_supplied_cli_version():
 
 
 
-def test_sdk_skills_setup_default_agent_home_is_neutral(monkeypatch):
-    from skill_uplift.analysis.harness.container import sdk_skills_setup
-
-    monkeypatch.delenv("BENCHMARK_AGENT_HOME", raising=False)
-
-    assert sdk_skills_setup.agent_home() == Path("/workspace/agent-home")
 
 
 def test_adapter_auth_mounts_reject_path_components(tmp_path):
@@ -1395,98 +1227,6 @@ def test_agent_config_rejects_unsafe_legacy_artifact_prefix(tmp_path):
         raise AssertionError("legacy artifact prefixes must not contain path separators")
 
 
-def test_codex_model_recovered_from_session_rollout_evidence(tmp_path, monkeypatch):
-    import json as json_module
-
-    from skill_uplift.analysis.harness.agent_identity import (
-        OBSERVED_SESSION_MODEL_SOURCE,
-        agent_session_file_snapshot,
-        observed_agent_model_from_events_text,
-        observed_agent_session_evidence_from_files,
-    )
-
-    agent_run = pytest.importorskip("skill_uplift.analysis.harness.container.agent_run")
-
-    rollout_lines = [
-        {"type": "session_meta", "payload": {"model_provider": "openai"}},
-        {"type": "turn_context", "payload": {"turn_id": "t1", "model": "gpt-5.5"}},
-    ]
-    rollout_text = "\n".join(json_module.dumps(line) for line in rollout_lines) + "\n"
-    assert observed_agent_model_from_events_text(rollout_text) == "gpt-5.5"
-
-    agent_home = tmp_path / ".codex"
-    rollout_path = agent_home / "sessions" / "2026" / "07" / "03" / "rollout-2026-07-03.jsonl"
-    rollout_path.parent.mkdir(parents=True)
-    rollout_path.write_text(rollout_text, encoding="utf-8")
-    evidence, evidence_path = observed_agent_session_evidence_from_files(agent_home / "sessions")
-    assert evidence.get("model") == "gpt-5.5"
-    assert evidence_path == rollout_path
-
-    snapshot = agent_session_file_snapshot(agent_home / "sessions")
-    stale_evidence, stale_path = observed_agent_session_evidence_from_files(
-        agent_home / "sessions", previous_snapshot=snapshot
-    )
-    assert stale_evidence == {}
-    assert stale_path is None
-
-    result_dir = tmp_path / "results"
-    result_dir.mkdir()
-    config = agent_run.AgentRunConfig(
-        mode="without_skills",
-        use_preinstalled_skills=False,
-        job_input_dir=tmp_path / "job",
-        result_dir=result_dir,
-        records_dir=result_dir / "records",
-        run_root=tmp_path / "run",
-        prompt_source=tmp_path / "prompt.txt",
-        progress_interval_seconds=0,
-        sdk_image_kind="test",
-        agent="codex",
-        agent_model="unspecified_default",
-        agent_home=agent_home,
-        agent_model_was_explicit=False,
-    )
-    rollout_path.write_text(rollout_text + "\n", encoding="utf-8")
-    resolved = agent_run.resolve_model_from_session_evidence(config, snapshot)
-    assert resolved.agent_model == "gpt-5.5"
-    assert resolved.agent_model_source == OBSERVED_SESSION_MODEL_SOURCE
-    captured = json_module.loads((result_dir / "agent_session_evidence.json").read_text(encoding="utf-8"))
-    assert captured["model_source"] == OBSERVED_SESSION_MODEL_SOURCE
-    assert captured["session_file"].startswith("sessions/")
-    assert captured["turn_context"]["model"] == "gpt-5.5"
-    assert "source_line_sha256" in captured["turn_context"]
-    assert "model_provider" not in json_module.dumps(captured)
-
-    explicit = agent_run.resolve_model_from_session_evidence(
-        agent_run.AgentRunConfig(
-            mode="without_skills",
-            use_preinstalled_skills=False,
-            job_input_dir=tmp_path / "job",
-            result_dir=result_dir,
-            records_dir=result_dir / "records",
-            run_root=tmp_path / "run",
-            prompt_source=tmp_path / "prompt.txt",
-            progress_interval_seconds=0,
-            sdk_image_kind="test",
-            agent="codex",
-            agent_model="gpt-5.6",
-            agent_home=agent_home,
-            agent_model_was_explicit=True,
-        )
-    )
-    assert explicit.agent_model == "gpt-5.6"
-
-    failed_result_dir = tmp_path / "failed-results"
-    failed_result_dir.mkdir()
-    failed_config = agent_run.replace(config, result_dir=failed_result_dir)
-
-    def fail_evidence_write(*_args, **_kwargs):
-        raise OSError("evidence destination is unavailable")
-
-    monkeypatch.setattr(agent_run, "write_json", fail_evidence_write)
-    unresolved = agent_run.resolve_model_from_session_evidence(failed_config)
-    assert unresolved.agent_model == "unspecified_default"
-    assert unresolved.agent_model_source == "adapter_default"
 
 
 def test_codex_model_extractor_rejects_unrelated_payload_model():
