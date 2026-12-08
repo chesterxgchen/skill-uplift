@@ -81,12 +81,13 @@ flowchart LR
 ```
 
 Both arms use the same image, SDK build, prompt, project, agent, and model.
-When the SDK is given (`--ref`, `--sdk-repo`, or `SDK_REPO`), the agents' web
-search and fetch tools are off in both arms, so an agent cannot look up released
-copies of the skills under test; they come from that SDK. Without it, the run
-tests the latest release, and web search stays on. The decision follows the SDK
-source the run actually prepared (`source.type` in `sdk.lock.json`). The shell
-keeps network access (for package installs).
+Web search follows the SDK source the run prepared (`source.type` in
+`sdk.lock.json`). It stays on only for the latest release, which a profile with
+`source.release_package` (NVFLARE) uses when no `--ref`, `--sdk-repo`, or
+`SDK_REPO` is given. For any other source (a ref, a checkout, or prebuilt
+wheels) the agents' web search and fetch tools are off in both arms, so an agent
+cannot look up released copies of the skills under test. The shell keeps network
+access (for package installs).
 See [docs/design.md](docs/design.md) for the reasoning and
 [docs/architecture.md](docs/architecture.md) for each stage.
 

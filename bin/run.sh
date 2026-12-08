@@ -20,10 +20,12 @@
 #                          with the skills from that version's git tag)
 #   --sdk-repo PATH        SDK checkout (default: SDK_REPO, then the profile's source.repo)
 #
-# When the SDK is given (--ref, --sdk-repo, or SDK_REPO), the agents' web search
-# and fetch tools are off in both arms, so an agent cannot look up released
-# copies of the skills under test. Without them the run tests the latest
-# release, and web search stays on.
+# Web search follows the SDK source the run prepared (source.type in
+# sdk.lock.json). It stays on only for the latest release, which a profile with
+# source.release_package uses when no --ref, --sdk-repo, or SDK_REPO is given.
+# For any other source (a ref, a checkout, or prebuilt wheels) the agents' web
+# search and fetch tools are off in both arms, so an agent cannot look up
+# released copies of the skills under test.
 #
 # Nothing under sdks/ or the task folder is written. Each run gets its own folder
 # jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
