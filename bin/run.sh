@@ -22,7 +22,8 @@
 #
 # When the SDK is given (--ref, --sdk-repo, or SDK_REPO), the agents' web search
 # and fetch tools are off in both arms, so an agent cannot look up released
-# copies of the skills under test. Without them, web search stays on.
+# copies of the skills under test. Without them the run tests the latest
+# release, and web search stays on.
 #
 # Nothing under sdks/ or the task folder is written. Each run gets its own folder
 # jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
@@ -50,8 +51,6 @@ ATTEMPTS=1
 ENV_TYPE="docker"
 CONCURRENT=2
 mat_args=()
-SDK_GIVEN=""
-[[ -n "${SDK_REPO:-}" ]] && SDK_GIVEN=1
 
 if [[ "${1:-}" == "pair" ]]; then MODE="pair"; shift; fi
 while [[ $# -gt 0 ]]; do
@@ -66,8 +65,8 @@ while [[ $# -gt 0 ]]; do
     --concurrent) CONCURRENT="$2"; shift 2 ;;
     --check) mat_args+=(--check "$2"); shift 2 ;;
     --template) mat_args+=(--template "$2"); shift 2 ;;
-    --ref) mat_args+=(--ref "$2"); SDK_GIVEN=1; shift 2 ;;
-    --sdk-repo) mat_args+=(--sdk-repo "$2"); SDK_GIVEN=1; shift 2 ;;
+    --ref) mat_args+=(--ref "$2"); shift 2 ;;
+    --sdk-repo) mat_args+=(--sdk-repo "$2"); shift 2 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *)
       if [[ "$MODE" == "pair" ]]; then JOB_DIR="$1"; else TASK_DIR="$1"; fi
@@ -121,11 +120,6 @@ case "$AGENT" in
     agent_args+=(-a oracle) ;;
   *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
-# A given SDK (ref or checkout) is the only source of the skills under test:
-# web search and fetch are off in both arms (nop and oracle run no agent).
-if [[ -n "$SDK_GIVEN" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
-  agent_args+=(--ak disable_web_search=true)
-fi
 
 # mktemp -d creates the folder atomically with a unique suffix, so runs started
 # in the same second (same task or job-folder name and agent) never share one.
@@ -137,6 +131,12 @@ info="$(cd "$ROOT" && uv run --quiet python -m skill_uplift materialize --run-di
 json_get() { python3 -c 'import json,sys;print(json.loads(sys.argv[1])[sys.argv[2]])' "$info" "$1"; }
 HARBOR_TASK="$(json_get task_dir)"
 SKILLS="$(json_get skills)"
+# The SDK preparation decided where the SDK and skills come from. Anything but
+# the latest release (a given ref or checkout) is the only source of the skills
+# under test: web search and fetch are off in both arms (nop and oracle run no agent).
+if [[ "$(json_get sdk_source)" != "release" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
+  agent_args+=(--ak disable_web_search=true)
+fi
 
 common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 

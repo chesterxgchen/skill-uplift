@@ -96,7 +96,11 @@ def main() -> None:
         if overrides:
             task = type(task)(**{**task.__dict__, "checks": {**task.checks, **overrides}})
         task_dir, skills_dir = materialize(task, None, args.run_dir, ref=args.ref, sdk_repo=args.sdk_repo)
-        print(json.dumps({"sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir)}))
+        lock = json.loads((Path(args.run_dir) / "sdk.lock.json").read_text())
+        print(json.dumps({
+            "sdk": task.sdk, "name": task.name, "task_dir": str(task_dir), "skills": str(skills_dir),
+            "sdk_source": lock["source"]["type"],  # release, repo, or wheels
+        }))
     elif args.command == "report":
         out = args.out or args.run_dir / "report.md"
         # Any run's full report folder (RUN/bench/, known by the run layout even while
