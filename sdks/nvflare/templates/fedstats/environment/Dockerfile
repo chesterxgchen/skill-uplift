@@ -40,6 +40,22 @@ for wheel in sorted(Path("/opt/sdk").glob("*.whl")):
     print(f"verified {name} {dist.version} from {wheel.name}")
 EOF
 
+# An agent that builds its own environment gets the same SDK: `pip install`
+# and `uv pip install` resolve the SDK only to the staged wheel file itself.
+# Asking for another version fails instead of installing a release from an
+# index. (`uv sync` in project mode is not covered.)
+RUN python - <<'EOF'
+import re
+from pathlib import Path
+pins = []
+for wheel in sorted(Path("/opt/sdk").glob("*.whl")):
+    name = wheel.name.split("-")[0]
+    pins.append(f"{re.sub(r'[-_.]+', '-', name).lower()} @ {wheel.as_uri()}")
+Path("/opt/sdk/constraints.txt").write_text("\n".join(pins) + "\n")
+print(*pins)
+EOF
+ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.txt
+
 # The task's setup command (e.g. a data generator), run in the project folder
 # before the baseline manifest so its output counts as the starting state.
 COPY task_setup.sh /opt/task/setup.sh
