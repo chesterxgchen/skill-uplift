@@ -7,10 +7,10 @@ time, and the agent's own cost. This module writes those, in one format for
 every agent, to ``trajectory_ext.json`` next to the trial's ``result.json``.
 ``skill_uplift.adapters.trajectory`` merges the file when it is present.
 
-Format (``schema_version`` 1; every section optional)::
+Format (``schema_version`` 2; every section optional)::
 
     {
-      "schema_version": 1,
+      "schema_version": 2,
       "agent": "claude-code",
       "steps": {"<step_id>": {"request_id": "..."}},
       "tool_calls": {"<tool_call_id>": {"started_at": "<ISO time>", "finished_at": "<ISO time>"}},
@@ -36,7 +36,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 EXTENSION_FILE = "trajectory_ext.json"
-SCHEMA_VERSION = 1
+# 2: results carry model_usage. A file of an earlier version is extracted
+# again from the agent's own output and replaced.
+SCHEMA_VERSION = 2
 
 
 def _no_links(root: Path, rel: str) -> Path | None:
@@ -255,8 +257,8 @@ def trial_extension(trial_dir: Path) -> dict:
         return {}
     try:
         path = _no_links(trial_dir, EXTENSION_FILE)
-        if path is not None and not path.exists():
-            _save(path, extension)
+        if path is not None:
+            _save(path, extension)  # new, or replacing an older or invalid file
     except OSError:
         pass  # optional: the report uses the extracted data either way
     return extension

@@ -162,6 +162,11 @@ def _result_event(
         else:
             match = _CODEX_HEADER_RUNNING.search(header)
             running = match.group(1) if match else None
+    if code is None and running is None and agent_tool in _CODEX_TOOLS:
+        # Harbor's structured launch metadata: a session ID and no exit yet.
+        session_id = _dict(call_metadata).get("session_id")
+        if isinstance(session_id, (int, str)) and not isinstance(session_id, bool) and str(session_id):
+            running = str(session_id)
     if code is None and is_error:
         claude = _CLAUDE_ERROR_HEADER.match(content) if agent_tool == "Bash" else None
         code = int(claude.group(1)) if claude else 1
@@ -197,7 +202,9 @@ def _resolve_poll(event: dict, pending: dict, poll_session, exit_known: bool) ->
     content = event["message"]["content"][0]["content"]
     command = pending[str(poll_session)]
     item = command["message"]["content"][0]
-    header, _, output = content.partition("\nOutput:\n")
+    header, separator, output = content.partition("\nOutput:\n")
+    if not separator or not header.startswith("Chunk ID:"):
+        header, output = "", content  # no tool header: the whole result is output
     # The command's output is its stdout fragments joined as written, so text
     # split across polls stays whole; each poll's header is kept apart.
     polls = command["tool_use_result"].setdefault("codex_poll_headers", [])

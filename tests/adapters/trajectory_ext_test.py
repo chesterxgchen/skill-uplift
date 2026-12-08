@@ -92,11 +92,11 @@ def test_events_use_the_extension_when_present(tmp_path: Path):
 def test_the_extension_is_written_once(tmp_path: Path):
     trial = _claude_trial(tmp_path)
     path = ensure_extension(trial)
-    path.write_text(json.dumps({"schema_version": 1, "results": []}))
+    path.write_text(json.dumps({"schema_version": 2, "results": []}))
 
     ensure_extension(trial)
 
-    assert json.loads(path.read_text()) == {"schema_version": 1, "results": []}
+    assert json.loads(path.read_text()) == {"schema_version": 2, "results": []}
 
 
 def test_an_agent_without_an_extractor_gets_no_extension(tmp_path: Path):
@@ -110,7 +110,7 @@ def test_an_agent_without_an_extractor_gets_no_extension(tmp_path: Path):
 def test_the_extension_is_never_written_or_read_through_a_link(tmp_path: Path):
     trial = _claude_trial(tmp_path)
     outside = tmp_path / "outside.json"
-    outside.write_text(json.dumps({"schema_version": 1, "results": [{"total_cost_usd": 9}]}))
+    outside.write_text(json.dumps({"schema_version": 2, "results": [{"total_cost_usd": 9}]}))
     (trial / EXTENSION_FILE).symlink_to(outside)
 
     assert ensure_extension(trial) is None
@@ -177,7 +177,7 @@ def test_malformed_trajectory_parts_are_skipped(tmp_path: Path):
 
 def test_an_invalid_extension_falls_back_to_the_trajectory(tmp_path: Path):
     trial = _claude_trial(tmp_path)
-    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "tool_calls": ["not", "a", "map"]}))
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 2, "tool_calls": ["not", "a", "map"]}))
 
     assert load_extension(trial) == {}
     assert trajectory_events(trial / "agent" / "trajectory.json", {}, load_extension(trial))
@@ -262,7 +262,7 @@ def test_the_extractor_skips_a_null_step(tmp_path: Path):
 
 def test_a_wrongly_typed_extension_field_falls_back_to_the_trajectory(tmp_path: Path):
     trial = _claude_trial(tmp_path)
-    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"result": 42}]}))
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 2, "results": [{"result": 42}]}))
 
     assert load_extension(trial) == {}
 
@@ -435,3 +435,38 @@ def test_per_model_usage_survives_the_extension(tmp_path: Path):
 
     usage = parse_claude_stream_usage(events_path)
     assert (usage["input_tokens"], usage["output_tokens"]) == (10, 10)  # the primary model's, not 100 in total
+
+
+def test_a_structured_launch_session_is_tracked_until_its_exit(tmp_path: Path):
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [{
+        "step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+        "tool_calls": [
+            {"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}},
+            {"tool_call_id": "c2", "function_name": "write_stdin", "arguments": {"session_id": 19, "chars": ""}},
+        ],
+        "observation": {"results": [
+            {"source_call_id": "c1", "content": "starting\n"},
+            {"source_call_id": "c2", "content": "nvflare ConfigError: bad job\n"},
+        ]},
+        # Harbor's per-call metadata: the launch's session, the poll's exit.
+        "extra": {"tool_call_details": {"c1": {"metadata": {"session_id": 19}}, "c2": {"metadata": {"exit_code": 2}}}},
+    }]}))
+
+    events = trajectory_events(path, {})
+
+    assert ("python job.py", 2, "failed") in _spans(events)
+    command = next(e for e in events if e["type"] == "user" and e["message"]["content"][0]["tool_use_id"] == "c1")
+    assert "ConfigError: bad job" in command["message"]["content"][0]["content"]  # headerless poll output kept
+
+
+def test_an_older_extension_is_extracted_again_and_replaced(tmp_path: Path):
+    trial = _claude_trial(tmp_path)
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"total_cost_usd": 9.0}]}))
+
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    extension = trial_extension(trial)
+
+    assert extension["results"][0]["total_cost_usd"] == 0.61  # from the original logs
+    assert json.loads((trial / EXTENSION_FILE).read_text())["schema_version"] == 2
