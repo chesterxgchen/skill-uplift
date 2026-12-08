@@ -496,6 +496,10 @@ def command_failed(event: dict[str, Any]) -> bool:
 
 
 def command_succeeded(event: dict[str, Any]) -> bool:
+    if str(event.get("status") or "") == "unknown":
+        # skill-uplift: still running when the trajectory ended; its output stays
+        # as evidence, but without a completion signal it is not a success.
+        return False
     return (event.get("exit_code") == 0 and str(event.get("status") or "") == "completed") or job_output_succeeded(
         str(event.get("output") or "")
     )
