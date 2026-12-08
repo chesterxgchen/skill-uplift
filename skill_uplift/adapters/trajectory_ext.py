@@ -262,8 +262,7 @@ def trial_extension(trial_dir: Path) -> dict:
         return {}
     extension = {"schema_version": SCHEMA_VERSION, "agent": extracted.get("agent") or earlier.get("agent")}
     for section in _SECTIONS:
-        fresh = extracted.get(section)
-        extension[section] = fresh if fresh else earlier.get(section, {} if section in ("steps", "tool_calls") else [])
+        extension[section] = _merge_section(section, earlier.get(section), extracted.get(section))
     if not _valid(extension):
         return {}
     try:
@@ -275,6 +274,39 @@ def trial_extension(trial_dir: Path) -> dict:
     return extension
 
 
+# How records of each list section are matched when merging (fresh records
+# replace the saved record with the same key; unmatched saved records stay).
+_RECORD_KEYS = {
+    "progress": lambda r: (r.get("tool_call_id"), r.get("timestamp"), r.get("elapsed_seconds")),
+    "background_tasks": lambda r: r.get("task_id"),
+    "reasoning": lambda r: (r.get("timestamp"), r.get("estimated_tokens")),
+    "results": lambda r: r.get("timestamp"),
+}
+
+
+def _merge_section(section: str, saved, fresh):
+    """Saved records with freshly extracted ones merged over them, record by
+    record: a partly recovered section never drops saved records."""
+    if section in ("steps", "tool_calls"):
+        merged = {key: dict(value) for key, value in (saved or {}).items()}
+        for key, value in (fresh or {}).items():
+            merged[key] = {**merged.get(key, {}), **value}
+        return merged
+    key_of = _RECORD_KEYS[section]
+    merged: list[dict] = []
+    positions: dict = {}
+    for record in [*(saved or []), *(fresh or [])]:
+        key = key_of(record)
+        if key is None or (isinstance(key, tuple) and all(part is None for part in key)):
+            merged.append(record)  # no identity: kept as is
+        elif key in positions:
+            merged[positions[key]] = record  # the fresh record replaces the saved one
+        else:
+            positions[key] = len(merged)
+            merged.append(record)
+    return merged
+
+
 def _load_earlier(trial_dir: Path) -> dict:
     """A valid extension of an earlier, upgradable version, or {}."""
     try:
@@ -284,7 +316,10 @@ def _load_earlier(trial_dir: Path) -> dict:
         value = json.loads(path.read_text(errors="replace"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(value, dict) or value.get("schema_version") not in _UPGRADABLE_VERSIONS or not _valid(value):
+    if not isinstance(value, dict):
+        return {}
+    version = value.get("schema_version")
+    if not isinstance(version, int) or isinstance(version, bool) or version not in _UPGRADABLE_VERSIONS or not _valid(value):
         return {}
     return value
 

@@ -463,13 +463,14 @@ def test_a_structured_launch_session_is_tracked_until_its_exit(tmp_path: Path):
 
 def test_an_older_extension_is_extracted_again_and_replaced(tmp_path: Path):
     trial = _claude_trial(tmp_path)
-    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"total_cost_usd": 9.0}]}))
+    # The saved summary is the same session summary (same time) as the one in the logs.
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": 1, "results": [{"timestamp": _ts(51), "total_cost_usd": 9.0}]}))
 
     from skill_uplift.adapters.trajectory_ext import trial_extension
 
     extension = trial_extension(trial)
 
-    assert extension["results"][0]["total_cost_usd"] == 0.61  # from the original logs
+    assert [r["total_cost_usd"] for r in extension["results"]] == [0.61]  # replaced from the original logs
     assert json.loads((trial / EXTENSION_FILE).read_text())["schema_version"] == 2
 
 
@@ -517,3 +518,43 @@ def test_a_command_still_running_at_the_end_keeps_its_output_with_an_unknown_exi
     spans = agent_command_spans({"agent_events_text": _events_text(events)})
     assert [(s["command"], s["exit_code"], s["status"]) for s in spans] == [("python job.py", None, "unknown")]
     assert "ConfigError: bad job" in spans[0]["output"]
+
+
+def test_a_partly_recovered_section_keeps_unmatched_saved_records(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)  # its stream has one result summary, at _ts(51)
+    saved = _v1_extension()
+    saved["results"] = [
+        {"timestamp": _ts(51), "total_cost_usd": 0.30, "result": "first"},
+        {"timestamp": _ts(55), "total_cost_usd": 0.31, "result": "second"},
+    ]
+    (trial / EXTENSION_FILE).write_text(json.dumps(saved))
+
+    extension = trial_extension(trial)
+
+    assert [r["timestamp"] for r in extension["results"]] == [_ts(51), _ts(55)]  # the second is kept
+    assert extension["results"][0]["total_cost_usd"] == 0.61  # the recovered one is refreshed
+
+
+def test_a_malformed_extension_version_is_ignored(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)
+    (trial / EXTENSION_FILE).write_text(json.dumps({"schema_version": [], "results": []}))
+
+    assert load_extension(trial) == {}
+    assert trial_extension(trial)["results"][0]["total_cost_usd"] == 0.61
+
+
+def test_a_command_with_an_unknown_exit_is_never_a_success(tmp_path: Path):
+    from skill_uplift.analysis.harness.reports._events import command_succeeded
+
+    content = "Chunk ID: a\nWall time: 1 seconds\nProcess running with session ID 4\nOutput:\nSimulation workspace: /tmp/simulation\n"
+    path = _one_call_trajectory(tmp_path, "exec_command", {"cmd": "python job.py"}, {"content": content})
+
+    from skill_uplift.analysis.harness.reports._events import agent_command_spans
+
+    span = agent_command_spans({"agent_events_text": _events_text(trajectory_events(path, {}))})[0]
+    assert "Simulation workspace" in span["output"]  # kept as evidence
+    assert not command_succeeded(span)
