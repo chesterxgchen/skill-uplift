@@ -252,8 +252,9 @@ rather than from each agent's own output:
    report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
    id, so one folder holds everything for an SDK.
 4. **Harbor as the report's only input.** Agent events from the trajectory
-   (done), the extension file for timing and cost details, results from
-   `result.json`, and removal of the copied runner and image-build code.
+   and the extension file for timing and cost details (done; extractor for
+   Claude Code), an extractor for Codex, results from `result.json`, and
+   removal of the copied runner and image-build code.
 5. **A second SDK** to prove the plugin boundary.
 6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures.

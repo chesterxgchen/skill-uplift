@@ -13,8 +13,10 @@ Harbor-specific inputs and how they map:
 
 | agent-skills-bench record      | Harbor source                                                    |
 |--------------------------------|------------------------------------------------------------------|
-| agent_events.jsonl             | agent/trajectory.json (Harbor's format for every agent) and      |
-|                                | result.json, via skill_uplift.adapters.trajectory                |
+| agent_events.jsonl             | agent/trajectory.json (Harbor's format for every agent),         |
+|                                | result.json, and trajectory_ext.json (tool call times, requests, |
+|                                | progress, background tasks, the agent's own cost), via            |
+|                                | skill_uplift.adapters.trajectory and .trajectory_ext              |
 | agent_stderr.txt               | empty: the trajectory carries no agent stderr                    |
 | agent_last_message.txt         | the agent's last message in the trajectory                       |
 | workspace_delta/, manifest     | the generated task's starting project + the verifier's evidence  |
@@ -135,8 +137,16 @@ def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: dat
     """agent_events.jsonl from Harbor's trajectory (the same format for every
     agent), in the event shape the copied report's parsers read."""
     from skill_uplift.adapters.trajectory import trajectory_events
+    from skill_uplift.adapters.trajectory_ext import ensure_extension, load_extension
 
-    events = trajectory_events(_unlinked_path(trial_dir, "agent/trajectory.json"), _load(trial_dir / "result.json", {}) or {})
+    # Details the trajectory lacks, kept next to result.json (written once from
+    # the agent's own output when the agent has an extractor).
+    ensure_extension(trial_dir)
+    events = trajectory_events(
+        _unlinked_path(trial_dir, "agent/trajectory.json"),
+        _load(trial_dir / "result.json", {}) or {},
+        load_extension(trial_dir),
+    )
     raw_times = [_parse_ts(e.get("timestamp")) for e in events]
     known = sum(1 for t in raw_times if t is not None)
     times = _fill_timestamps(raw_times, start, end)
