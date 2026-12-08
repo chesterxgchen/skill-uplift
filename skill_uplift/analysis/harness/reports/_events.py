@@ -1304,7 +1304,7 @@ def event_timeline_from_text(events_text: str) -> list[dict[str, Any]]:
                     continue
                 output = tool_result_output(payload, entry)
                 command_item["output"] = output
-                command_item["exit_code"], _status = tool_result_exit(payload, entry, output)
+                command_item["exit_code"], command_item["status"] = tool_result_exit(payload, entry, output)
                 resolved_tool_result = True
         result = payload.get("tool_use_result")
         if not resolved_tool_result and isinstance(result, dict) and items and items[-1]["kind"] == "command":
@@ -1608,6 +1608,10 @@ def terminal_failure_anchor(timeline: list[dict[str, Any]]) -> tuple[int, dict[s
         # Inspection commands can quote an OLD success log; they are not
         # recovery evidence.
         if _command_is_inspection_only(command):
+            continue
+        if str(item.get("status") or "") == "unknown":
+            # skill-uplift: still running when the trajectory ended; what it
+            # printed is not evidence that it recovered.
             continue
         output = str(item.get("output") or "")
         # An output-borne success marker only vouches for the job when the
