@@ -8,7 +8,7 @@ default in skill_uplift.plugins.
 SCORE_LABELS = {
     "reward": "Success (all checks)",
     "source_unmodified": "Source unmodified",
-    "job_generated": "Job generated (job.py)",
+    "job_generated": "Job generated",
     # templates/train
     "simulation_completed": "Simulation completed",
     "custom_aggregator": "Custom aggregator used",
@@ -24,7 +24,8 @@ def describe_trial(checks: dict) -> str:
         return ""
     jobs = ", ".join(checks.get("job_files") or []) or "no job.py"
     if "kind" in checks:
-        return _describe_stats(checks, jobs)
+        quality = "; ".join(f"quality: {issue}" for issue in checks.get("quality_issues") or [])
+        return _describe_stats(checks, jobs) + (f"; {quality}" if quality else "")
     expected = checks.get("expected") or {}
     want = f"want {len(expected.get('sites', []))} sites x {expected.get('rounds')} rounds"
     simulations = checks.get("simulations") or []

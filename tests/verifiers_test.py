@@ -585,3 +585,36 @@ def test_header_only_files_count_zero(tmp_path):
         {"site-1": {"train": 15.0, "valid": 30.0}, "site-2": {"train": 1.0, "valid": 1.0}, "Global": {"train": 15.0, "valid": 30.0}},
     )
     assert not check.check_tabular(fabricated, truth)["correct"]
+
+
+def test_site_keyed_layout_is_rewritten_and_scored(fedstats):
+    # The layout a baseline run wrote: sites and a global sibling, features nested per section.
+    def section(count, mean):
+        return {"row_count": count, "numeric": {"age": {"count": count, "missing": 0, "mean": mean}}}
+
+    data = {
+        "sites": {"site-1": section(3, 14 / 3), "site-2": section(3, 55 / 3)},
+        "global": section(6, 69 / 6),
+    }
+    rewritten = fedstats._site_keyed(data, ["age"])
+    assert rewritten["age"]["count"] == {"site-1": 3, "site-2": 3, "Global": 6}
+    assert fedstats.check_tabular(rewritten, fedstats.tabular_truth())["correct"]
+
+
+def test_site_keyed_layout_needs_a_global_entry(fedstats):
+    data = {"site-1": {"age": {"count": 3, "mean": 1.0}}, "site-2": {"age": {"count": 3, "mean": 1.0}}}
+    assert fedstats._site_keyed(data, ["age"]) is None
+
+
+@pytest.mark.parametrize(
+    "name, text, ok",
+    [
+        ("run_federated_stats.py", "from nvflare import FedJob\njob = FedJob(name='stats')\n", True),
+        ("job.py", "from nvflare.recipe import FedStatsRecipe\nFedStatsRecipe()\n", True),
+        ("helper.py", "import csv\n", False),
+        ("job.py", "", False),
+    ],
+)
+def test_any_file_that_builds_an_nvflare_job_counts(fedstats, tmp_path, name, text, ok):
+    (tmp_path / name).write_text(text)
+    assert fedstats._defines_job(tmp_path / name) is ok
