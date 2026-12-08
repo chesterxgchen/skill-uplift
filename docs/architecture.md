@@ -392,6 +392,7 @@ sdks/{name}/
 | `name`, `display_name` | name | Plugin id (matches the folder) and report title |
 | `source.type` | yes | `repo` or `wheels` |
 | `source.repo`, `source.default_ref` | repo | Checkout path (overridable with `--sdk-repo` / `SDK_REPO`) and default ref |
+| `source.release_package` | no | PyPI package: without `--ref`, `--sdk-repo`, or `SDK_REPO`, the run uses its latest release, with the source and skills from the git tag of that version in `source.repo` |
 | `source.wheels`, `source.skills` | wheels | Wheel globs and skills folder |
 | `build.command` | repo | Argument list; `{dist}` and `{src}` are substituted |
 | `build.wheel_glob` | no | Wheels to collect (default `*.whl`) |

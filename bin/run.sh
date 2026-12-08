@@ -16,7 +16,8 @@
 #   --concurrent N         concurrent trials per arm (default: 2)
 #   --check KEY=VALUE      override a task check setting, e.g. --check sites=3 (repeatable)
 #   --template NAME        pair only: SDK template under sdks/<sdk>/templates/ (default: the profile's)
-#   --ref REF              SDK git ref (default: the SDK profile's default_ref)
+#   --ref REF              SDK git ref to build (default: the latest release from PyPI,
+#                          with the skills from that version's git tag)
 #   --sdk-repo PATH        SDK checkout (default: SDK_REPO, then the profile's source.repo)
 #
 # When the SDK is given (--ref, --sdk-repo, or SDK_REPO), the agents' web search

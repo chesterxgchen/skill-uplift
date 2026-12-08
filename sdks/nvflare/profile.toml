@@ -20,7 +20,10 @@ fedstats = "federated-statistics"
 # "wheels": use prebuilt wheel files and a skills folder (see docs/adding-an-sdk.md).
 type = "repo"
 repo = "~/projects/NVFlare"      # override with --sdk-repo or SDK_REPO
-default_ref = "upstream/main"
+# Without --ref, --sdk-repo, or SDK_REPO: the latest PyPI release of this
+# package, with the skills from the git tag of that version in `repo`.
+release_package = "nvflare"
+default_ref = "upstream/main"    # used when --sdk-repo or SDK_REPO is given without --ref
 
 [build]
 command = ["uv", "build", "--wheel", "--out-dir", "{dist}"]

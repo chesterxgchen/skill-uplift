@@ -4,7 +4,8 @@
 #
 # Usage: bin/prepare-sdk.sh [--sdk NAME] [--ref REF] [--sdk-repo PATH]
 #   --sdk       SDK plugin folder under sdks/ (default: nvflare)
-#   --ref       git ref for source.type = "repo" (default: the profile's default_ref)
+#   --ref       git ref for source.type = "repo" (default: the latest release when the
+#               profile sets source.release_package, otherwise the profile's default_ref)
 #   --sdk-repo  SDK checkout (default: SDK_REPO, then the profile's source.repo)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

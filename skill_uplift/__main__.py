@@ -51,7 +51,7 @@ def main() -> None:
 
     p = sub.add_parser("prepare", help="Build or collect an SDK's wheels and skills into the cache")
     p.add_argument("--sdk", default="nvflare")
-    p.add_argument("--ref", help="Git ref for source.type = 'repo' (default: profile default_ref)")
+    p.add_argument("--ref", help="Git ref for source.type = 'repo' (default: the latest release if the profile sets release_package, else default_ref)")
     p.add_argument("--sdk-repo", help="SDK checkout (default: SDK_REPO or profile source.repo)")
 
     m = sub.add_parser("materialize", help="Generate a run's Harbor task from a task input and the SDK template")
