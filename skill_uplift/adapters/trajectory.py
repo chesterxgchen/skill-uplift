@@ -132,16 +132,21 @@ def _flagged_error(extra: dict, tool_result: dict) -> bool:
     return extra.get("error") not in (None, "", False)
 
 
-def _result_event(result: dict, session: str, stamp, uuid: str) -> tuple[dict, str | None]:
+_CODEX_TOOLS = {"exec_command", "write_stdin"}
+
+
+def _result_event(result: dict, session: str, stamp, uuid: str, agent_tool: str) -> tuple[dict, str | None]:
     """A tool_result event with the command's outcome as structured fields, and
-    the Codex session ID when the command is still running."""
+    the Codex session ID when the command is still running. A text header is
+    read only from the tool that writes it: Codex's from its exec_command and
+    write_stdin results, Claude's from its Bash results."""
     extra = _dict(result.get("extra"))
     content = _text(result.get("content"))
     tool_result = dict(_dict(_dict(extra.get("tool_result_metadata")).get("tool_use_result")))
     is_error = _flagged_error(extra, tool_result)
     code = _structured_exit(extra, tool_result)
     running = None
-    header = _codex_header(content)
+    header = _codex_header(content) if agent_tool in _CODEX_TOOLS else None
     if code is None and header is not None:
         exited = _CODEX_HEADER_EXIT.search(header)
         if exited:
@@ -150,7 +155,7 @@ def _result_event(result: dict, session: str, stamp, uuid: str) -> tuple[dict, s
             match = _CODEX_HEADER_RUNNING.search(header)
             running = match.group(1) if match else None
     if code is None and is_error:
-        claude = _CLAUDE_ERROR_HEADER.match(content)
+        claude = _CLAUDE_ERROR_HEADER.match(content) if agent_tool == "Bash" else None
         code = int(claude.group(1)) if claude else 1
     if code is None and not tool_result.get("interrupted"):
         code = 0  # no failure signal: the report must not read the output for one
@@ -174,22 +179,24 @@ def _result_event(result: dict, session: str, stamp, uuid: str) -> tuple[dict, s
 
 
 def _resolve_poll(event: dict, pending: dict, poll_session) -> dict | None:
-    """A write_stdin poll's result: when it reports an exit, the pending
-    command of that session takes this result's time and outcome, and is
-    returned; otherwise None (still running)."""
+    """A write_stdin poll's result. Its output is added to the pending command
+    of that session (every chunk, so nothing the command printed is lost);
+    when it reports an exit, the command takes this result's time and outcome
+    and is returned. Otherwise None (still running)."""
     if poll_session is None or str(poll_session) not in pending:
         return None
     tool_result = event["tool_use_result"]
     content = event["message"]["content"][0]["content"]
+    command = pending[str(poll_session)]
+    item = command["message"]["content"][0]
+    item["content"] = f"{item['content']}\n{content}"
     header = _codex_header(content)
     if header is None or not _CODEX_HEADER_EXIT.search(header):
         return None  # still running
-    command = pending.pop(str(poll_session))
+    del pending[str(poll_session)]
     command["timestamp"] = event["timestamp"]
     command["tool_use_result"] = dict(tool_result)
-    item = command["message"]["content"][0]
     item["is_error"] = bool(tool_result.get("is_error"))
-    item["content"] = f"{item['content']}\n{content}"
     return command
 
 
@@ -302,8 +309,9 @@ def trajectory_events(path: Path | None, result: dict, extension: dict | None = 
             events.append(event)
         for index, item in enumerate(_dicts(_dict(step.get("observation")).get("results"))):
             finished = _dict(ext_calls.get(item.get("source_call_id") or "")).get("finished_at")
-            event, running = _result_event(item, session, finished or result_stamp, f"{uuid}-result-{index}")
             name, arguments = call_names.get(str(item.get("source_call_id")), ("", {}))
+            agent_tool = str(arguments.get("agent_tool") or name) if name == "Bash" else name
+            event, running = _result_event(item, session, finished or result_stamp, f"{uuid}-result-{index}", agent_tool)
             if running is not None and name == "Bash":
                 pending[running] = event  # resolved by a later poll, or left pending
                 continue

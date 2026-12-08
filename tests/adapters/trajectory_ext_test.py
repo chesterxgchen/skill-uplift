@@ -319,3 +319,53 @@ def test_an_extension_that_cannot_be_saved_is_used_in_memory(tmp_path: Path):
 
     assert extension["results"][0]["total_cost_usd"] == 0.61
     assert not (trial / EXTENSION_FILE).exists()
+
+
+def _codex_chunk(chunk: str, status: str, output: str) -> str:
+    return f"Chunk ID: {chunk}\nWall time: 1.0 seconds\n{status}\nOriginal token count: 1\nOutput:\n{output}\n"
+
+
+def test_every_polled_chunk_stays_in_the_command_record(tmp_path: Path):
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [{
+        "step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+        "tool_calls": [
+            {"tool_call_id": "c1", "function_name": "exec_command", "arguments": {"cmd": "python job.py"}},
+            {"tool_call_id": "c2", "function_name": "write_stdin", "arguments": {"session_id": 7, "chars": ""}},
+            {"tool_call_id": "c3", "function_name": "write_stdin", "arguments": {"session_id": 7, "chars": ""}},
+        ],
+        "observation": {"results": [
+            {"source_call_id": "c1", "content": _codex_chunk("a", "Process running with session ID 7", "starting")},
+            {"source_call_id": "c2", "content": _codex_chunk("b", "Process running with session ID 7", "nvflare ConfigError: bad job")},
+            {"source_call_id": "c3", "content": _codex_chunk("c", "Process exited with code 0", "done")},
+        ]},
+    }]}))
+
+    events = trajectory_events(path, {})
+
+    command = next(e for e in events if e["type"] == "user" and e["message"]["content"][0]["tool_use_id"] == "c1")
+    output = command["message"]["content"][0]["content"]
+    assert "starting" in output and "ConfigError: bad job" in output and "done" in output
+
+
+def test_a_codex_like_header_in_another_agents_output_is_not_read(tmp_path: Path):
+    # OpenCode's bash printed a saved Codex log; only Codex's own tools carry that header.
+    content = _codex_chunk("x", "Process exited with code 7", "old log")
+    path = _one_call_trajectory(tmp_path, "bash", {"command": "cat codex.log"}, {"content": content})
+
+    assert _spans(trajectory_events(path, {})) == [("cat codex.log", 0, "completed")]
+
+
+def test_an_unreadable_extension_is_ignored(tmp_path: Path):
+    from skill_uplift.adapters.trajectory_ext import trial_extension
+
+    trial = _claude_trial(tmp_path)
+    ensure_extension(trial)
+    (trial / EXTENSION_FILE).chmod(0o000)
+    try:
+        assert load_extension(trial) == {}
+        extension = trial_extension(trial)  # extracted again, in memory
+    finally:
+        (trial / EXTENSION_FILE).chmod(0o644)
+
+    assert extension["results"][0]["total_cost_usd"] == 0.61
