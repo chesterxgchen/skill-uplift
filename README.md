@@ -81,6 +81,10 @@ flowchart LR
 ```
 
 Both arms use the same image, SDK build, prompt, project, agent, and model.
+When the SDK is given (`--ref`, `--sdk-repo`, or `SDK_REPO`), the agents' web
+search and fetch tools are off in both arms, so an agent cannot look up released
+copies of the skills under test; they come from that SDK. Without it, web search
+stays on. The shell keeps network access (for package installs).
 See [docs/design.md](docs/design.md) for the reasoning and
 [docs/architecture.md](docs/architecture.md) for each stage.
 
