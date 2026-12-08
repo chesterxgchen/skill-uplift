@@ -36,7 +36,7 @@ def parse_args():
 
 def build_trainer(args, site_index: int) -> Trainer:
     set_seed(args.seed)
-    # Tokenize in memory: no cache files written into the project's data folder.
+    # Tokenized datasets go to temporary cache files outside the project, not next to its data.
     disable_caching()
     tokenizer = load_tokenizer(args.model_name_or_path)
     model = load_model(args.model_name_or_path)
