@@ -24,8 +24,7 @@ def describe_trial(checks: dict) -> str:
         return ""
     jobs = ", ".join(checks.get("job_files") or []) or "no job.py"
     if "kind" in checks:
-        quality = "; ".join(f"quality: {issue}" for issue in checks.get("quality_issues") or [])
-        return _describe_stats(checks, jobs) + (f"; {quality}" if quality else "")
+        return _describe_stats(checks, jobs)
     expected = checks.get("expected") or {}
     want = f"want {len(expected.get('sites', []))} sites x {expected.get('rounds')} rounds"
     simulations = checks.get("simulations") or []

@@ -6,12 +6,13 @@ Scores the run against ground truth computed from the task's own data:
   generated data) is unchanged, so the ground truth below is the right one.
 - job_generated: the agent created an NVFLARE job definition: a Python file
   that imports nvflare and builds a FedJob or a recipe. job.py is the
-  convention; another file name is a quality note, not a failure.
+  convention; another file name is not a failure here. The report's code
+  structure score already counts a missing job.py.
 - stats_output_found: a statistics result JSON was written during the run (not
   present before the agent started), with the NVFLARE hierarchy
   {feature: {statistic: {site: {dataset: value}}}} and a Global entry, or
   (tabular) a site-keyed layout {site: {... feature: {count, mean}}} with a
-  global sibling. The second layout is a quality note, not a failure.
+  global sibling (recorded as nvflare_format: false on that output).
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global. Blank cells are skipped, and
@@ -563,12 +564,6 @@ def main() -> None:
         results.append({"path": str(path), "nvflare_format": standard, **result})
     best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
     best = results[best_index] if results else None
-    # Convention gaps that do not change the result: reported, never scored.
-    quality = []
-    if job_files and not any(Path(rel).name == "job.py" for rel in job_files):
-        quality.append(f"job defined in {', '.join(job_files)}, not job.py")
-    if best and not best["nvflare_format"]:
-        quality.append(f"statistics in a custom layout ({best['path']}), not the NVFLARE stats output format")
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
     scores = {
@@ -588,7 +583,6 @@ def main() -> None:
         "kind": kind,
         "scores": scores,
         "job_files": job_files,
-        "quality_issues": quality,
         "workspace_delta": delta,
         "expected": expected,
         "truth": truth,
