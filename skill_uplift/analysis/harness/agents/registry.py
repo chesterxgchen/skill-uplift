@@ -94,15 +94,3 @@ def load_agent_adapter(agent: str) -> AgentAdapter:
     return get_agent_adapter(agent)
 
 
-def clear_agent_adapter_cache() -> None:
-    """Reset adapter instances cached from YAML configs.
-
-    Tests that patch registry entries or config files should call this before
-    reloading adapters.
-    """
-
-    get_agent_adapter.cache_clear()
-
-
-def normalize_agent_event(agent: str, raw_line: str) -> dict | None:
-    return get_agent_adapter(agent).normalize_event(raw_line)

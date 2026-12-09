@@ -53,10 +53,6 @@ def _skill_name_from_relative_path(rel_path: str) -> str:
     return _valid_skill_name(top_level)
 
 
-def _skill_name_from_path(file_path: str) -> str:
-    return _skill_name_from_relative_path(_skill_relative_path(file_path))
-
-
 def _is_top_level_skill_md(rel_path: str) -> bool:
     parts = PurePosixPath(rel_path).parts
     return len(parts) == 2 and parts[1].lower() == "skill.md"
@@ -165,21 +161,6 @@ def explicit_skill_tool_calls(events_text: str) -> list[str]:
             continue
         for skill_name in _event_explicit_skill_names(event):
             _append_unique(skills, seen, skill_name)
-    return skills
-
-
-def skill_instruction_reads(events_text: str) -> list[str]:
-    skills: list[str] = []
-    seen: set[str] = set()
-    for line in events_text.splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        for file_path in _event_skill_paths(event):
-            _append_unique(skills, seen, _skill_name_from_path(file_path))
     return skills
 
 

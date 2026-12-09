@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -41,7 +40,6 @@ SOURCE_SUFFIXES = {
     ".yml",
 }
 DELTA_SUFFIXES = SOURCE_SUFFIXES | {".log"}
-REPORT_SUFFIXES = DELTA_SUFFIXES
 SOURCE_NAMES = {"dockerfile", "makefile", "requirements.txt"}
 IGNORED_DIRS = {
     ".git",
@@ -56,24 +54,11 @@ IGNORED_DIRS = {
     "venv",
 }
 IGNORED_SUFFIXES = {".ckpt", ".npy", ".npz", ".onnx", ".pth", ".pt", ".pkl"}
-GENERATED_REPORT_ARTIFACTS = {
-    "comprehensive_report.json",
-    "comprehensive_report.md",
-    "metrics_plots.svg",
-    "metrics_plots.png",
-    "metrics_report.pdf",
-    "benchmark_insights.md",
-    # Legacy generated report name; keep excluded for older result roots.
-    "direct_report.md",
-}
 
 WORKSPACE_MAX_FILE_BYTES = 2 * 1024 * 1024
 WORKSPACE_MAX_TOTAL_BYTES = 25 * 1024 * 1024
 WORKSPACE_MAX_FILES = 500
 WORKSPACE_MAX_FINAL_FILES = 500
-REPORT_MAX_FILE_BYTES = 512 * 1024
-REPORT_MAX_TOTAL_BYTES = 10 * 1024 * 1024
-REPORT_MAX_FILES = 500
 
 
 def is_source_like(path: Path, *, include_logs: bool = False) -> bool:
@@ -355,114 +340,3 @@ def capture_workspace_delta(
     if selected_result_artifact is not None:
         manifest["selected_result_artifact"] = selected_result_artifact
     write_json_atomic(manifest_path, manifest)
-
-
-def collect_report_artifacts(root: Path) -> list[dict[str, Any]]:
-    artifacts: list[dict[str, Any]] = []
-    total_bytes = 0
-    for path in sorted(iter_files_no_symlink_dirs(root)):
-        if len(artifacts) >= REPORT_MAX_FILES:
-            break
-        if not path.is_file() or path.is_symlink():
-            continue
-        rel_path = path.relative_to(root)
-        rel = rel_path.as_posix()
-        if rel in GENERATED_REPORT_ARTIFACTS or should_skip_rel(rel_path):
-            continue
-        suffix = path.suffix.lower()
-        if suffix not in REPORT_SUFFIXES:
-            continue
-        try:
-            size = path.stat().st_size
-        except OSError:
-            continue
-        if total_bytes >= REPORT_MAX_TOTAL_BYTES:
-            break
-        read_limit = min(size, REPORT_MAX_FILE_BYTES, REPORT_MAX_TOTAL_BYTES - total_bytes)
-        try:
-            with path.open("rb") as stream:
-                raw = stream.read(read_limit)
-        except OSError as exc:
-            artifacts.append(
-                {
-                    "relative_path": rel,
-                    "size_bytes": size,
-                    "captured_bytes": 0,
-                    "truncated": False,
-                    "line_count": 0,
-                    "kind": suffix.lstrip("."),
-                    "content": "",
-                    "read_error": f"{type(exc).__name__}: {exc}",
-                }
-            )
-            continue
-        total_bytes += len(raw)
-        text = raw.decode("utf-8", errors="replace")
-        truncated = size > read_limit
-        entry: dict[str, Any] = {
-            "relative_path": rel,
-            "size_bytes": size,
-            "captured_bytes": len(raw),
-            "truncated": truncated,
-            "line_count": 0 if text == "" else text.count("\n") + (0 if text.endswith("\n") else 1),
-            "kind": suffix.lstrip("."),
-            "content": text,
-        }
-
-        if not truncated and suffix == ".json":
-            try:
-                entry["json"] = json.loads(text)
-            except json.JSONDecodeError as exc:
-                entry["json_parse_error"] = str(exc)
-        elif suffix == ".jsonl":
-            record_count = 0
-            parse_errors = 0
-            for line in text.splitlines():
-                if not line.strip():
-                    continue
-                record_count += 1
-                try:
-                    json.loads(line)
-                except json.JSONDecodeError:
-                    parse_errors += 1
-            entry["jsonl_record_count"] = record_count
-            entry["jsonl_parse_errors"] = parse_errors
-
-        artifacts.append(entry)
-    return artifacts
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    baseline = subparsers.add_parser("baseline")
-    baseline.add_argument("workspace_root", type=Path)
-    baseline.add_argument("out", type=Path)
-
-    delta = subparsers.add_parser("delta")
-    delta.add_argument("workspace_root", type=Path)
-    delta.add_argument("baseline_path", type=Path)
-    delta.add_argument("delta_root", type=Path)
-    delta.add_argument("manifest_path", type=Path)
-    delta.add_argument("runtime_artifact_root", type=Path)
-
-    args = parser.parse_args()
-    # skill-uplift: hold the lock of any run whose RUN/bench/ a path argument points into.
-    from skill_uplift.runlock import command_lock
-
-    with command_lock(vars(args).values(), "capturing workspace artifacts"):
-        if args.command == "baseline":
-            write_workspace_baseline(args.workspace_root, args.out)
-        elif args.command == "delta":
-            capture_workspace_delta(
-                args.workspace_root,
-                args.baseline_path,
-                args.delta_root,
-                args.manifest_path,
-                args.runtime_artifact_root,
-            )
-
-
-if __name__ == "__main__":
-    main()

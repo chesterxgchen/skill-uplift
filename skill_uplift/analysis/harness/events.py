@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 from collections import Counter
 from datetime import datetime
@@ -263,28 +262,3 @@ def parse_usage_and_activity_data(events_path: Path) -> tuple[dict[str, Any], di
     return usage, activity
 
 
-def parse_usage_and_activity(events_path: Path, usage_out: Path, activity_out: Path) -> None:
-    usage, activity = parse_usage_and_activity_data(events_path)
-    # skill-uplift: the shared atomic writer (checks the run lock for a run's RUN/bench/).
-    from .common import write_json_atomic
-
-    write_json_atomic(usage_out, usage)
-    write_json_atomic(activity_out, activity)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("parse",))
-    parser.add_argument("events_path", type=Path)
-    parser.add_argument("usage_out", type=Path)
-    parser.add_argument("activity_out", type=Path)
-    args = parser.parse_args()
-    # skill-uplift: hold the lock of any run whose RUN/bench/ a path argument points into.
-    from skill_uplift.runlock import command_lock
-
-    with command_lock(vars(args).values(), "parsing agent events"):
-        parse_usage_and_activity(args.events_path, args.usage_out, args.activity_out)
-
-
-if __name__ == "__main__":
-    main()

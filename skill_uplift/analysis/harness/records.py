@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
 import copy
 import json
 import os
@@ -29,11 +28,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .agent_identity import UNSPECIFIED_AGENT_MODEL
-from .common import bool_from_text, flatten_numbers, load_json, write_json
+from .common import flatten_numbers, load_json, write_json
 from .metric_artifacts import validation_metric_from_workspace_delta_manifest
 from .quality_signals import critical_quality_checks_failed, metric_signal, required_validation_metric_status
 from .record_identity import record_case, record_skill
-from .timing import LifecycleEpochs, finalize_timing
 
 ALLOWED_BEHAVIOR_STATUSES = {"pass", "fail", "missing", "not_applicable", "non_scoring_note"}
 MAX_JSON_RECORD_FILES = 10000
@@ -301,13 +299,6 @@ def discover_job_guidance(input_root: Path, prompt_path: Path | None = None) -> 
         sources.append({"path": str(path), "source_type": source_type, "text": text})
         chunks.append(f"\n\n# {source_type}: {path}\n{text}")
     return sources, "".join(chunks)
-
-
-def discover_readme(input_root: Path) -> tuple[Path | None, str]:
-    sources, guidance_text = discover_job_guidance(input_root)
-    if not sources:
-        return None, ""
-    return Path(sources[0]["path"]), guidance_text
 
 
 def agent_home_from_env() -> Path:
@@ -1034,107 +1025,3 @@ def write_run_summary(final_record_path: Path, summary_path: Path, *, print_summ
             f"elapsed={elapsed_text}; final_exit={summary.get('final_container_exit_code')}",
             flush=True,
         )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    synth = subparsers.add_parser("synthesize")
-    synth.add_argument("agent_record", type=Path)
-    synth.add_argument("records_dir", type=Path)
-    synth.add_argument("events_path", type=Path)
-    synth.add_argument("usage_path", type=Path)
-    synth.add_argument("activity_path", type=Path)
-    synth.add_argument("last_message_path", type=Path)
-    synth.add_argument("input_dir", type=Path)
-    synth.add_argument("mode")
-    synth.add_argument("elapsed_seconds", type=int)
-    synth.add_argument("agent_exit", type=int)
-    synth.add_argument("skills_enabled")
-    synth.add_argument("skill_run_mode")
-    synth.add_argument("agent_model")
-    synth.add_argument("run_start_time_ns", type=int)
-    synth.add_argument("workspace_delta_manifest", type=Path)
-    synth.add_argument("input_delta_manifest", nargs="?", type=Path)
-    synth.add_argument("--agent", default=os.environ.get("BENCHMARK_AGENT", "unknown"))
-    synth.add_argument("--prompt", type=Path, default=None)
-
-    merge = subparsers.add_parser("merge")
-    merge.add_argument("agent_record", type=Path)
-    merge.add_argument("final_record", type=Path)
-    merge.add_argument("usage_path", type=Path)
-    merge.add_argument("mode")
-    merge.add_argument("elapsed_seconds", type=int)
-    merge.add_argument("agent_exit", type=int)
-    merge.add_argument("skills_enabled")
-    merge.add_argument("skill_run_mode")
-    merge.add_argument("agent_model")
-    merge.add_argument("--agent", default=os.environ.get("BENCHMARK_AGENT", "unknown"))
-
-    summary = subparsers.add_parser("summary")
-    summary.add_argument("final_record", type=Path)
-    summary.add_argument("summary_path", type=Path)
-
-    finalize = subparsers.add_parser("finalize")
-    finalize.add_argument("summary_path", type=Path)
-    finalize.add_argument("record_path", type=Path)
-    finalize.add_argument("timing_path", type=Path)
-    finalize.add_argument("activity_path", type=Path)
-    finalize.add_argument("epochs", nargs=14, type=int)
-
-    args = parser.parse_args()
-    # skill-uplift: hold the lock of any run whose RUN/bench/ a path argument points into.
-    from skill_uplift.runlock import command_lock
-
-    with command_lock(vars(args).values(), "writing run records"):
-        if args.command == "synthesize":
-            synthesize_agent_record(
-                AgentRecordSynthesisInputs(
-                    agent_record_path=args.agent_record,
-                    records_dir=args.records_dir,
-                    events_path=args.events_path,
-                    usage_path=args.usage_path,
-                    activity_path=args.activity_path,
-                    last_message_path=args.last_message_path,
-                    input_dir=args.input_dir,
-                    mode=args.mode,
-                    elapsed_seconds=args.elapsed_seconds,
-                    agent_exit=args.agent_exit,
-                    skills_enabled=bool_from_text(args.skills_enabled),
-                    skill_run_mode=args.skill_run_mode,
-                    agent=args.agent,
-                    agent_model=args.agent_model,
-                    run_start_time_ns=args.run_start_time_ns,
-                    workspace_delta_manifest_path=args.workspace_delta_manifest,
-                    input_delta_manifest_path=args.input_delta_manifest,
-                    prompt_path=args.prompt,
-                )
-            )
-        elif args.command == "merge":
-            merge_record(
-                args.agent_record,
-                args.final_record,
-                args.usage_path,
-                args.mode,
-                args.elapsed_seconds,
-                args.agent_exit,
-                bool_from_text(args.skills_enabled),
-                args.skill_run_mode,
-                args.agent,
-                args.agent_model,
-            )
-        elif args.command == "summary":
-            write_run_summary(args.final_record, args.summary_path)
-        elif args.command == "finalize":
-            finalize_timing(
-                args.summary_path,
-                args.record_path,
-                args.timing_path,
-                args.activity_path,
-                LifecycleEpochs.from_sequence(args.epochs),
-            )
-
-
-if __name__ == "__main__":
-    main()

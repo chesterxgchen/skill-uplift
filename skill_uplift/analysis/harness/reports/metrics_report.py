@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
 import html
 import re
 from pathlib import Path
@@ -67,8 +66,6 @@ from .insights._structure import run_host_os_display
 
 # skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
 # interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
-from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
-
 
 
 def _insights_context(root: Path, insight_runs: dict[str, Any]) -> ReportContext:
@@ -884,20 +881,3 @@ def write_reports(root: Path, title: str) -> dict[str, Any]:
     write_report_file(root / "metrics_report.md", markdown_report(summary, insight_runs, ctx))
     write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx))
     return summary
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--title", default="Agent Skills Benchmark Metrics")
-    parser.add_argument(
-        "--plots", action="store_true", help="accepted for compatibility; HTML report is always written"
-    )
-    args = parser.parse_args()
-    with _report_lock(args.root, "writing the metrics report"):
-        write_reports(args.root, args.title)
-        print(args.root / "metrics_report.html")
-
-
-if __name__ == "__main__":
-    main()
