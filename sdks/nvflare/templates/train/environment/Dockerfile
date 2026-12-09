@@ -61,10 +61,25 @@ print(*pins)
 EOF
 ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.txt
 
+# Data fetcher a task's setup may call (the AMES projects).
+COPY download_ames.sh /opt/task/download_ames.sh
+
 # The task's setup command (e.g. a data generator), run in the project folder
 # before the baseline manifest so its output counts as the starting state.
 COPY task_setup.sh /opt/task/setup.sh
-RUN cd /workspace/source && bash /opt/task/setup.sh
+# What setup created (generated or downloaded inputs) is snapshotted under
+# /opt/task/setup_inputs/ before the agent runs; the verifier saves that copy
+# with the trial's evidence so reports show the inputs as the agent got them.
+# /var/cache/task-data is a BuildKit cache kept between builds on this machine
+# (not part of the image), so downloaded data is fetched once.
+RUN --mount=type=cache,target=/var/cache/task-data,sharing=locked \
+    cd /workspace && find source -type f | sort > /tmp/pre_setup_files.txt \
+    && (cd source && bash /opt/task/setup.sh) \
+    && find source -type f | sort | comm -13 /tmp/pre_setup_files.txt - \
+    | while IFS= read -r rel; do \
+        mkdir -p "/opt/task/setup_inputs/$(dirname "$rel")" && cp -p "$rel" "/opt/task/setup_inputs/$rel"; \
+    done \
+    && rm /tmp/pre_setup_files.txt
 
 # The packages the trial runs with, recorded after setup (which may install more).
 RUN mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt

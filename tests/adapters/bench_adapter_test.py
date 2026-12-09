@@ -323,7 +323,15 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(
         CONFIG=task_checks, WORKSPACE=work, SOURCE=source, DATA_DIR=data, BASELINE=baseline,
         OUT=out, EVIDENCE=out / "evidence", SEARCH_ROOTS=(work,),
         INJECTED_SKILLS=run_dir.parent / "runtime-skills",
+        SETUP_INPUTS=run_dir.parent / "setup_inputs",
     )
+    # A file the task's setup generated at image build, snapshotted before the agent ran.
+    # The agent later edits its workspace copy; the report must show the snapshot.
+    generated = run_dir.parent / "setup_inputs" / "source" / "notes" / "generated.txt"
+    generated.parent.mkdir(parents=True)
+    generated.write_text("as built\n")
+    (source / "notes").mkdir()
+    (source / "notes" / "generated.txt").write_text("edited by the agent\n")
     main()
     # Baseline arm (no injected skills): file names are not enforced.
     assert json.loads((out / "checks.json").read_text())["file_conventions"] == {"enforced": False, "missing": ["client.py"]}
@@ -355,6 +363,7 @@ def test_fedstats_csv_settings_and_verdict_reach_the_report(
     result["verifier_result"]["rewards"] = checks["scores"]
     result_path.write_text(json.dumps(result))
     root = build_result_root(run_dir)
+    assert (root / "job_input" / "demo-task" / "notes" / "generated.txt").read_text() == "as built\n"
 
     plan = json.loads((root / "run_plan.json").read_text())
     selectors = {"data-format": "no_header"} if csv_format == "no_header" else {}

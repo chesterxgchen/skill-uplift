@@ -151,3 +151,44 @@ def test_overall_reward_decides_the_gate(tmp_path: Path):
     assert _critical_failures(_gate(tmp_path, {"reward": 1, "a": 0})) == []
     # Without an overall reward, each component must pass.
     assert _critical_failures(_gate(tmp_path, {"a": 1, "b": 0})) == ["skill_uplift.b"]
+
+
+def test_setup_inputs_join_the_starting_project(tmp_path: Path):
+    """Data a task's setup generated at image build is part of every view of the project."""
+    task, trial = _trial(tmp_path, {"deleted": ["source/data/valid.csv"]}, {})
+    checks = json.loads((trial / "verifier" / "checks.json").read_text())
+    checks["setup_outputs"] = ["source/data/train.csv", "source/data/valid.csv", "source/../../escape.csv"]
+    (trial / "verifier" / "checks.json").write_text(json.dumps(checks))
+    for name in ("train.csv", "valid.csv"):
+        path = trial / "verifier" / "evidence" / "setup" / "source" / "data" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{name}\n")
+    scratch = _reconstruct(tmp_path, task, trial)
+    for view in ("before", "after", "input_after"):
+        assert (scratch / view / "data" / "train.csv").read_text() == "train.csv\n"
+    assert (scratch / "before" / "data" / "valid.csv").is_file()
+    assert not (scratch / "after" / "data" / "valid.csv").exists()  # the agent deleted it
+    assert not (tmp_path / "escape.csv").exists()
+
+
+def test_setup_inputs_fill_in_across_trials(tmp_path: Path):
+    """A trial that saved only some setup inputs does not hide another trial's copies."""
+    from skill_uplift.adapters.bench import restore_setup_inputs
+
+    rels = ["source/data/train.csv", "source/data/valid.csv"]
+    trials = []
+    for name, saved in (("incomplete", rels[:1]), ("complete", rels)):
+        trial = tmp_path / name
+        (trial / "verifier").mkdir(parents=True)
+        (trial / "verifier" / "checks.json").write_text(json.dumps({"setup_outputs": rels}))
+        for rel in saved:
+            path = trial / "verifier" / "evidence" / "setup" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{name}\n")
+        trials.append(trial)
+    project = tmp_path / "job_input"
+    project.mkdir()
+    for trial in trials:
+        restore_setup_inputs(trial, [project])
+    assert (project / "data" / "train.csv").read_text() == "incomplete\n"  # first copy kept
+    assert (project / "data" / "valid.csv").read_text() == "complete\n"  # filled in
