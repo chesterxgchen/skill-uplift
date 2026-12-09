@@ -4,10 +4,17 @@ Scores the run against ground truth computed from the task's own data:
 
 - source_unmodified: every file present before the agent ran (including the
   generated data) is unchanged, so the ground truth below is the right one.
-- job_generated: the agent created an NVFLARE job definition (job.py).
+- job_generated: the agent created an NVFLARE job definition: a Python file
+  that imports nvflare and builds a FedJob or a recipe. job.py is the
+  convention; another file name is not a failure here.
+- file_conventions: in the with_skills arm (skills present under
+  /runtime/skills, where Harbor injects them), the run created the files the
+  skills use: client.py and job.py, with job.py defining the job. Not enforced
+  in the baseline arm (always 1 there).
 - stats_output_found: a statistics result JSON was written during the run (not
-  present before the agent started), with the hierarchy
-  {feature: {statistic: {site: {dataset: value}}}} and a Global entry.
+  present before the agent started), with the NVFLARE hierarchy
+  {feature: {statistic: {site: {dataset: value}}}} and a Global entry. That
+  format is required: NVFLARE's statistics visualization reads it.
 - stats_correct: the result matches the data.
     tabular: count (exact) and mean (to the output precision) per numeric
              feature, per site and Global. Blank cells are skipped, and
@@ -32,6 +39,7 @@ Settings come from /tests/task_checks.json (the task input's [checks]):
   columns = ["age", "visits"]          required for "no_header", in CSV order
 """
 
+import ast
 import csv
 import hashlib
 import json
@@ -51,6 +59,9 @@ MEAN_TOLERANCE = float(CONFIG.get("mean_tolerance", 0.002))
 
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
+# Harbor uploads --skill skills here (environment.skills_dir unset), only in the with_skills arm.
+INJECTED_SKILLS = Path("/runtime/skills")
+CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
 SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"))
@@ -480,11 +491,48 @@ def check_image(output: dict, truth: dict) -> dict:
     }
 
 
+def _defines_job(path: Path) -> bool:
+    """A created Python file that imports a FedJob or recipe class from nvflare
+    and calls it. Parsed, so a mention in a comment or docstring never counts."""
+    if path.suffix != ".py" or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+        return False
+    try:
+        tree = ast.parse(path.read_text())
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+        return False
+
+    def builder(name: str) -> bool:
+        return name.endswith(("Job", "Recipe"))
+
+    # Names bound by nvflare imports: builder classes, and modules (anything else).
+    classes, modules = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "nvflare":
+            for alias in node.names:
+                (classes if builder(alias.name) else modules).add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "nvflare":
+                    modules.add(alias.asname or alias.name.split(".")[0])
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in classes:
+                return True
+            if isinstance(func, ast.Attribute) and builder(func.attr):
+                root = func.value
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                if isinstance(root, ast.Name) and root.id in modules:
+                    return True
+    return False
+
+
 def main() -> None:
     kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
-    job_files = [rel for rel in delta["created"] if Path(rel).name == "job.py"]
+    job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)]
     truth = tabular_truth() if kind == "tabular" else image_truth()
     outputs = find_stats_outputs()
 
@@ -500,11 +548,19 @@ def main() -> None:
     best = results[best_index] if results else None
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
+    with_skills = any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    created_names = {Path(rel).name for rel in delta["created"]}
+    missing = [name for name in CONVENTION_FILES if name not in created_names]
+    if "job.py" not in missing and not any(Path(rel).name == "job.py" for rel in job_files):
+        missing.append("job.py (does not define the job)")
+    conventions = {"enforced": with_skills, "missing": missing}
+
     scores = {
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
         "job_generated": int(bool(job_files)),
         "stats_output_found": int(bool(outputs)),
         "stats_correct": int(bool(best and best["correct"])),
+        "file_conventions": int(not (with_skills and missing)),
     }
     scores["reward"] = int(all(scores.values()))
 
@@ -517,6 +573,7 @@ def main() -> None:
         "kind": kind,
         "scores": scores,
         "job_files": job_files,
+        "file_conventions": conventions,
         "workspace_delta": delta,
         "expected": expected,
         "truth": truth,
