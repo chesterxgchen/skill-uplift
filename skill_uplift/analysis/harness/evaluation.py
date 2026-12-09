@@ -40,9 +40,7 @@ the document's ``default_verdict`` applies.
 
 from __future__ import annotations
 
-import argparse
 import copy
-import json
 import re
 from functools import lru_cache
 from importlib import resources
@@ -374,14 +372,6 @@ def score_signal(
     return str(rules.get("default_verdict") or "caution")
 
 
-def score_profile(
-    rules: Mapping[str, Any],
-    profile: Mapping[str, str],
-    context: Mapping[str, Any] | None = None,
-) -> dict[str, str]:
-    return {signal: score_signal(rules, signal, evidence, context) for signal, evidence in profile.items()}
-
-
 def verdict_points(rules: Mapping[str, Any]) -> dict[str, float]:
     scoring = rules.get("scoring") if isinstance(rules.get("scoring"), Mapping) else {}
     points = scoring.get("points") if isinstance(scoring, Mapping) else None
@@ -396,39 +386,3 @@ def overall_thresholds(rules: Mapping[str, Any]) -> dict[str, float]:
     if not isinstance(thresholds, Mapping):
         return {"good": 0.8, "caution": 0.5}
     return {str(label): float(value) for label, value in thresholds.items()}
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Score a signals profile against an SDK's evaluation rules.")
-    parser.add_argument("--sdk", required=True, help="SDK id, resolves benchmark/config/evaluation/<sdk>/index.yaml")
-    parser.add_argument("--task", help="Task group (default: the manifest's default_task)")
-    parser.add_argument(
-        "--select",
-        action="append",
-        default=[],
-        metavar="DIM=VALUE",
-        help="Overlay selector, repeatable (e.g. --select framework=pytorch --select algorithm=fedavg)",
-    )
-    parser.add_argument("--rules", help="Explicit self-contained rules file path (overrides composition)")
-    parser.add_argument("--profile", required=True, help="JSON file of {signal: evidence string}")
-    parser.add_argument("--context", help='JSON object of context values (e.g. {"target_framework": "lightning"})')
-    args = parser.parse_args(argv)
-    selectors = {}
-    for item in args.select:
-        dimension, _, value = str(item).partition("=")
-        if not dimension or not value:
-            raise SystemExit(f"--select expects DIM=VALUE, got {item!r}")
-        selectors[dimension] = value
-    rules = load_evaluation_rules(args.sdk, args.rules, task=args.task, selectors=selectors, strict_selectors=True)
-    profile = json.loads(Path(args.profile).read_text(encoding="utf-8"))
-    context = json.loads(args.context) if args.context else {}
-    verdicts = score_profile(rules, profile, context)
-    result = {"sdk": args.sdk, "task": rules.get("task"), "verdicts": verdicts}
-    if rules.get("selectors"):
-        result["selectors"] = rules["selectors"]
-    print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

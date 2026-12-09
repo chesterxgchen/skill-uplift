@@ -20,7 +20,7 @@ from pathlib import Path
 
 from skill_uplift.analysis.harness.artifacts import capture_workspace_delta, write_workspace_baseline
 from skill_uplift.analysis.harness.common import load_json
-from skill_uplift.analysis.harness.sdks.capture_spec import EvidenceCaptureSpec, capture_spec_from_metadata, resolve_capture_spec
+from skill_uplift.analysis.harness.sdks.capture_spec import EvidenceCaptureSpec, resolve_capture_spec
 from skill_uplift.analysis.harness.sdks.nvflare.capture import NVFLARE_CAPTURE_SPEC
 
 
@@ -80,14 +80,6 @@ def test_capture_includes_content_of_unchanged_structure_files(tmp_path):
 # --- EvidenceCaptureSpec serialization + resolution -------------------------
 
 
-def test_evidence_capture_spec_roundtrip():
-    spec = EvidenceCaptureSpec(
-        structure_file_names=("client.py", "job.py"),
-        runtime_sources=(("runtime_workspaces", "/tmp/nvflare/workspaces"),),
-    )
-    assert EvidenceCaptureSpec.from_payload(spec.to_payload()) == spec
-
-
 def test_resolve_capture_spec_nvflare_and_fallbacks():
     assert resolve_capture_spec("nvflare") == NVFLARE_CAPTURE_SPEC
     # absent name -> NVFLARE legacy fallback; unknown SDK -> empty.
@@ -109,32 +101,7 @@ def test_nvflare_spec_matches_prior_hardcoded_values():
     assert NVFLARE_CAPTURE_SPEC.runtime_sources == (("runtime_workspaces", "/tmp/nvflare/workspaces"),)
 
 
-def test_capture_spec_from_metadata_prefers_serialized_then_sdk_name():
-    serialized = EvidenceCaptureSpec(structure_file_names=("a.py",))
-    assert capture_spec_from_metadata({"capture_spec": serialized.to_payload()}) == serialized
-    # No serialized spec -> resolve by sdk_name (legacy image).
-    assert capture_spec_from_metadata({"sdk_name": "nvflare"}) == NVFLARE_CAPTURE_SPEC
-    # Neither -> legacy NVFLARE fallback.
-    assert capture_spec_from_metadata({}) == NVFLARE_CAPTURE_SPEC
-
-
 # --- S1: artifact_globs round-trip + NVFLARE carries them -------------------
-
-
-def test_artifact_globs_roundtrip():
-    spec = EvidenceCaptureSpec(
-        structure_file_names=("client.py",),
-        runtime_sources=(("runtime_workspaces", "/tmp/nvflare/workspaces"),),
-        artifact_globs=("**/*.log", "**/config_fed_*.json"),
-    )
-    restored = EvidenceCaptureSpec.from_payload(spec.to_payload())
-    assert restored == spec
-    assert restored.artifact_globs == ("**/*.log", "**/config_fed_*.json")
-
-
-def test_from_payload_ignores_non_string_globs():
-    payload = {"artifact_globs": ["**/*.log", 7, None, "**/x.json"]}
-    assert EvidenceCaptureSpec.from_payload(payload).artifact_globs == ("**/*.log", "**/x.json")
 
 
 def test_nvflare_spec_carries_artifact_globs():
@@ -148,48 +115,7 @@ def test_nvflare_spec_carries_artifact_globs():
 # --- runtime_source_globs: private run roots outside the workspace ----------
 
 
-def test_runtime_source_globs_roundtrip():
-    spec = EvidenceCaptureSpec(
-        runtime_sources=(("runtime_workspaces", "/tmp/nvflare/workspaces"),),
-        runtime_source_globs=("/tmp/nvflare-*/run-*",),
-    )
-    restored = EvidenceCaptureSpec.from_payload(spec.to_payload())
-    assert restored == spec
-    assert restored.runtime_source_globs == ("/tmp/nvflare-*/run-*",)
-
-
-def test_from_payload_ignores_non_string_runtime_source_globs():
-    payload = {"runtime_source_globs": ["/tmp/nvflare-*/run-*", 7, None]}
-    assert EvidenceCaptureSpec.from_payload(payload).runtime_source_globs == ("/tmp/nvflare-*/run-*",)
-
-
-def test_legacy_payload_without_runtime_source_globs_is_empty():
-    assert EvidenceCaptureSpec.from_payload({"artifact_globs": []}).runtime_source_globs == ()
-
-
 # --- runtime_output_markers: find the run folder by output structure ---------
-
-
-def test_runtime_output_markers_roundtrip():
-    spec = EvidenceCaptureSpec(
-        structure_file_names=("client.py",),
-        runtime_output_markers=("**/simulate_job/metrics/metrics_summary.json", "**/config_fed_server.json"),
-    )
-    restored = EvidenceCaptureSpec.from_payload(spec.to_payload())
-    assert restored == spec
-    assert restored.runtime_output_markers == (
-        "**/simulate_job/metrics/metrics_summary.json",
-        "**/config_fed_server.json",
-    )
-
-
-def test_from_payload_ignores_non_string_runtime_output_markers():
-    payload = {"runtime_output_markers": ["**/a.json", 7, None, "**/b.json"]}
-    assert EvidenceCaptureSpec.from_payload(payload).runtime_output_markers == ("**/a.json", "**/b.json")
-
-
-def test_legacy_payload_without_runtime_output_markers_is_empty():
-    assert EvidenceCaptureSpec.from_payload({"artifact_globs": []}).runtime_output_markers == ()
 
 
 def test_nvflare_spec_finds_run_folder_by_output_structure_not_path():
@@ -204,54 +130,10 @@ def test_nvflare_spec_finds_run_folder_by_output_structure_not_path():
 # --- S2: capture-spec versioning + degrade ----------------------------------
 
 
-def test_payload_carries_version():
-    assert EvidenceCaptureSpec().to_payload()["version"] == 1
-
-
-def test_legacy_payload_without_version_is_v1():
-    payload = {"structure_file_names": ["a.py"], "runtime_sources": [], "artifact_globs": []}
-    spec = EvidenceCaptureSpec.from_payload(payload)
-    assert spec.version == 1
-    assert spec.structure_file_names == ("a.py",)
-
-
-def test_capture_spec_from_metadata_degrades_on_future_version():
-    future = EvidenceCaptureSpec(
-        structure_file_names=("client.py", "model.py"),
-        runtime_sources=(("runtime_workspaces", "/tmp/nvflare/workspaces"),),
-        artifact_globs=("**/*.log",),
-        version=2,
-    )
-    degraded = capture_spec_from_metadata({"capture_spec": future.to_payload()})
-    # Structure-only safe minimal spec: drops runtime sources + globs.
-    assert degraded == EvidenceCaptureSpec(structure_file_names=("client.py", "model.py"))
-    assert degraded.runtime_sources == ()
-    assert degraded.artifact_globs == ()
-
-
-def test_capture_spec_from_metadata_known_version_proceeds_normally():
-    spec = EvidenceCaptureSpec(structure_file_names=("a.py",), version=1)
-    assert capture_spec_from_metadata({"capture_spec": spec.to_payload()}) == spec
-
-
 # --- S1: agent_run glob resolution to runtime sources -----------------------
 
 
-
-
-
-
-
-
 # --- runtime_source_globs resolution: private run roots ----------------------
-
-
-
-
-
-
-
-
 
 
 # --- runtime_output_markers resolution: find the run root by structure -------
@@ -326,8 +208,6 @@ def test_resolve_runtime_output_roots_prefers_most_specific_nested_root(tmp_path
     assert roots == {designated / "nvflare-run.xyz", designated / "nvflare-other.abc"}
     # The ancestor `designated` itself must never be returned as a run root.
     assert all(run_root.name.startswith("nvflare-") for _label, run_root in sources)
-
-
 
 
 def test_in_workspace_run_root_is_runtime_evidence_not_generated_source(tmp_path):

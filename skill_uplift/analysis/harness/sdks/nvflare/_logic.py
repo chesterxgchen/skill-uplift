@@ -4635,15 +4635,8 @@ def _conversion_quality_rows_from_rules(run: dict[str, Any] | None = None) -> tu
     return tuple(rows)
 
 
-CONVERSION_QUALITY_ROWS = _conversion_quality_rows_from_rules()
-
-
 def _code_quality_points(run: dict[str, Any] | None = None) -> dict[str, float]:
     return verdict_points(_run_evaluation_rules(run))
-
-
-# Module-level view kept for callers/tests; sourced from the evaluation rules file.
-CODE_QUALITY_POINTS = _code_quality_points()
 
 
 def code_quality_criteria(run: dict[str, Any] | None = None) -> list[dict[str, str]]:

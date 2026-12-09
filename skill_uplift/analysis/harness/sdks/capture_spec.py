@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -64,50 +63,6 @@ class EvidenceCaptureSpec:
     # a version are treated as v1.
     version: int = CAPTURE_SPEC_VERSION
 
-    def to_payload(self) -> dict[str, Any]:
-        return {
-            "version": self.version,
-            "structure_file_names": list(self.structure_file_names),
-            "runtime_sources": [list(source) for source in self.runtime_sources],
-            "artifact_globs": list(self.artifact_globs),
-            "runtime_source_globs": list(self.runtime_source_globs),
-            "runtime_output_markers": list(self.runtime_output_markers),
-        }
-
-    @classmethod
-    def from_payload(cls, payload: Any) -> "EvidenceCaptureSpec":
-        if not isinstance(payload, Mapping):
-            return cls()
-        names = payload.get("structure_file_names") or []
-        sources = payload.get("runtime_sources") or []
-        globs = payload.get("artifact_globs") or []
-        source_globs = payload.get("runtime_source_globs") or []
-        markers = payload.get("runtime_output_markers") or []
-        return cls(
-            structure_file_names=tuple(str(name) for name in names if isinstance(name, str)),
-            runtime_sources=tuple(
-                (str(source[0]), str(source[1]))
-                for source in sources
-                if isinstance(source, (list, tuple)) and len(source) == 2
-            ),
-            artifact_globs=tuple(str(pattern) for pattern in globs if isinstance(pattern, str)),
-            runtime_source_globs=tuple(str(pattern) for pattern in source_globs if isinstance(pattern, str)),
-            runtime_output_markers=tuple(str(pattern) for pattern in markers if isinstance(pattern, str)),
-            version=_payload_version(payload),
-        )
-
-
-def _payload_version(payload: Mapping[str, Any]) -> int:
-    """Parse the payload ``version`` defensively; absent/unparseable -> v1 (legacy)."""
-
-    raw = payload.get("version")
-    if raw is None:
-        return CAPTURE_SPEC_VERSION
-    try:
-        return int(str(raw).split(".", 1)[0])
-    except (TypeError, ValueError):
-        return CAPTURE_SPEC_VERSION
-
 
 def resolve_capture_spec(sdk_name: str | None) -> EvidenceCaptureSpec:
     """Resolve the capture spec for an SDK by its declared name.
@@ -125,42 +80,3 @@ def resolve_capture_spec(sdk_name: str | None) -> EvidenceCaptureSpec:
     return EvidenceCaptureSpec()
 
 
-def capture_spec_from_metadata(metadata: Mapping[str, Any]) -> EvidenceCaptureSpec:
-    """Resolve the capture spec a result/image carries (generic, in-container).
-
-    Prefers the serialized ``capture_spec`` block written at build time; falls
-    back to resolving by ``sdk_name`` for legacy images that predate it.
-    """
-
-    if not isinstance(metadata, Mapping):
-        return resolve_capture_spec(None)
-    payload = metadata.get("capture_spec")
-    if payload is not None:
-        if isinstance(payload, Mapping) and _payload_version(payload) > CAPTURE_SPEC_VERSION:
-            # A future spec major may carry rules this generic reader cannot apply
-            # safely. Degrade to a structure-only minimal spec (mirrors
-            # profile_metadata.profile_schema_supported's unknown-major degrade).
-            logger.warning(
-                "capture_spec payload version %s is newer than supported %s; "
-                "degrading to a minimal structure-only spec.",
-                _payload_version(payload),
-                CAPTURE_SPEC_VERSION,
-            )
-            return _minimal_spec(payload)
-        return EvidenceCaptureSpec.from_payload(payload)
-    sdk_name = metadata.get("sdk_name")
-    return resolve_capture_spec(sdk_name if isinstance(sdk_name, str) else None)
-
-
-def _minimal_spec(payload: Mapping[str, Any]) -> EvidenceCaptureSpec:
-    """Safe fallback for an unsupported spec version: structure files only.
-
-    Structure-file names are plain basenames with no behavior, so they are safe
-    to carry forward; runtime sources and artifact globs (which drive what gets
-    read from the filesystem) are dropped under degrade.
-    """
-
-    names = payload.get("structure_file_names") or []
-    return EvidenceCaptureSpec(
-        structure_file_names=tuple(str(name) for name in names if isinstance(name, str)),
-    )

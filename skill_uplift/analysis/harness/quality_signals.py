@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import math
 import re
 from pathlib import Path
@@ -98,16 +96,6 @@ def metric_names_match(left: Any, right: Any) -> bool:
     # where a free-form source (e.g. JSON artifact keys) may differ in case from the
     # job-declared metric name. This folds case only -- never aliases distinct names.
     return canonical_metric_name(left).casefold() == canonical_metric_name(right).casefold()
-
-
-def first_float(pattern: str, text: str) -> float | None:
-    match = re.search(pattern, text, flags=re.IGNORECASE)
-    if not match:
-        return None
-    try:
-        return float(match.group(1))
-    except (TypeError, ValueError):
-        return None
 
 
 def parse_float(value: str) -> float | None:
@@ -199,11 +187,6 @@ def progression_metric_entries(
     return entries
 
 
-def following_line_values(lines: list[str], start_index: int, metric_pattern: str, limit: int = 8) -> list[float]:
-    entries, _consumed = following_line_value_entries(lines, start_index, metric_pattern, limit)
-    return [entry["value"] for entry in entries]
-
-
 def line_metric_entries(line: str, metric_pattern: str) -> list[dict[str, Any]]:
     label = label_from_metric_line(line)
     entries: list[dict[str, Any]] = []
@@ -251,10 +234,6 @@ def following_line_value_entries(
         if entries and not stripped.startswith(("-", "*", "`")):
             break
     return entries, consumed
-
-
-def metric_values(metric_name: str, text: str) -> list[float]:
-    return [entry["value"] for entry in metric_value_entries(metric_name, text)]
 
 
 def metric_value_entries(metric_name: str, text: str) -> list[dict[str, Any]]:
@@ -429,14 +408,6 @@ PRIMARY_METRIC_PATTERNS = (
 )
 
 
-def primary_metric_from_guidance(guidance_text: str) -> str | None:
-    metric, _source = primary_metric_from_guidance_sources(
-        [{"source_type": "job_guidance", "text": guidance_text}],
-        guidance_text,
-    )
-    return metric
-
-
 def primary_metric_from_text(guidance_text: str) -> str | None:
     for pattern in PRIMARY_METRIC_PATTERNS:
         match = re.search(pattern, guidance_text, flags=re.IGNORECASE | re.MULTILINE)
@@ -446,10 +417,6 @@ def primary_metric_from_text(guidance_text: str) -> str | None:
             if metric:
                 return metric
     return None
-
-
-def primary_metric_from_readme(readme_text: str) -> str | None:
-    return primary_metric_from_guidance(readme_text)
 
 
 def guidance_source_payload(source: Any) -> tuple[str | None, list[dict[str, Any]]]:
@@ -726,19 +693,3 @@ def metric_signal(guidance_source: Any, guidance_text: str, final_message: str) 
         return signal
     signal.update(_metric_signal_alignment(expected, reported))
     return signal
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("readme", type=Path)
-    parser.add_argument("final_message", type=Path)
-    args = parser.parse_args()
-    readme_text = args.readme.read_text(encoding="utf-8", errors="replace") if args.readme.is_file() else ""
-    final_text = (
-        args.final_message.read_text(encoding="utf-8", errors="replace") if args.final_message.is_file() else ""
-    )
-    print(json.dumps(metric_signal(args.readme if args.readme.is_file() else None, readme_text, final_text), indent=2))
-
-
-if __name__ == "__main__":
-    main()

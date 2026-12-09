@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import stat
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -27,8 +26,6 @@ from pathlib import Path
 from typing import Any
 
 from skill_uplift.runlock import assert_may_write as _assert_may_write  # noqa: E402
-
-DEFAULT_PREWARM_INSTALL_TIMEOUT_SECONDS = 3600
 
 
 def utc_timestamp() -> str:
@@ -127,42 +124,6 @@ def write_json_atomic(path: str | Path, value: Any) -> None:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-
-
-def make_tree_readable(path: str | Path) -> None:
-    """Best-effort fix for Docker-created result files on bind mounts."""
-    root = Path(path)
-    paths = [root]
-    if root.is_dir() and not root.is_symlink():
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            directory = Path(dirpath)
-            dirnames[:] = [name for name in dirnames if not (directory / name).is_symlink()]
-            paths.extend(directory / name for name in dirnames)
-            paths.extend(directory / name for name in filenames if not (directory / name).is_symlink())
-    for item in paths:
-        try:
-            if item.is_symlink():
-                continue
-            mode = item.stat().st_mode
-            if item.is_dir():
-                mode |= (
-                    stat.S_IRUSR
-                    | stat.S_IWUSR
-                    | stat.S_IXUSR
-                    | stat.S_IRGRP
-                    | stat.S_IXGRP
-                    | stat.S_IROTH
-                    | stat.S_IXOTH
-                )
-            else:
-                mode |= stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
-            item.chmod(mode)
-        except OSError:
-            continue
-
-
-def bool_from_text(value: str) -> bool:
-    return str(value).lower() == "true"
 
 
 def flatten_numbers(obj: Any, prefix: str = "") -> dict[str, float]:

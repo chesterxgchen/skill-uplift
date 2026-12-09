@@ -14,7 +14,6 @@
 
 import json
 import os
-import sys
 from pathlib import Path
 
 
@@ -60,39 +59,6 @@ def test_record_identity_falls_back_to_skill_discovery():
 
     assert record_skill(record) == "fallback-skill"
     assert record_case(record) == "fallback-case"
-
-
-def test_collect_report_artifacts_skips_symlinks(tmp_path):
-    from skill_uplift.analysis.harness.artifacts import collect_report_artifacts
-
-    root = tmp_path / "results"
-    root.mkdir()
-    outside = tmp_path / "outside.txt"
-    outside.write_text("secret\n", encoding="utf-8")
-    root.joinpath("leak.txt").symlink_to(outside)
-    root.joinpath("kept.txt").write_text("normal\n", encoding="utf-8")
-
-    artifacts = collect_report_artifacts(root)
-
-    assert {item["relative_path"] for item in artifacts} == {"kept.txt"}
-
-
-def test_collect_report_artifacts_does_not_traverse_symlinked_directories(tmp_path):
-    if not hasattr(os, "symlink"):
-        return
-    from skill_uplift.analysis.harness.artifacts import collect_report_artifacts
-
-    root = tmp_path / "results"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    outside.joinpath("leak.txt").write_text("secret\n", encoding="utf-8")
-    root.joinpath("linked").symlink_to(outside, target_is_directory=True)
-    root.joinpath("kept.txt").write_text("normal\n", encoding="utf-8")
-
-    artifacts = collect_report_artifacts(root)
-
-    assert {item["relative_path"] for item in artifacts} == {"kept.txt"}
 
 
 def test_workspace_artifact_capture_does_not_traverse_symlinked_directories(tmp_path):
@@ -708,36 +674,6 @@ def test_parse_usage_activity_bounds_distinct_tracking_structures(tmp_path, monk
     assert activity["unique_commands_truncated"] is True
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_available_skill_names_skips_symlinked_skill_directories(tmp_path, monkeypatch):
     from skill_uplift.analysis.harness import records
 
@@ -864,49 +800,6 @@ def test_synthesize_agent_record_caps_event_text_for_identity(tmp_path, monkeypa
     assert record["event_identity_inference"]["skill"] == ""
 
 
-def test_records_synthesize_cli_accepts_prompt_path(tmp_path, monkeypatch):
-    from skill_uplift.analysis.harness import records
-
-    captured = {}
-    prompt = tmp_path / "prompt.txt"
-
-    def capture_synthesis(inputs):
-        captured["inputs"] = inputs
-
-    monkeypatch.setattr(records, "synthesize_agent_record", capture_synthesis)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "records.py",
-            "synthesize",
-            str(tmp_path / "agent_record.json"),
-            str(tmp_path / "records"),
-            str(tmp_path / "events.jsonl"),
-            str(tmp_path / "usage.json"),
-            str(tmp_path / "activity.json"),
-            str(tmp_path / "last_message.txt"),
-            str(tmp_path / "input"),
-            "with_skills",
-            "12",
-            "0",
-            "true",
-            "with_skills",
-            "test-model",
-            "123456",
-            str(tmp_path / "workspace_delta_manifest.json"),
-            "--agent",
-            "codex",
-            "--prompt",
-            str(prompt),
-        ],
-    )
-
-    records.main()
-
-    assert captured["inputs"].prompt_path == prompt
-
-
 def test_iter_json_records_enforces_file_count_limit(tmp_path, monkeypatch):
     from skill_uplift.analysis.harness import records
 
@@ -969,14 +862,6 @@ def test_iter_json_records_does_not_traverse_symlinked_directories(tmp_path):
     loaded = list(records.iter_json_records(records_root))
 
     assert [record["skill"] for _path, record in loaded] == ["local"]
-
-
-
-
-
-
-
-
 
 
 def test_finalize_timing_uses_named_lifecycle_epochs(tmp_path):
@@ -1087,14 +972,6 @@ def test_atomic_json_writer_cleans_staged_temp_file_when_dump_fails(tmp_path, mo
         raise AssertionError("json dump failure should propagate")
 
     assert list(tmp_path.iterdir()) == []
-
-
-
-
-
-
-
-
 
 
 def test_infer_from_events_takes_only_the_skill_name_from_a_skill_path(monkeypatch):
