@@ -61,10 +61,16 @@ ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.t
 # Seeded generator a tabular task's setup may call to build its CSVs.
 COPY generate_tabular_data.py /opt/task/generate_tabular_data.py
 COPY task_setup.sh /opt/task/setup.sh
-# The project's files before setup, so the verifier can save what setup created
-# (generated or downloaded inputs) with the trial's evidence for the report.
-RUN cd /workspace && find source -type f | sort > /opt/task/pre_setup_files.txt \
-    && cd source && bash /opt/task/setup.sh
+# What setup created (generated or downloaded inputs) is snapshotted under
+# /opt/task/setup_inputs/ before the agent runs; the verifier saves that copy
+# with the trial's evidence so reports show the inputs as the agent got them.
+RUN cd /workspace && find source -type f | sort > /tmp/pre_setup_files.txt \
+    && (cd source && bash /opt/task/setup.sh) \
+    && find source -type f | sort | comm -13 /tmp/pre_setup_files.txt - \
+    | while IFS= read -r rel; do \
+        mkdir -p "/opt/task/setup_inputs/$(dirname "$rel")" && cp -p "$rel" "/opt/task/setup_inputs/$rel"; \
+    done \
+    && rm /tmp/pre_setup_files.txt
 
 # The packages the trial runs with, recorded after setup (which may install more).
 RUN mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt

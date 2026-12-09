@@ -434,13 +434,15 @@ def local_epochs(sim_root: Path) -> dict:
     return {"per_site": per_site, "source": source, "matches": ok, "training_tasks": sorted(task_names)}
 
 
+# Snapshot, taken at image build, of the files the task's setup created.
+SETUP_INPUTS = Path("/opt/task/setup_inputs")
+
+
 def setup_outputs() -> list[str]:
     """Project files the task's setup created at image build (paths relative to /workspace)."""
-    listing = Path("/opt/task/pre_setup_files.txt")
-    if not listing.is_file():
+    if not SETUP_INPUTS.is_dir():
         return []
-    before = set(listing.read_text().split("\n"))
-    return [rel for rel in json.loads(BASELINE.read_text()) if rel.startswith("source/") and rel not in before]
+    return sorted(str(p.relative_to(SETUP_INPUTS)) for p in SETUP_INPUTS.rglob("*") if p.is_file())
 
 
 def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> None:
@@ -448,6 +450,8 @@ def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> Non
 
     def copy(src: Path, dst: Path) -> None:
         nonlocal budget
+        if not src.is_file():
+            return  # gone (e.g. deleted by the agent): evidence is best effort, the verdict is not
         size = src.stat().st_size
         if size > MAX_FILE_BYTES or size > budget:
             return
@@ -468,7 +472,7 @@ def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> Non
                 copy(path, EVIDENCE / "runtime" / f"simulation-{index}" / path.relative_to(sim_root))
     # Last, so inputs never crowd out the agent's own files in the size budget.
     for rel in setup:
-        copy(WORKSPACE / rel, EVIDENCE / "setup" / rel)
+        copy(SETUP_INPUTS / rel, EVIDENCE / "setup" / rel)
 
 
 def main() -> None:
