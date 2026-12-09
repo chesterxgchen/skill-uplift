@@ -585,3 +585,24 @@ def test_header_only_files_count_zero(tmp_path):
         {"site-1": {"train": 15.0, "valid": 30.0}, "site-2": {"train": 1.0, "valid": 1.0}, "Global": {"train": 15.0, "valid": 30.0}},
     )
     assert not check.check_tabular(fabricated, truth)["correct"]
+
+
+@pytest.mark.parametrize(
+    "name, text, ok",
+    [
+        ("run_federated_stats.py", "from nvflare import FedJob\njob = FedJob(name='stats')\n", True),
+        ("job.py", "from nvflare.recipe import FedStatsRecipe\nFedStatsRecipe()\n", True),
+        ("helper.py", "import csv\n", False),
+        ("doc.py", '"""Builds an nvflare FedJob."""\n', False),
+        ("mod.py", "import nvflare.job_config.api as api\napi.FedJob(name='s')\n", True),
+        ("other.py", "from nvflare import FedJob\n", False),
+        ("q.py", "from nvflare.recipe import fedstats\nfedstats.FedStatsRecipe()\n", True),
+        ("bare.py", "nvflare.FedJob(name='s')\n", False),
+        ("dotted.py", "import nvflare.job_config.api\nnvflare.job_config.api.FedJob()\n", True),
+        ("job.py", "", False),
+    ],
+)
+def test_any_file_that_builds_an_nvflare_job_counts(fedstats, tmp_path, name, text, ok):
+    (tmp_path / name).write_text(text)
+    assert fedstats._defines_job(tmp_path / name) is ok
+

@@ -8,13 +8,14 @@ default in skill_uplift.plugins.
 SCORE_LABELS = {
     "reward": "Success (all checks)",
     "source_unmodified": "Source unmodified",
-    "job_generated": "Job generated (job.py)",
+    "job_generated": "Job generated",
     # templates/train
     "simulation_completed": "Simulation completed",
     "custom_aggregator": "Custom aggregator used",
     # templates/fedstats
     "stats_output_found": "Statistics output written",
     "stats_correct": "Statistics match the data",
+    "file_conventions": "Skill file names (client.py, job.py; with skills only)",
 }
 
 
