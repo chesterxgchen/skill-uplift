@@ -528,13 +528,15 @@ def _defines_job(path: Path) -> bool:
     return False
 
 
+# Snapshot, taken at image build, of the files the task's setup created.
+SETUP_INPUTS = Path("/opt/task/setup_inputs")
+
+
 def setup_outputs() -> list[str]:
     """Project files the task's setup created at image build (paths relative to /workspace)."""
-    listing = Path("/opt/task/pre_setup_files.txt")
-    if not listing.is_file():
+    if not SETUP_INPUTS.is_dir():
         return []
-    before = set(listing.read_text().split("\n"))
-    return [rel for rel in json.loads(BASELINE.read_text()) if rel.startswith("source/") and rel not in before]
+    return sorted(str(p.relative_to(SETUP_INPUTS)) for p in SETUP_INPUTS.rglob("*") if p.is_file())
 
 
 def main() -> None:
@@ -607,7 +609,7 @@ def main() -> None:
             shutil.copy2(src, dst)
     # Inputs the task's setup generated, for the report's view of the starting project.
     for rel in setup:
-        src = WORKSPACE / rel
+        src = SETUP_INPUTS / rel
         if src.is_file() and src.stat().st_size <= MAX_FILE_BYTES:
             dst = EVIDENCE / "setup" / rel
             dst.parent.mkdir(parents=True, exist_ok=True)

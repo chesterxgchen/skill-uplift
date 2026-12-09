@@ -606,3 +606,12 @@ def test_any_file_that_builds_an_nvflare_job_counts(fedstats, tmp_path, name, te
     (tmp_path / name).write_text(text)
     assert fedstats._defines_job(tmp_path / name) is ok
 
+
+
+def test_missing_setup_input_does_not_stop_the_train_verdict(tmp_path, monkeypatch):
+    train = _load("train_check_setup", TEMPLATES / "train" / "tests" / "check.py")
+    monkeypatch.setattr(train, "SETUP_INPUTS", tmp_path / "setup_inputs")
+    monkeypatch.setattr(train, "EVIDENCE", tmp_path / "evidence")
+    monkeypatch.setattr(train, "WORKSPACE", tmp_path / "workspace")
+    train.copy_evidence({"created": ["source/gone.py"], "modified": []}, [], ["source/data/train.csv"])
+    assert not (tmp_path / "evidence" / "setup").exists()

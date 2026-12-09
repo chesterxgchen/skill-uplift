@@ -255,6 +255,23 @@ def _read_verifier_checks(trial_dir: Path) -> dict:
     return checks if isinstance(checks, dict) else {}
 
 
+def restore_setup_inputs(trial_dir: Path, roots: list[Path]) -> None:
+    """Put the inputs the task's setup created at image build (generated or
+    downloaded data, snapshotted before the agent ran) into each copy of the
+    starting project. The verifier lists them in checks.json and saves them
+    under evidence/setup/."""
+    evidence = _unlinked_path(trial_dir, "verifier/evidence")
+    for rel in _read_verifier_checks(trial_dir).get("setup_outputs") or []:
+        src = _unlinked_path(evidence, f"setup/{rel}") if evidence is not None and _safe_rel(rel) else None
+        if src is None or not src.is_file():
+            continue
+        for root in roots:
+            dst = _contained(root, _project_rel(rel))
+            if dst is not None:
+                _clear_way(root, dst)
+                shutil.copy2(src, dst)
+
+
 def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, record_dir: Path, scratch: Path) -> None:
     """Rebuild the workspace before and after the agent, rooted at the project folder.
 
@@ -286,15 +303,7 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
     # data) are part of the starting project; the verifier saved them under
     # evidence/setup/. Deletions go first, so a file replaced by a folder (or the reverse) is
     # gone before the new entry is written.
-    for rel in checks.get("setup_outputs") or []:
-        src = _unlinked_path(evidence, f"setup/{rel}") if evidence is not None and _safe_rel(rel) else None
-        if src is None or not src.is_file():
-            continue
-        for root in (before, after, input_after):
-            dst = _contained(root, _project_rel(rel))
-            if dst is not None:
-                _clear_way(root, dst)
-                shutil.copy2(src, dst)
+    restore_setup_inputs(trial_dir, [before, after, input_after])
     for rel in delta.get("deleted", []):
         for root in (after, input_after):
             dst = _contained(root, _project_rel(rel)) if _safe_rel(rel) else None
@@ -659,6 +668,12 @@ def _build_result_root(run_dir: Path) -> Path:
     # The job is named after the task; its folder is the task's starting project.
     job_input = result_root / "job_input" / task_input["name"]
     shutil.copytree(task_dir / "environment" / "source", job_input, symlinks=True)
+    # Every trial runs the same image: take setup inputs from the first that saved them.
+    for arm in ARM_FOR_MODE.values():
+        trial = next((t for t in arm_trials(run_dir, arm) if _read_verifier_checks(t).get("setup_outputs")), None)
+        if trial is not None:
+            restore_setup_inputs(trial, [job_input])
+            break
     # The guidance the agent had, for the diagnostics investigator: the skills
     # given to the with_skills run and the task prompt both runs received.
     context = result_root / "context"
