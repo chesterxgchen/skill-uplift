@@ -13,9 +13,9 @@
 #   cd /workspace/source && bash /opt/task/download_ames.sh
 set -euo pipefail
 # Reused across builds: the Dockerfile mounts /var/cache/task-data as a BuildKit
-# cache. The folder name carries everything that determines the files: the
-# pinned PyTDC, the split, and the project's download_data.py.
-cache="/var/cache/task-data/ames-pytdc-1.1.15-scaffold-seed42-$(sha256sum download_data.py | cut -c1-12)"
+# cache, keyed by this script (every pin and option) and the project's
+# download_data.py: changing either downloads again.
+cache="/var/cache/task-data/ames-$(cat "$0" download_data.py | sha256sum | cut -c1-16)"
 if [[ -f "$cache/complete" ]]; then
   mkdir -p data
   cp -p "$cache"/train.csv "$cache"/valid.csv "$cache"/test.csv "$cache"/metadata.json "$cache"/ames.tab data/
