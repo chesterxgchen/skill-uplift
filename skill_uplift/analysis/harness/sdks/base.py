@@ -40,26 +40,6 @@ class SdkSource:
 
 
 @dataclass(frozen=True)
-class SdkSkillsSetup:
-    setup_type: str
-    source_path: Path | None = None
-    install_command: str = ""
-    list_command: str = ""
-    install_output: str = "skills_build_install.json"
-    list_output: str = "skills_list.json"
-    expected_source: str = "local_sdk_wheel"
-    # Skills source for CLI installers that fetch from a repository (e.g.
-    # `npx skills add <repo>#<branch>`); exposed to the install command as the
-    # SKILLS_SOURCE_REF env var. BENCHMARK_SKILLS_SOURCE_REF overrides at build.
-    source_ref: str = ""
-
-
-@dataclass(frozen=True)
-class SdkWheelBuild:
-    build_type: str
-
-
-@dataclass(frozen=True)
 class SdkEvaluationCriteria:
     repo_relative_path: Path | None = None
 
@@ -82,45 +62,22 @@ class SdkAdapter(ABC):
     def display_name(self) -> str:
         raise NotImplementedError
 
-    @property
-    @abstractmethod
-    def package_name(self) -> str:
-        raise NotImplementedError
-
-    @property
-    @abstractmethod
-    def import_name(self) -> str:
-        raise NotImplementedError
-
-    @property
-    @abstractmethod
-    def build_env_name(self) -> str:
-        raise NotImplementedError
 
     @abstractmethod
     def source(self, *, repo_root: Path, home: Path) -> SdkSource:
         raise NotImplementedError
 
-    @abstractmethod
-    def wheel_build(self) -> SdkWheelBuild:
-        raise NotImplementedError
 
     @abstractmethod
     def wheel_variant(self, name: str) -> SdkWheelVariant:
         raise NotImplementedError
 
-    @abstractmethod
-    def skills_setup(self, *, repo_root: Path, home: Path) -> SdkSkillsSetup:
-        raise NotImplementedError
 
     def evaluation_criteria(self) -> SdkEvaluationCriteria:
         """Optional SDK-repository evaluation input contract."""
 
         return SdkEvaluationCriteria()
 
-    @abstractmethod
-    def docker_build_args(self) -> dict[str, str]:
-        raise NotImplementedError
 
     @abstractmethod
     def metadata(self) -> dict[str, object]:

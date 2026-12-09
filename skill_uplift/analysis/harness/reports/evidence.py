@@ -31,7 +31,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from ._loader import collect_benchmark_runs
 
 # Contract B evidence schema version — its own owner, distinct from Contract A's
 # ``profile_metadata.PROFILE_METADATA_SCHEMA_VERSION`` and the per-artifact
@@ -127,21 +126,3 @@ def _run_evidence_from_bundle(bundle: Mapping[str, Any]) -> RunEvidence:
     )
 
 
-def build_comparison_evidence(result_root: str | Path) -> ComparisonEvidence:
-    """Adapt ``collect_benchmark_runs`` output into the typed spine.
-
-    Behavior-preserving adapter only: it does not re-read or re-interpret
-    anything beyond what ``collect_benchmark_runs`` already produced. Not wired
-    into the rendering path (step 3 introduces + unit-tests it only).
-    """
-
-    from .. import profile_metadata
-
-    bundles = collect_benchmark_runs(Path(result_root))
-    runs = {mode: _run_evidence_from_bundle(bundle) for mode, bundle in bundles.items()}
-    return ComparisonEvidence(
-        schema_version=SCHEMA_VERSION,
-        runs=runs,
-        modes=list(bundles.keys()),
-        sdk_metadata=profile_metadata.read_profile_metadata_block(result_root),
-    )

@@ -40,24 +40,6 @@ class AgentImageTargets:
 
 
 @dataclass(frozen=True)
-class AgentLaunchSpec:
-    argv: list[str]
-    cwd: Path
-    prompt_file: Path
-    prompt_input_mode: str
-    stdout_events_dest: Path
-    stderr_dest: Path
-    final_message_dest: Path | None = None
-    environment: dict[str, str] = field(default_factory=dict)
-    login_shell: bool = False
-    approval_flags: list[str] = field(default_factory=list)
-    sandbox_flags: list[str] = field(default_factory=list)
-    bypass_reason: str | None = None
-    launch_timeout: int | None = None
-    extra_artifact_paths: list[Path] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
 class SkillExposureSpec:
     mechanism_type: str
     container_home: Path | None = None
@@ -71,43 +53,6 @@ class SkillExposureSpec:
     metadata_files: list[Path] = field(default_factory=list)
     expected_post_setup_state: str | None = None
     disable_packaged_source: bool = False
-
-
-@dataclass(frozen=True)
-class SkillExposureResult:
-    status: str
-    mechanism_type: str
-    installed_paths: list[str] = field(default_factory=list)
-    disabled_paths: list[str] = field(default_factory=list)
-    launch_args: list[str] = field(default_factory=list)
-    environment: dict[str, str] = field(default_factory=dict)
-    probe_status: str | None = None
-    probe_output_ref: str | None = None
-    metadata_files: list[dict[str, str]] = field(default_factory=list)
-    parser_warnings: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class FinalMessageSource:
-    source_type: str
-    path: Path | None = None
-    event_selector: dict[str, Any] | None = None
-    tail_bytes: int | None = None
-    parser: str | None = None
-    parser_warnings: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class AgentLaunchContext:
-    workspace_dir: Path
-    prompt_file: Path
-    result_dir: Path
-    events_dest: Path
-    stderr_dest: Path
-    final_message_dest: Path
-    model: str
-    model_was_explicit: bool
-    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -159,9 +104,6 @@ class AgentAdapter(ABC):
     def model_was_explicit(self, env: Mapping[str, str]) -> bool:
         raise NotImplementedError
 
-    @abstractmethod
-    def model_env_names(self) -> tuple[str, ...]:
-        raise NotImplementedError
 
     @abstractmethod
     def build_args(self, *, cli_version: str = "") -> dict[str, str]:
@@ -179,9 +121,6 @@ class AgentAdapter(ABC):
     def runtime_env(self, config) -> dict[str, str]:
         raise NotImplementedError
 
-    @abstractmethod
-    def launch_spec(self, config: AgentLaunchContext) -> AgentLaunchSpec:
-        raise NotImplementedError
 
     @abstractmethod
     def skill_exposure(self, config: SkillExposureContext) -> SkillExposureSpec:
@@ -203,9 +142,6 @@ class AgentAdapter(ABC):
     def parse_activity(self, events_path: Path) -> dict[str, Any]:
         raise NotImplementedError
 
-    @abstractmethod
-    def final_message_source(self, result_dir: Path) -> FinalMessageSource:
-        raise NotImplementedError
 
     @abstractmethod
     def metadata(self) -> dict[str, Any]:
@@ -215,25 +151,9 @@ class AgentAdapter(ABC):
     def exit_summary(self, exit_code: int, stderr_path: Path, evidence_paths: Iterable[Path] = ()) -> dict[str, Any]:
         raise NotImplementedError
 
-    def artifact_alias_prefixes(self) -> tuple[str, ...]:
-        return ()
 
     def passthrough_env_names(self) -> tuple[str, ...]:
         return ()
-
-    def host_home_from_env(self, env: Mapping[str, str]) -> Path:
-        return Path.home() / f".{self.name}"
-
-    def mount_auth_from_env(self, env: Mapping[str, str]) -> bool:
-        return True
-
-
-def normalize_agent_event(agent: str, raw_line: str) -> dict[str, Any] | None:
-    """Compatibility wrapper around the selected adapter's event normalizer."""
-
-    from .registry import get_agent_adapter
-
-    return get_agent_adapter(agent).normalize_event(raw_line)
 
 
 def validate_benchmark_agent(agent: str) -> str:

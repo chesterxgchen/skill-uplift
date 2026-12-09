@@ -1478,17 +1478,6 @@ def _invocation_is_job_run(invocation: Invocation, *, python_only: bool = False,
     return invocation.executable.endswith((".sh", ".py"))
 
 
-def _command_is_python_job_run(command: str) -> bool:
-    """True when any stage executes a Python script or module (a job run) —
-    including behind ``sh -c`` wrappers, env-var prefixes, and
-    ``env``/``nohup``/``time``/``timeout``. Interpreter tooling (``-m pip``,
-    ``-m venv``, ``-m ensurepip``) and inline ``-c`` snippets are not job
-    runs, so a dependency install can still recover a failed import probe.
-    """
-
-    return any(_invocation_is_job_run(invocation, python_only=True) for invocation in parse_shell_command(command))
-
-
 def _command_is_job_run(command: str) -> bool:
     """True when any stage is job-run-shaped: a Python script/module run, a
     script-interpreter execution, or a runtime wrapper (``make simulate``,
