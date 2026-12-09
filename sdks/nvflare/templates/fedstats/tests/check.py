@@ -528,10 +528,22 @@ def _defines_job(path: Path) -> bool:
     return False
 
 
+# Snapshot, taken at image build, of the files the task's setup created.
+SETUP_INPUTS = Path("/opt/task/setup_inputs")
+
+
+def setup_outputs() -> list[str]:
+    """Project files the task's setup created at image build (paths relative to /workspace)."""
+    if not SETUP_INPUTS.is_dir():
+        return []
+    return sorted(str(p.relative_to(SETUP_INPUTS)) for p in SETUP_INPUTS.rglob("*") if p.is_file())
+
+
 def main() -> None:
     kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
+    setup = setup_outputs()
     job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)]
     truth = tabular_truth() if kind == "tabular" else image_truth()
     outputs = find_stats_outputs()
@@ -573,6 +585,7 @@ def main() -> None:
         "kind": kind,
         "scores": scores,
         "job_files": job_files,
+        "setup_outputs": setup,
         "file_conventions": conventions,
         "workspace_delta": delta,
         "expected": expected,
@@ -592,6 +605,13 @@ def main() -> None:
         src = WORKSPACE / rel
         if src.is_file() and src.stat().st_size <= MAX_FILE_BYTES:
             dst = EVIDENCE / "workspace" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+    # Inputs the task's setup generated, for the report's view of the starting project.
+    for rel in setup:
+        src = SETUP_INPUTS / rel
+        if src.is_file() and src.stat().st_size <= MAX_FILE_BYTES:
+            dst = EVIDENCE / "setup" / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
     freeze = Path("/opt/task/pip-freeze.txt")
