@@ -7,6 +7,8 @@ description = "Federated statistics over 3 sites of headerless patient CSV data 
 # Starting project: flare_test/tabular_no_header_v2: site-1..3/{train,valid}.csv without a header row;
 # README.md lists the columns. Each file is a dataset (pooled, or per dataset named by file or a fixed alias).
 source = "./source"
+# The CSVs are generated at image build (seeded, so every run sees the same data).
+setup = "python /opt/task/generate_tabular_data.py --rows 9000,7000,4000 --split train=0.8,valid=0.2 --no-header"
 
 [checks]
 kind = "tabular"

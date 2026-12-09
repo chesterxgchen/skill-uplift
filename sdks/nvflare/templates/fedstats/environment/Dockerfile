@@ -58,6 +58,8 @@ ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.t
 
 # The task's setup command (e.g. a data generator), run in the project folder
 # before the baseline manifest so its output counts as the starting state.
+# Seeded generator a tabular task's setup may call to build its CSVs.
+COPY generate_tabular_data.py /opt/task/generate_tabular_data.py
 COPY task_setup.sh /opt/task/setup.sh
 RUN cd /workspace/source && bash /opt/task/setup.sh
 
