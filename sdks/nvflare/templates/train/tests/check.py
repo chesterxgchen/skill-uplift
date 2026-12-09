@@ -434,7 +434,16 @@ def local_epochs(sim_root: Path) -> dict:
     return {"per_site": per_site, "source": source, "matches": ok, "training_tasks": sorted(task_names)}
 
 
-def copy_evidence(delta: dict, simulations: list[dict]) -> None:
+def setup_outputs() -> list[str]:
+    """Project files the task's setup created at image build (paths relative to /workspace)."""
+    listing = Path("/opt/task/pre_setup_files.txt")
+    if not listing.is_file():
+        return []
+    before = set(listing.read_text().split("\n"))
+    return [rel for rel in json.loads(BASELINE.read_text()) if rel.startswith("source/") and rel not in before]
+
+
+def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> None:
     budget = MAX_TOTAL_BYTES
 
     def copy(src: Path, dst: Path) -> None:
@@ -457,11 +466,15 @@ def copy_evidence(delta: dict, simulations: list[dict]) -> None:
             if path.suffix in {".txt", ".json", ".log", ".yaml", ".yml", ".py"}:
                 # Template contract: runtime output goes under evidence/runtime/<label>/.
                 copy(path, EVIDENCE / "runtime" / f"simulation-{index}" / path.relative_to(sim_root))
+    # Last, so inputs never crowd out the agent's own files in the size budget.
+    for rel in setup:
+        copy(WORKSPACE / rel, EVIDENCE / "setup" / rel)
 
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
+    setup = setup_outputs()
     simulations = find_simulations()
     job_files = [rel for rel in delta["created"] if Path(rel).name == "job.py"]
 
@@ -508,6 +521,7 @@ def main() -> None:
     checks = {
         "scores": scores,
         "job_files": job_files,
+        "setup_outputs": setup,
         "workspace_delta": delta,
         "simulations": simulations,
         "expected": expected,
@@ -518,7 +532,7 @@ def main() -> None:
         checks["custom_aggregator"] = custom
     if EXPECTED_LOCAL_EPOCHS is not None:
         checks["local_epochs"] = epochs
-    copy_evidence(delta, simulations)
+    copy_evidence(delta, simulations, setup)
     (OUT / "checks.json").write_text(json.dumps(checks, indent=2) + "\n")
     (OUT / "reward.json").write_text(json.dumps(scores) + "\n")
     print(json.dumps(scores))

@@ -61,12 +61,16 @@ print(*pins)
 EOF
 ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.txt
 
-# The task's setup command (e.g. a data generator), run in the project folder
-# before the baseline manifest so its output counts as the starting state.
 # Data fetcher a task's setup may call (the AMES projects).
 COPY download_ames.sh /opt/task/download_ames.sh
+
+# The task's setup command (e.g. a data generator), run in the project folder
+# before the baseline manifest so its output counts as the starting state.
 COPY task_setup.sh /opt/task/setup.sh
-RUN cd /workspace/source && bash /opt/task/setup.sh
+# The project's files before setup, so the verifier can save what setup created
+# (generated or downloaded inputs) with the trial's evidence for the report.
+RUN cd /workspace && find source -type f | sort > /opt/task/pre_setup_files.txt \
+    && cd source && bash /opt/task/setup.sh
 
 # The packages the trial runs with, recorded after setup (which may install more).
 RUN mkdir -p /opt/task && pip freeze > /opt/task/pip-freeze.txt

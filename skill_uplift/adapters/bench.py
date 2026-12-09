@@ -282,8 +282,19 @@ def write_workspace_delta(sdk: str | None, task_dir: Path, trial_dir: Path, reco
             folder.mkdir(parents=True)
     # Paths come from the trial's checks.json: never touch anything outside
     # the reconstruction folders or read outside the verifier's evidence.
-    # Deletions go first, so a file replaced by a folder (or the reverse) is
+    # Inputs the task's setup created at image build (generated or downloaded
+    # data) are part of the starting project; the verifier saved them under
+    # evidence/setup/. Deletions go first, so a file replaced by a folder (or the reverse) is
     # gone before the new entry is written.
+    for rel in checks.get("setup_outputs") or []:
+        src = _unlinked_path(evidence, f"setup/{rel}") if evidence is not None and _safe_rel(rel) else None
+        if src is None or not src.is_file():
+            continue
+        for root in (before, after, input_after):
+            dst = _contained(root, _project_rel(rel))
+            if dst is not None:
+                _clear_way(root, dst)
+                shutil.copy2(src, dst)
     for rel in delta.get("deleted", []):
         for root in (after, input_after):
             dst = _contained(root, _project_rel(rel)) if _safe_rel(rel) else None
