@@ -29,10 +29,7 @@ import yaml
 from .base import (
     AgentAdapter,
     AgentImageTargets,
-    AgentLaunchContext,
-    AgentLaunchSpec,
     DockerMount,
-    FinalMessageSource,
     SkillExposureContext,
     SkillExposureSpec,
 )
@@ -387,15 +384,6 @@ class ConfigurableAgentAdapter(AgentAdapter):
     def model_was_explicit(self, env: Mapping[str, str]) -> bool:
         return bool(env.get("BENCHMARK_AGENT_MODEL") or (env.get(self._cfg.model_env) if self._cfg.model_env else None))
 
-    def model_env_names(self) -> tuple[str, ...]:
-        return (self._cfg.model_env,) if self._cfg.model_env else ()
-
-    def model_source_from_env(self, env: Mapping[str, str]) -> str:
-        if self.model_was_explicit(env):
-            return "explicit"
-        if self._model_from_config_file(env):
-            return "agent_config"
-        return "adapter_default"
 
     def _model_from_config_file(self, env: Mapping[str, str]) -> str:
         config = self._cfg.model_config
@@ -483,25 +471,6 @@ class ConfigurableAgentAdapter(AgentAdapter):
             )
         return mounts
 
-    def host_home_from_env(self, env: Mapping[str, str]) -> Path:
-        auth = self._cfg.auth if self._cfg.auth else {}
-        host_home_env = auth.get("host_home_env")
-        if host_home_env and env.get(str(host_home_env)):
-            return Path(str(env[str(host_home_env)])).expanduser()
-        default_host_home = auth.get("default_host_home")
-        if default_host_home:
-            return Path(str(default_host_home)).expanduser()
-        return Path.home() / f".{self.name}"
-
-    def mount_auth_from_env(self, env: Mapping[str, str]) -> bool:
-        auth = self._cfg.auth if self._cfg.auth else {}
-        mount_env = auth.get("mount_env")
-        if not mount_env or str(mount_env) not in env:
-            return bool(auth.get("mount_by_default", True))
-        value = env[str(mount_env)]
-        if value not in {"true", "false"}:
-            raise ValueError(f"{mount_env} must be true or false; got {value}")
-        return value == "true"
 
     def runtime_env(self, config) -> dict[str, str]:
         env = {
@@ -537,59 +506,6 @@ class ConfigurableAgentAdapter(AgentAdapter):
     def passthrough_env_names(self) -> tuple[str, ...]:
         return tuple(str(item) for item in self._cfg.raw.get("passthrough_env") or ())
 
-    def launch_spec(self, config: AgentLaunchContext) -> AgentLaunchSpec:
-        if self._cfg.requires_explicit_model and not config.model_was_explicit:
-            accepted = ["BENCHMARK_AGENT_MODEL"]
-            if self._cfg.model_env:
-                accepted.append(self._cfg.model_env)
-            raise ValueError(
-                f"{self.display_name} requires an explicit benchmark model before launch. "
-                f"Set one of: {', '.join(accepted)}."
-            )
-        final_message_dest = config.final_message_dest
-        render_values = {
-            "agent": self.name,
-            "model": config.model,
-            "workspace_dir": str(config.workspace_dir),
-            "prompt_file": str(config.prompt_file),
-            "result_dir": str(config.result_dir),
-            "events_dest": str(config.events_dest),
-            "stderr_dest": str(config.stderr_dest),
-            "final_message_dest": str(final_message_dest),
-            "container_home": self.container_home,
-            "model_was_explicit": config.model_was_explicit,
-        }
-        argv = render_list(list(self._cfg.launch["argv"]), render_values)
-        if config.model_was_explicit and self._cfg.launch.get("model_argv"):
-            model_argv = render_list(list(self._cfg.launch["model_argv"]), render_values)
-            model_position = str(self._cfg.launch["model_argv_position"])
-            if model_position == MODEL_ARGV_POSITION_BEFORE_STDIN_SENTINEL:
-                argv = [*argv[:-1], *model_argv, argv[-1]]
-            elif model_position == MODEL_ARGV_POSITION_BEFORE_FINAL_ARG:
-                argv = [*argv[:-1], *model_argv, argv[-1]]
-            elif model_position == MODEL_ARGV_POSITION_APPEND:
-                argv.extend(model_argv)
-            else:
-                raise ValueError(f"Unsupported launch.model_argv_position: {model_position}")
-        env = {}
-        for key, value in (self._cfg.launch.get("environment") or {}).items():
-            env[str(key)] = render_string(str(value), render_values)
-        env.update({self.agent_home_env: self.container_home})
-        return AgentLaunchSpec(
-            argv=argv,
-            cwd=config.workspace_dir,
-            prompt_file=config.prompt_file,
-            prompt_input_mode=str(self._cfg.launch["prompt_input_mode"]),
-            stdout_events_dest=config.events_dest,
-            stderr_dest=config.stderr_dest,
-            final_message_dest=final_message_dest,
-            environment=env,
-            login_shell=bool(self._cfg.launch.get("login_shell", False)),
-            approval_flags=[str(item) for item in self._cfg.launch.get("approval_flags") or []],
-            sandbox_flags=[str(item) for item in self._cfg.launch.get("sandbox_flags") or []],
-            bypass_reason=str(self._cfg.launch.get("bypass_reason")) if self._cfg.launch.get("bypass_reason") else None,
-            launch_timeout=config.timeout_seconds,
-        )
 
     def skill_exposure(self, config: SkillExposureContext) -> SkillExposureSpec:
         render_values = {
@@ -636,25 +552,6 @@ class ConfigurableAgentAdapter(AgentAdapter):
     def parse_activity(self, events_path: Path) -> dict[str, Any]:
         return parse_activity_from_events(events_path, self._cfg.activity)
 
-    def final_message_source(self, result_dir: Path) -> FinalMessageSource:
-        render_values = {"result_dir": str(result_dir), "agent": self.name}
-        source_type = str(self._cfg.final_message.get("source_type") or "file")
-        return FinalMessageSource(
-            source_type=source_type,
-            path=maybe_render_path(self._cfg.final_message.get("path"), render_values),
-            event_selector=(
-                dict(self._cfg.final_message["event_selector"])
-                if isinstance(self._cfg.final_message.get("event_selector"), dict)
-                else None
-            ),
-            tail_bytes=(
-                int(self._cfg.final_message["tail_bytes"])
-                if self._cfg.final_message.get("tail_bytes") is not None
-                else None
-            ),
-            parser=str(self._cfg.final_message["parser"]) if self._cfg.final_message.get("parser") else None,
-            parser_warnings=[str(item) for item in self._cfg.final_message.get("parser_warnings") or []],
-        )
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -668,5 +565,3 @@ class ConfigurableAgentAdapter(AgentAdapter):
     def exit_summary(self, exit_code: int, stderr_path: Path, evidence_paths: Iterable[Path] = ()) -> dict[str, Any]:
         return classify_exit(exit_code, stderr_path, self._cfg.exit_config, evidence_paths=evidence_paths)
 
-    def artifact_alias_prefixes(self) -> tuple[str, ...]:
-        return self._cfg.legacy_artifact_prefixes

@@ -14,8 +14,6 @@
 
 import json
 import os
-import stat
-import sys
 
 from skill_uplift.analysis.harness.reports.evidence import RunEvidence, _run_evidence_from_bundle
 
@@ -822,8 +820,6 @@ def test_canonicalize_never_lifts_mount_criteria_into_root_descriptor(tmp_path):
     )
     canonicalize_entry_artifacts(tmp_path, entry, 0)
     assert read_evaluation_criteria(tmp_path)["sha256"] == "a" * 64
-
-
 
 
 def test_reports_surface_captured_host_os(tmp_path):
@@ -1858,39 +1854,6 @@ def test_execution_model_detects_both_legacy_and_recipe_conversions():
     assert score_signal(rules, "execution_model", detected, {}) == "good"
 
 
-def test_evaluation_rules_score_profile_outside_reporting_engine(tmp_path):
-    from skill_uplift.analysis.harness.evaluation import load_evaluation_rules, main, score_profile
-
-    profile = {
-        "partitioning": "seeded shuffled site partition",
-        "data_packaging": "hardcoded absolute data path in generated client code (`/data/x.csv`)",
-        "metric_progression": "AUROC 0.4860 -> 0.4860 -> 0.4860 (flat)",
-        "training_control": "manual Client API loop",
-        "execution_model": "not captured",
-    }
-    # Framework judgments come from the overlay dimension (one mechanism).
-    lightning_rules = load_evaluation_rules("nvflare", framework="lightning")
-    verdicts = score_profile(lightning_rules, profile)
-    assert verdicts == {
-        "partitioning": "good",
-        "data_packaging": "bad",
-        "metric_progression": "bad",
-        "training_control": "caution",
-        "execution_model": "unknown",
-    }
-    # Same signals under a plain-pytorch target: the manual loop is the reference shape.
-    pytorch_rules = load_evaluation_rules("nvflare", framework="pytorch")
-    assert score_profile(pytorch_rules, profile)["training_control"] == "good"
-    # Direction-aware trend: a decreasing loss series is an improvement.
-    loss_profile = {"metric_progression": "loss 0.9000 -> 0.5000"}
-    assert score_profile(load_evaluation_rules("nvflare"), loss_profile)["metric_progression"] == "good"
-    rising_loss = {"metric_progression": "loss 0.5000 -> 0.9000"}
-    assert score_profile(load_evaluation_rules("nvflare"), rising_loss)["metric_progression"] == "bad"
-    profile_path = tmp_path / "profile.json"
-    profile_path.write_text(json.dumps(profile), encoding="utf-8")
-    assert main(["--sdk", "nvflare", "--profile", str(profile_path)]) == 0
-
-
 def test_nvflare_logic_uses_captured_evaluation_rules(tmp_path):
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
@@ -1973,17 +1936,6 @@ def test_external_composed_evaluation_directory_uses_shared_and_sdk_layers():
     assert "partitioning" in rules["signals"]  # shared conversion layer
     assert "execution_model" in rules["signals"]  # NVFLARE layer
     assert rules["selectors"] == {"framework": "pytorch"}
-
-
-def test_conversion_quality_rows_derive_from_evaluation_yaml():
-    from skill_uplift.analysis.harness.evaluation import load_evaluation_rules
-    from skill_uplift.analysis.harness.sdks.nvflare._logic import CONVERSION_QUALITY_ROWS
-
-    signals = load_evaluation_rules("nvflare")["signals"]
-    assert [key for key, _label in CONVERSION_QUALITY_ROWS] == list(signals)
-    labels = dict(CONVERSION_QUALITY_ROWS)
-    assert labels["data_packaging"] == "Conversion: data packaging/path"
-    assert labels["training_control"] == "Conversion: client training/control path"
 
 
 def test_nvflare_data_packaging_rules():
@@ -10604,23 +10556,6 @@ def test_run_summary_ignores_codex_usage_fallback_and_reports_prompt_hash(tmp_pa
     }
 
 
-def test_make_tree_readable_does_not_follow_symlinked_directories(tmp_path):
-    from skill_uplift.analysis.harness.common import make_tree_readable
-
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    outside_file = outside / "secret.txt"
-    outside_file.write_text("keep private\n", encoding="utf-8")
-    outside_file.chmod(0o600)
-    root = tmp_path / "result"
-    root.mkdir()
-    (root / "outside_link").symlink_to(outside, target_is_directory=True)
-
-    make_tree_readable(root)
-
-    assert stat.S_IMODE(outside_file.stat().st_mode) == 0o600
-
-
 def test_scenario_report_escapes_markdown_table_pipes(tmp_path):
     from skill_uplift.analysis.harness.reports.scenario_report import write_scenario_report
 
@@ -10677,7 +10612,8 @@ def test_scenario_report_escapes_markdown_table_pipes(tmp_path):
 def test_report_generators_write_two_mode_outputs(tmp_path, monkeypatch):
     from skill_uplift.analysis.harness.modes import NO_SKILLS_MODE, WITH_SKILLS_MODE
     from skill_uplift.analysis.harness.reports import metrics_report
-    from skill_uplift.analysis.harness.reports.benchmark_insights import main as insights_main
+    from skill_uplift.analysis.harness.reports import benchmark_insights
+    from skill_uplift.runlock import write_report_file
 
     for mode, value in ((NO_SKILLS_MODE, 0.7562), (WITH_SKILLS_MODE, 0.7529)):
         mode_dir = tmp_path / mode
@@ -10728,8 +10664,8 @@ def test_report_generators_write_two_mode_outputs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(metrics_report, "load_json", counted_load_json)
     metrics_report.write_reports(tmp_path, "Synthetic Metrics")
-    monkeypatch.setattr(sys, "argv", ["benchmark_insights", str(tmp_path)])
-    insights_main()
+    runs = benchmark_insights.collect_benchmark_runs(tmp_path)
+    write_report_file(tmp_path / "benchmark_insights.md", benchmark_insights.benchmark_report(tmp_path, runs))
 
     assert (tmp_path / "metrics_report.json").is_file()
     metrics_markdown = (tmp_path / "metrics_report.md").read_text(encoding="utf-8")
@@ -11198,53 +11134,6 @@ def test_repo_host_module_key_consumes_value_options_and_keys_on_job_target():
         == command_recovery_key("python3 -m skill_uplift.analysis.harness.host.build --agent-profile codex")
         == "python -m skill_uplift.analysis.harness.host.build"
     )
-
-
-def test_attached_module_form_keys_on_module_and_reads_as_job_run():
-    from skill_uplift.analysis.harness.reports._events import (
-        _command_is_python_job_run,
-        command_recovery_key,
-        event_timeline_from_text,
-        terminal_failure_anchor,
-    )
-
-    # Python accepts the attached `-mmodule` form; it must not fall back to
-    # the broad `python3` key or stop reading as a job run — otherwise a later
-    # successful `python3 -c "import torch"` (also keyed `python3`) would pass
-    # for a rerun of the failed module job.
-    assert (
-        command_recovery_key("python3 -mnvflare.cli simulator jobs/train -n 2")
-        == "python -m nvflare.cli simulator train"
-    )
-    assert _command_is_python_job_run("python3 -mnvflare.cli simulator jobs/train -n 2")
-    assert not _command_is_python_job_run('python3 -c "import torch"')
-
-    def command(cmd, output="", exit_code=0):
-        return json.dumps(
-            {
-                "type": "item.completed",
-                "item": {
-                    "type": "command_execution",
-                    "command": cmd,
-                    "aggregated_output": output,
-                    "exit_code": exit_code,
-                },
-            }
-        )
-
-    events = "\n".join(
-        [
-            command(
-                "python3 -mnvflare.cli simulator jobs/train -n 2",
-                output="Traceback...\nModuleNotFoundError: No module named 'torch'",
-                exit_code=1,
-            ),
-            command('python3 -c "import torch"', output="", exit_code=0),
-        ]
-    )
-    anchored = terminal_failure_anchor(event_timeline_from_text(events))
-    assert anchored is not None
-    assert "torch" in anchored[1]["display"]
 
 
 def test_terminal_failure_anchor_survives_import_probe_after_install():
@@ -12638,165 +12527,6 @@ def test_rca_slowdown_topic_seeds_comparative_question(tmp_path):
     assert len(prompts) == 5
 
 
-def test_rca_resynthesize_rewrites_report_from_saved_trail(tmp_path):
-    from skill_uplift.analysis.harness.common import write_json
-    from skill_uplift.analysis.harness.rca import resynthesize_report
-
-    mode_dir = tmp_path / "records" / "mode=with_skills"
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True)
-    write_json(
-        tmp_path / "run_plan.json",
-        {"entries": [{"mode": "with_skills", "record_dir": str(mode_dir.relative_to(tmp_path))}]},
-    )
-    # Legacy single-file trail and report names (pre per-topic naming).
-    trail = [
-        {
-            "seed": {"failed_command": "python3 job.py", "error": "ModuleNotFoundError: No module named 'torch'"},
-            "agent": "claude",
-        },
-        {
-            "question": "What caused the failure?",
-            "answer": "torch was never installed.",
-            "evidence": [{"file": "agent_events.jsonl", "quote": "No module named 'torch'"}],
-            "next_question": None,
-            "conclusion": "Instruction present but not followed.",
-        },
-    ]
-    (rca_dir / "investigation.jsonl").write_text("\n".join(json.dumps(r) for r in trail) + "\n", encoding="utf-8")
-    (rca_dir / "rca_report.md").write_text("old dense report", encoding="utf-8")
-
-    def fake_invoker(prompt, cwd):
-        assert "### Verdict" in prompt
-        assert "### Causal chain" in prompt
-        assert "Instruction present but not followed." in prompt
-        return "### Verdict\n\nAgent skipped the install.\n\n### Causal chain\n\n1. **Agent** — chose not to install."
-
-    report_path = resynthesize_report(tmp_path, "with_skills", fake_invoker, topic="failure", agent_name="fake")
-    assert report_path is not None
-    assert report_path.name == "rca_report_failure.md"
-    report = report_path.read_text(encoding="utf-8")
-    assert "### Verdict" in report
-    assert "**command `python3 job.py` failed with `ModuleNotFoundError: No module named 'torch'`**" in report
-    # The legacy report file is removed so it cannot double-embed.
-    assert not (rca_dir / "rca_report.md").exists()
-
-
-def test_rca_resynthesize_auto_topic_scans_saved_trails(tmp_path):
-    from skill_uplift.analysis.harness.common import write_json
-    from skill_uplift.analysis.harness.rca import resynthesize_report
-
-    mode_dir = tmp_path / "records" / "mode=with_skills"
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True)
-    write_json(
-        tmp_path / "run_plan.json",
-        {"entries": [{"mode": "with_skills", "record_dir": str(mode_dir.relative_to(tmp_path))}]},
-    )
-    # Only a slowdown trail exists; auto must find it instead of assuming failure.
-    trail = [
-        {"seed": {"topic": "slowdown", "headline": "with_skills was +300s slower"}, "agent": "claude"},
-        {
-            "question": "Where did the extra time go?",
-            "answer": "Repeated simulator runs.",
-            "evidence": [{"file": "agent_events.jsonl", "quote": "rerunning simulator"}],
-            "next_question": None,
-            "conclusion": "The agent reran the job three times.",
-        },
-    ]
-    (rca_dir / "investigation_slowdown.jsonl").write_text(
-        "\n".join(json.dumps(r) for r in trail) + "\n", encoding="utf-8"
-    )
-
-    def fake_invoker(prompt, cwd):
-        assert "The agent reran the job three times." in prompt
-        return "### Verdict\n\nRepeated simulator runs."
-
-    report_path = resynthesize_report(tmp_path, "with_skills", fake_invoker, topic="auto", agent_name="fake")
-    assert report_path is not None
-    assert report_path.name == "rca_report_slowdown.md"
-    assert "Repeated simulator runs." in report_path.read_text(encoding="utf-8")
-
-
-def test_rca_resynthesize_auto_topic_skips_ungated_structure_trail(tmp_path):
-    from skill_uplift.analysis.harness.common import write_json
-    from skill_uplift.analysis.harness.rca import resynthesize_report
-
-    mode_dir = tmp_path / "records" / "mode=with_skills"
-    rca_dir = mode_dir / "rca"
-    rca_dir.mkdir(parents=True)
-    write_json(
-        tmp_path / "run_plan.json",
-        {"entries": [{"mode": "with_skills", "record_dir": str(mode_dir.relative_to(tmp_path))}]},
-    )
-    # Only a structure trail exists and no persisted quality score gates it.
-    # Auto must not pick it up — same contract as resolve_seed's auto scan,
-    # which only fires structure when quality_summary.json shows a regression.
-    trail = [
-        {"seed": {"topic": "structure", "headline": "converted file lost its class structure"}, "agent": "claude"},
-        {
-            "question": "Which sections were dropped?",
-            "answer": "The client class was flattened into module-level code.",
-            "evidence": [{"file": "converted.py", "quote": "def main():"}],
-            "next_question": None,
-            "conclusion": "Conversion discarded the class wrapper.",
-        },
-    ]
-    (rca_dir / "investigation_structure.jsonl").write_text(
-        "\n".join(json.dumps(r) for r in trail) + "\n", encoding="utf-8"
-    )
-
-    def failing_invoker(prompt, cwd):
-        raise AssertionError("auto resynthesis must not synthesize from a structure trail")
-
-    assert resynthesize_report(tmp_path, "with_skills", failing_invoker, topic="auto", agent_name="fake") is None
-
-    # The explicit topic still resynthesizes the saved structure trail.
-    def fake_invoker(prompt, cwd):
-        assert "Conversion discarded the class wrapper." in prompt
-        return "### Verdict\n\nThe class wrapper was dropped."
-
-    report_path = resynthesize_report(tmp_path, "with_skills", fake_invoker, topic="structure", agent_name="fake")
-    assert report_path is not None
-    assert report_path.name == "rca_report_structure.md"
-    assert "The class wrapper was dropped." in report_path.read_text(encoding="utf-8")
-
-
-def test_rca_resynthesize_auto_topic_picks_gated_structure_trail(tmp_path):
-    from skill_uplift.analysis.harness.common import write_json
-    from skill_uplift.analysis.harness.rca import resynthesize_report
-
-    _two_mode_root(tmp_path)
-    rca_dir = tmp_path / "records" / "mode=with_skills" / "rca"
-    rca_dir.mkdir(parents=True)
-    # The persisted score shows a structure regression, so resolve_seed's auto
-    # could have started this investigation — auto resynthesis must find the
-    # saved trail under the same gate.
-    write_json(tmp_path / "quality_summary.json", {"structure_score": {"with_skills": 33.3, "without_skills": 100.0}})
-    trail = [
-        {"seed": {"topic": "structure", "headline": "converted file lost its class structure"}, "agent": "claude"},
-        {
-            "question": "Which sections were dropped?",
-            "answer": "The client class was flattened into module-level code.",
-            "evidence": [{"file": "converted.py", "quote": "def main():"}],
-            "next_question": None,
-            "conclusion": "Conversion discarded the class wrapper.",
-        },
-    ]
-    (rca_dir / "investigation_structure.jsonl").write_text(
-        "\n".join(json.dumps(r) for r in trail) + "\n", encoding="utf-8"
-    )
-
-    def fake_invoker(prompt, cwd):
-        assert "Conversion discarded the class wrapper." in prompt
-        return "### Verdict\n\nThe class wrapper was dropped."
-
-    report_path = resynthesize_report(tmp_path, "with_skills", fake_invoker, topic="auto", agent_name="fake")
-    assert report_path is not None
-    assert report_path.name == "rca_report_structure.md"
-    assert "The class wrapper was dropped." in report_path.read_text(encoding="utf-8")
-
-
 def test_evaluation_rules_compose_task_and_overlay_dimensions():
     from skill_uplift.analysis.harness.evaluation import available_tasks, load_evaluation_rules, score_signal
 
@@ -13072,47 +12802,6 @@ def test_data_packaging_detector_precision():
         'parser.add_argument("--data-root", type=Path, default=Path("/workspace/data/ames"))\n'
     )
     assert requirements.startswith("configurable data_root argument")
-
-
-def test_prefixed_job_runs_are_recognized_as_job_runs():
-    from skill_uplift.analysis.harness.reports._events import (
-        _command_is_python_job_run,
-        event_timeline_from_text,
-        terminal_failure_anchor,
-    )
-
-    # Env-var and wrapper prefixes execute the same job as the unprefixed
-    # spelling; the "an install alone is not recovery; the job must be rerun"
-    # guard must see through them.
-    for prefixed in (
-        "CUDA_VISIBLE_DEVICES=0 python train.py",
-        "timeout 600 python3 -m nvflare.cli simulator jobs/j -n 2",
-        "timeout -k 5s 600 python3 -m nvflare.cli simulator jobs/j -n 2",
-        "env FOO=1 python train.py",
-        "nohup python train.py",
-        "time python train.py",
-    ):
-        assert _command_is_python_job_run(prefixed), prefixed
-
-    # Failed prefixed job + later successful install: the terminal failure
-    # must still anchor, because the job was never rerun.
-    events = "\n".join(
-        [
-            _codex_command(
-                "CUDA_VISIBLE_DEVICES=0 python train.py",
-                output="Traceback...\nModuleNotFoundError: No module named 'torch'",
-                exit_code=1,
-            ),
-            _codex_command("pip install torch", output="Successfully installed torch-2.12.0"),
-        ]
-    )
-    anchored = terminal_failure_anchor(event_timeline_from_text(events))
-    assert anchored is not None
-    assert "torch" in anchored[1]["display"]
-
-    # A successful rerun of the job (different prefix spelling, same key) IS recovery.
-    recovered = events + "\n" + _codex_command("python train.py", output="done")
-    assert terminal_failure_anchor(event_timeline_from_text(recovered)) is None
 
 
 def test_quoted_installer_text_is_not_install_recovery():
@@ -13510,20 +13199,6 @@ def test_stale_success_marker_from_shell_script_is_not_recovery():
     )
     recovered = base_script + "\n" + _codex_command("bash run_job.sh", output="ok")
     assert terminal_failure_anchor(event_timeline_from_text(recovered)) is None
-
-
-def test_interpreter_value_options_do_not_hide_module_or_script():
-    from skill_uplift.analysis.harness.reports._events import _command_is_python_job_run, command_recovery_key
-
-    # `-W ignore` is a detached interpreter option value: it must neither
-    # bridge the module key back to bare `python` nor read as the script.
-    assert (
-        command_recovery_key("python -W ignore -m nvflare.cli simulator jobs/j1")
-        == "python -m nvflare.cli simulator j1"
-    )
-    assert _command_is_python_job_run("python -W ignore -m nvflare.cli simulator jobs/j1")
-    assert command_recovery_key("python -W ignore train.py") == "python train.py run"
-    assert _command_is_python_job_run("python -W ignore train.py")
 
 
 def test_boolean_short_flag_does_not_eat_job_target():

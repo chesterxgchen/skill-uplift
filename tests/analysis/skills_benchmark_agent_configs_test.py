@@ -124,41 +124,6 @@ def test_adapter_template_rejects_attribute_and_index_access():
             raise AssertionError("adapter templates should reject attribute and index access")
 
 
-def test_claude_adapter_launch_spec_uses_stream_json_without_prompt_text(tmp_path):
-    from skill_uplift.analysis.harness.agents.base import AgentLaunchContext
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-
-    result_dir = tmp_path / "results"
-    workspace_dir = tmp_path / "workspace"
-    prompt_file = tmp_path / "prompt.txt"
-    result_dir.mkdir()
-    workspace_dir.mkdir()
-    prompt_file.write_text("Convert this job.\n", encoding="utf-8")
-    config = AgentLaunchContext(
-        model="claude-test",
-        model_was_explicit=True,
-        result_dir=result_dir,
-        workspace_dir=workspace_dir,
-        prompt_file=prompt_file,
-        events_dest=result_dir / "agent_events.jsonl",
-        stderr_dest=result_dir / "agent_stderr.txt",
-        final_message_dest=result_dir / "agent_last_message.txt",
-    )
-
-    spec = load_agent_adapter("claude").launch_spec(config)
-
-    rendered_argv = " ".join(spec.argv)
-    assert spec.prompt_input_mode == "stdin"
-    assert "--output-format" in spec.argv
-    assert "stream-json" in spec.argv
-    assert "--dangerously-skip-permissions" in spec.sandbox_flags
-    assert "Convert this job" not in rendered_argv
-    assert "claude-test" in spec.argv
-    assert spec.argv[spec.argv.index("--model") + 1] == "claude-test"
-    assert spec.argv.index("--model") < spec.argv.index("--print")
-    assert spec.argv[-1] == "--print"
-
-
 def test_claude_adapter_uses_cli_default_model_when_unspecified():
     from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
 
@@ -166,21 +131,6 @@ def test_claude_adapter_uses_cli_default_model_when_unspecified():
 
     assert adapter.model_from_env({}) == "unspecified_default"
     assert adapter.model_was_explicit({}) is False
-
-
-def test_codex_adapter_reads_model_from_config_when_unspecified(tmp_path):
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-
-    codex_home = tmp_path / "codex"
-    codex_home.mkdir()
-    (codex_home / "config.toml").write_text('model = "gpt-5.5"\n', encoding="utf-8")
-    env = {"CODEX_HOME": str(codex_home)}
-
-    adapter = load_agent_adapter("codex")
-
-    assert adapter.model_from_env(env) == "gpt-5.5"
-    assert adapter.model_source_from_env(env) == "agent_config"
-    assert adapter.model_was_explicit(env) is False
 
 
 def test_runtime_env_uses_agent_run_config_model_explicit_field():
@@ -223,36 +173,6 @@ def test_runtime_env_declares_noninteractive_container_context(agent):
     assert env["AGENT_HARNESS_SANDBOX"] == "disposable-container"
     if agent == "claude":
         assert env["IS_SANDBOX"] == "1"
-
-
-
-
-def test_claude_launch_spec_omits_model_flag_when_not_explicit(tmp_path):
-    from skill_uplift.analysis.harness.agents.base import AgentLaunchContext
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-
-    result_dir = tmp_path / "results"
-    workspace_dir = tmp_path / "workspace"
-    prompt_file = tmp_path / "prompt.txt"
-    result_dir.mkdir()
-    workspace_dir.mkdir()
-    prompt_file.write_text("Convert this job.\n", encoding="utf-8")
-    context = AgentLaunchContext(
-        model="unspecified_default",
-        model_was_explicit=False,
-        result_dir=result_dir,
-        workspace_dir=workspace_dir,
-        prompt_file=prompt_file,
-        events_dest=result_dir / "agent_events.jsonl",
-        stderr_dest=result_dir / "agent_stderr.txt",
-        final_message_dest=result_dir / "agent_last_message.txt",
-    )
-
-    spec = load_agent_adapter("claude").launch_spec(context)
-
-    assert "--model" not in spec.argv
-    assert spec.argv[-1] == "--print"
-
 
 
 def test_claude_stream_parser_normalizes_event_usage_and_activity(tmp_path):
@@ -675,12 +595,6 @@ def test_claude_stream_parser_uses_exact_shell_tool_allowlist():
     assert "command_text" not in normalized
 
 
-
-
-
-
-
-
 def test_claude_exit_classifier_detects_auth_and_model_failures(tmp_path):
     from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
 
@@ -1026,16 +940,6 @@ def test_agent_config_rejects_unknown_when_condition(tmp_path):
         raise AssertionError("unknown when conditions should fail during adapter config load")
 
 
-def test_agent_adapter_cache_can_be_cleared_for_tests():
-    from skill_uplift.analysis.harness.agents.registry import clear_agent_adapter_cache, load_agent_adapter
-
-    first = load_agent_adapter("codex")
-    clear_agent_adapter_cache()
-    second = load_agent_adapter("codex")
-
-    assert first is not second
-
-
 def test_codex_adapter_build_args_come_from_profile():
     from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
 
@@ -1106,9 +1010,6 @@ def test_claude_adapter_tracks_caller_supplied_cli_version():
     build_args = adapter.build_args(cli_version="2.1.250")
 
     assert build_args["AGENT_INSTALL_COMMAND"] == 'npm install -g "@anthropic-ai/claude-code@2.1.250"'
-
-
-
 
 
 def test_adapter_auth_mounts_reject_path_components(tmp_path):
@@ -1227,8 +1128,6 @@ def test_agent_config_rejects_unsafe_legacy_artifact_prefix(tmp_path):
         raise AssertionError("legacy artifact prefixes must not contain path separators")
 
 
-
-
 def test_codex_model_extractor_rejects_unrelated_payload_model():
     import json as json_module
 
@@ -1239,28 +1138,3 @@ def test_codex_model_extractor_rejects_unrelated_payload_model():
     assert observed_agent_model_from_events_text(json_module.dumps(event)) == ""
 
 
-def test_codex_session_evidence_uses_latest_turn_context(tmp_path):
-    import json as json_module
-
-    from skill_uplift.analysis.harness.agent_identity import observed_agent_session_evidence_from_path
-
-    rollout = tmp_path / "rollout.jsonl"
-    rollout.write_text(
-        "\n".join(
-            [
-                json_module.dumps(
-                    {"timestamp": "2026-07-03T01:00:00Z", "type": "turn_context", "payload": {"model": "gpt-old"}}
-                ),
-                json_module.dumps(
-                    {"timestamp": "2026-07-03T01:01:00Z", "type": "turn_context", "payload": {"model": "gpt-new"}}
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    evidence = observed_agent_session_evidence_from_path(rollout)
-
-    assert evidence["model"] == "gpt-new"
-    assert evidence["timestamp"] == "2026-07-03T01:01:00Z"

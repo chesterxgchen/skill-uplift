@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -214,20 +213,3 @@ def write_scenario_summaries(
         harness_failure=harness_failure,
         report_writer=write_scenario_report,
     )
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="Compile an agent benchmark scenario into scenario.json/run_plan.json."
-    )
-    parser.add_argument("scenario", help="Scenario YAML file")
-    parser.add_argument(
-        "--output-dir", required=True, help="Directory where scenario.json and run_plan.json are written"
-    )
-    args = parser.parse_args(argv)
-    compilation = compile_scenario_file(args.scenario)
-    compilation.write(args.output_dir)
-
-
-if __name__ == "__main__":
-    main()

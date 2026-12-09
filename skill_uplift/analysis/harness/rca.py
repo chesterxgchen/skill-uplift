@@ -60,7 +60,6 @@ warning when no image is built.
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
@@ -84,7 +83,6 @@ from .reports._text import sanitize_agent_markdown
 
 # skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
 # interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
-from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
 
 
 MAX_INVESTIGATION_STEPS = 8
@@ -1273,48 +1271,6 @@ def _topic_slug(topic: Any) -> str:
     return slug or "investigation"
 
 
-def load_investigation_trail(mode_dir: Path, topic: str) -> tuple[dict[str, Any], list[InvestigationStep]] | None:
-    """Load a saved Q/A trail (current per-topic naming or the legacy single file)."""
-
-    for name in (f"investigation_{_topic_slug(topic)}.jsonl", "investigation.jsonl"):
-        path = mode_dir / "rca" / name
-        if not path.is_file():
-            continue
-        records = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-        if not records:
-            continue
-        seed = records[0].get("seed") if isinstance(records[0], dict) else None
-        seed = dict(seed) if isinstance(seed, dict) else {}
-        seed.setdefault("topic", topic)
-        seed.setdefault(
-            "headline",
-            (
-                f"command `{seed.get('failed_command')}` failed with `{seed.get('error')}`"
-                if seed.get("failed_command")
-                else "benchmark observation"
-            ),
-        )
-        steps = [
-            InvestigationStep(
-                question=str(record.get("question") or ""),
-                answer=str(record.get("answer") or ""),
-                evidence=[item for item in record.get("evidence") or [] if isinstance(item, dict)],
-                next_question=record.get("next_question"),
-                conclusion=record.get("conclusion"),
-            )
-            for record in records[1:]
-            if isinstance(record, dict) and record.get("question")
-        ]
-        if steps:
-            return seed, steps
-    return None
-
-
 def _write_rca_report(
     mode_dir: Path, seed: dict[str, Any], steps: list[InvestigationStep], report_markdown: str, agent_name: str
 ) -> Path:
@@ -1340,45 +1296,6 @@ def _write_rca_report(
         with suppress(OSError):
             legacy.unlink()
     return report_path
-
-
-def resynthesize_report(
-    result_root: Path,
-    mode: str,
-    invoker: AgentInvoker,
-    *,
-    topic: str = "auto",
-    agent_name: str = "agent",
-    run_id: str | None = None,
-) -> Path | None:
-    """Rewrite the RCA report from the saved trail without re-running the investigation.
-
-    ``auto`` mirrors ``resolve_seed``: it picks the first topic with a saved trail,
-    in the same failure/slowdown/tokens order, adding ``structure`` only when the
-    persisted quality score gate fires — so a trail that auto could have started
-    can always be resynthesized with the same ``--topic auto``.
-    """
-
-    mode_dir, _entry = _resolve_run_selection(result_root, mode, run_id)
-    if topic == "auto":
-        # Mirror resolve_seed's auto behavior: structure joins the scan only
-        # when the persisted score shows a regression for the selected run —
-        # the same gate that lets auto start a structure investigation.
-        gated = ("structure",) if _structure_regressed(result_root, mode, run_id) else ()
-        topics = (*_AUTO_TOPICS, *gated, "custom")
-    else:
-        topics = (topic,)
-    loaded = next((trail for name in topics if (trail := load_investigation_trail(mode_dir, name)) is not None), None)
-    if loaded is None:
-        print(f"No saved investigation trail for mode={mode} topic={topic}.")
-        return None
-    seed, steps = loaded
-    staged_root = _stage_evidence_copy(result_root)
-    try:
-        report_markdown = invoker(_synthesis_prompt(seed, steps), staged_root).strip()
-    finally:
-        _remove_staged_copy(staged_root)
-    return _write_rca_report(mode_dir, seed, steps, report_markdown, agent_name)
 
 
 def run_investigation(
@@ -1497,90 +1414,3 @@ def run_investigation(
     return _write_rca_report(mode_dir, seed, steps, report_markdown, agent_name)
 
 
-def _regenerate_reports(result_root: Path) -> None:
-    from .reports.benchmark_insights import benchmark_report, collect_benchmark_runs
-
-    runs = collect_benchmark_runs(result_root)
-    from skill_uplift.runlock import write_report_file
-
-    write_report_file(result_root / "benchmark_insights.md", benchmark_report(result_root, runs))
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("result_root", type=Path)
-    parser.add_argument("--mode", default="with_skills", help="Run mode to investigate (default: with_skills)")
-    parser.add_argument(
-        "--run-id",
-        help="run_plan.json run_id to investigate; required when the result root has several runs per mode.",
-    )
-    parser.add_argument(
-        "--topic",
-        default="auto",
-        choices=["auto", "failure", "quality", "slowdown", "tokens", "structure", "retries", "no_uplift", "custom"],
-        help="What to investigate: a terminal failure, a failed quality check on a completed run ('quality', "
-        "from the persisted quality_summary.json), the elapsed-time delta, the token-usage delta, or a "
-        "'structure' regression (why this mode's converted-file structure is worse than its peer, and whether "
-        "the skill's layout instruction was followed). 'auto' picks the first failure/quality/slowdown/tokens "
-        "that applies, then 'structure' when the persisted quality score shows a regression; 'custom' is "
-        "explicit (pairs with --question).",
-    )
-    parser.add_argument("--question", help="Free-form investigation question (overrides --topic).")
-    parser.add_argument("--agent", help="Investigator agent CLI: claude or codex (default: first found on PATH)")
-    parser.add_argument(
-        "--sandbox",
-        default="auto",
-        choices=["auto", "docker", "host"],
-        help="Where the investigator runs: 'docker' confines its reads to the staged evidence (needs a built "
-        "agent image); 'host' runs it unsandboxed on the host; 'auto' (default) uses docker when an image is "
-        "built, else falls back to host with a warning.",
-    )
-    parser.add_argument("--max-steps", type=int, default=MAX_INVESTIGATION_STEPS)
-    parser.add_argument(
-        "--resynthesize",
-        action="store_true",
-        help="Rewrite the report from the saved rca/investigation trail (one agent call, no re-investigation).",
-    )
-    parser.add_argument(
-        "--no-report-refresh",
-        action="store_true",
-        help="Skip regenerating benchmark_insights.md after the investigation.",
-    )
-    args = parser.parse_args(argv)
-    with _report_lock(args.result_root, "running an RCA investigation"):
-        agent_name, invoker = resolve_invoker(args.agent, sandbox=args.sandbox)
-        try:
-            if args.resynthesize:
-                report_path = resynthesize_report(
-                    args.result_root,
-                    args.mode,
-                    invoker,
-                    topic=args.topic,
-                    agent_name=agent_name,
-                    run_id=args.run_id,
-                )
-            else:
-                report_path = run_investigation(
-                    args.result_root,
-                    args.mode,
-                    invoker,
-                    topic=args.topic,
-                    question=args.question,
-                    max_steps=args.max_steps,
-                    agent_name=agent_name,
-                    run_id=args.run_id,
-                )
-        except AgentInvocationError as error:
-            print(error, file=sys.stderr)
-            return 1
-        if report_path is None:
-            return 1
-        print(report_path)
-        if not args.no_report_refresh:
-            _regenerate_reports(args.result_root)
-            print(args.result_root / "benchmark_insights.md")
-        return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

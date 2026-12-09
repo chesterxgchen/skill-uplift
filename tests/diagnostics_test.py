@@ -276,8 +276,6 @@ def test_out_is_rejected_in_a_report_being_built_but_not_elsewhere(tmp_path, mon
     assert (other / "summary.md").read_text() == "summary"
 
 
-
-
 def _managed_run(tmp_path):
     run = tmp_path / "run"
     (run / "bench").mkdir(parents=True)
@@ -287,8 +285,6 @@ def _managed_run(tmp_path):
     return run
 
 
-
-
 def test_diagnostics_refuse_a_saved_report_without_its_run_folder(tmp_path, monkeypatch):
     archived = tmp_path / "archive"
     (archived / "bench").mkdir(parents=True)
@@ -296,28 +292,6 @@ def test_diagnostics_refuse_a_saved_report_without_its_run_folder(tmp_path, monk
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test-token-0123456789")
     with pytest.raises(SystemExit, match="not a skill-uplift run folder"):
         diagnostics.diagnose(archived)
-
-
-def test_insights_collect_evidence_under_the_source_runs_lock(tmp_path, monkeypatch):
-    from skill_uplift.analysis.harness.reports import benchmark_insights
-    from skill_uplift.runlock import run_lock
-
-    run = _managed_run(tmp_path)
-    held = []
-
-    def collect(root):
-        try:
-            with run_lock(run, "probe"):
-                held.append(False)
-        except SystemExit:
-            held.append(True)  # the source run is locked while evidence is collected
-        return {}
-
-    monkeypatch.setattr(benchmark_insights, "collect_benchmark_runs", collect)
-    monkeypatch.setattr(benchmark_insights, "benchmark_report", lambda root, runs: "report")
-    monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run / "bench")])
-    benchmark_insights.main()
-    assert held == [True]
 
 
 # ---------- write discipline for RUN/bench ----------
@@ -395,34 +369,6 @@ def test_a_forked_child_does_not_inherit_write_authorization(tmp_path):
     assert outcome == "refused" and not target.exists()
 
 
-def test_standalone_events_parser_takes_the_run_lock(tmp_path, monkeypatch):
-    import multiprocessing
-
-    from skill_uplift.analysis.harness import events
-
-    run = _managed_run(tmp_path)
-    record = run / "bench" / "records" / "mode=with_skills"
-    record.mkdir(parents=True)
-    (record / "agent_events.jsonl").write_text("")
-    usage = record / "agent_usage.json"
-    usage.write_text('{"kept": 1}')
-    ready, release = multiprocessing.Event(), multiprocessing.Event()
-    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run), ready, release))
-    holder.start()
-    try:
-        assert ready.wait(10)
-        argv = ["events", "parse", str(record / "agent_events.jsonl"), str(usage), str(record / "agent_activity.json")]
-        monkeypatch.setattr("sys.argv", argv)
-        with pytest.raises(SystemExit, match="busy"):
-            events.main()
-        assert usage.read_text() == '{"kept": 1}'
-    finally:
-        release.set()
-        holder.join(10)
-    events.main()  # free now: written through the shared writer
-    assert json.loads(usage.read_text()) != {"kept": 1}
-
-
 def test_an_unreadable_run_plan_omits_only_the_attempts_footer(tmp_path):
     run = _managed_run(tmp_path)
     (run / "bench" / "run_plan.json").write_text('{"entries": [')  # truncated
@@ -477,32 +423,6 @@ def test_non_object_plan_entries_are_skipped_in_the_footer(tmp_path):
     assert diagnostics.attempt_diagnostics_section(run / "bench") == ""
 
 
-def test_a_link_between_two_reports_needs_both_runs_locked(tmp_path, monkeypatch):
-    import multiprocessing
-
-    from skill_uplift.analysis.harness.reports import benchmark_insights
-    from skill_uplift.runlock import managed_run_dirs
-
-    run_a, run_b = _managed_run(tmp_path / "a"), _managed_run(tmp_path / "b")
-    link = run_a / "bench" / "insights_link.md"
-    link.symlink_to(run_b / "bench" / "benchmark_insights.md")  # output link from run A into run B
-    assert set(managed_run_dirs(link)) == {run_a.resolve(), run_b.resolve()}
-    ready, release = multiprocessing.Event(), multiprocessing.Event()
-    holder = multiprocessing.get_context("fork").Process(target=_hold_lock, args=(str(run_b), ready, release))
-    holder.start()
-    try:
-        assert ready.wait(10)  # run B's diagnostics hold its lock
-        monkeypatch.setattr(benchmark_insights, "collect_benchmark_runs", lambda root: {})
-        monkeypatch.setattr(benchmark_insights, "benchmark_report", lambda root, runs: "from run A")
-        monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run_a / "bench"), "--output", str(link)])
-        with pytest.raises(SystemExit, match="busy"):
-            benchmark_insights.main()
-        assert (run_b / "bench" / "benchmark_insights.md").read_text() == "full report"
-    finally:
-        release.set()
-        holder.join(10)
-
-
 def test_generated_report_files_are_never_written_through_a_link(tmp_path):
     from skill_uplift.runlock import UnlockedWrite, run_lock, write_report_file
 
@@ -519,20 +439,14 @@ def test_generated_report_files_are_never_written_through_a_link(tmp_path):
     assert (run_b / "bench" / "benchmark_insights.md").read_text() == "full report"  # B untouched either way
 
 
-def test_no_writer_may_replace_a_lock_file(tmp_path, monkeypatch):
-    from skill_uplift.analysis.harness.reports import benchmark_insights
+def test_no_writer_may_replace_a_lock_file(tmp_path):
     from skill_uplift.runlock import LOCK_FILE, UnlockedWrite, write_report_file
 
-    run_a, run_b = _managed_run(tmp_path / "a"), _managed_run(tmp_path / "b")
+    run_b = _managed_run(tmp_path / "b")
     lock_b = run_b / LOCK_FILE
     lock_b.write_text("running claude diagnostics, pid 1")
     with pytest.raises(UnlockedWrite, match="reserved"):
         write_report_file(lock_b, "export")
-    monkeypatch.setattr(benchmark_insights, "collect_benchmark_runs", lambda root: {})
-    monkeypatch.setattr(benchmark_insights, "benchmark_report", lambda root, runs: "export")
-    monkeypatch.setattr("sys.argv", ["benchmark_insights", str(run_a / "bench"), "--output", str(lock_b)])
-    with pytest.raises(UnlockedWrite, match="reserved"):
-        benchmark_insights.main()
     assert lock_b.read_text() == "running claude diagnostics, pid 1"
 
 

@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import argparse
 import html  # noqa: F401
 import json  # noqa: F401
 import logging
@@ -105,14 +104,13 @@ from .insights._metrics import benchmark_outcome, run_quality_issues, run_result
 # (production + the test suite, public and private names) keeps working unchanged. Each
 # ``insights`` submodule declares ``__all__``; the star imports re-export that surface.
 from .insights._plugin_view import *  # noqa: F401,F403
-from .insights._plugin_view import _as_run_evidence, _report_context, _result_term, _section_copy
+from .insights._plugin_view import _as_run_evidence, _report_context, _section_copy
 from .insights._sections import *  # noqa: F401,F403
 from .insights._sections import (
     activity_insights_table,
     event_mix_table,
     failure_analysis_section,
     fl_algorithm_summary,
-    job_execution_summary,
     job_run_status_section,
     missing_result_metrics_section,
     outcome_details_table,
@@ -125,18 +123,12 @@ from .insights._structure import (
     artifact_summary,
     output_changes_table,
     run_host_os_display,
-    run_identity_summary,
     run_identity_table,
-    source_input_protection_display,
     structure_correctness_table,
     structure_trees_section,
 )
 from .insights._why import *  # noqa: F401,F403
 from .insights._why import cost_comparison_section, why_section
-
-# skill-uplift: writes into a run's RUN/bench/ hold that run's lock, so they never
-# interleave with a rebuild or agent-driven diagnostics (skill_uplift.runlock).
-from skill_uplift.runlock import report_lock as _report_lock  # noqa: E402
 
 
 
@@ -926,21 +918,3 @@ def benchmark_report(root: Path, runs: dict[str, RunEvidence | dict[str, Any]]) 
     from skill_uplift.diagnostics import attempt_diagnostics_section
 
     return "\n".join(lines) + "\n" + attempt_diagnostics_section(Path(root))
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--output", type=Path)
-    args = parser.parse_args()
-    output = args.output or args.root / "benchmark_insights.md"
-    # skill-uplift: hold the source run's lock while collecting and writing, so a
-    # rebuild cannot change the evidence in between; and the destination run's
-    # lock when --output writes into another run's report.
-    from skill_uplift.runlock import command_lock, write_report_file
-
-    # Every run the source or the output can reach (a linked output included).
-    with command_lock([args.root, output], "writing benchmark_insights.md"):
-        runs = collect_benchmark_runs(args.root)
-        write_report_file(output, benchmark_report(args.root, runs))
-        print(output)

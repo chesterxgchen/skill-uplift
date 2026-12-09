@@ -57,25 +57,6 @@ EVALUATION_CRITERIA_KEY = "evaluation_criteria"
 PROFILE_METADATA_SCHEMA_VERSION = 1
 
 
-def build_profile_metadata_block(sdk: Any) -> dict[str, Any]:
-    """Build the §4.3 identity block for an SDK profile (single source of truth).
-
-    ``sdk.name`` is the profile's declared name for both built-in adapters and
-    custom ``--sdk-profile`` YAMLs (never the file path), so a captured result
-    stays resolvable elsewhere. ``benchmark_profile_id`` and ``report_plugin_id``
-    are distinct keys (they may diverge once a report_plugin YAML field lands) but
-    both default to ``sdk.name`` today.
-    """
-
-    return {
-        "schema_version": PROFILE_METADATA_SCHEMA_VERSION,
-        "sdk_name": sdk.name,
-        "benchmark_profile_id": sdk.name,
-        "report_plugin_id": sdk.name,
-        "capture_spec_version": "1",
-    }
-
-
 def write_root_descriptor(
     result_root: Path,
     metadata: Mapping[str, Any],
@@ -110,20 +91,6 @@ def write_root_descriptor(
         return False
     write_json(result_root / ROOT_DESCRIPTOR_FILENAME, block)
     return True
-
-
-def clear_root_descriptor(result_root: str | Path) -> None:
-    """Remove a leftover root descriptor before a fresh run anchors its own.
-
-    A reused result root can still hold the previous run's descriptor. Fresh
-    runs must start from a clean anchor: if the current images yield no §4.3
-    block (legacy image, docker failure), the run must become unverifiable
-    rather than inherit the STALE criteria/plugin anchor — and the mount
-    fallback's ``overwrite=False`` must not mistake the stale file for a
-    descriptor anchored during this run.
-    """
-
-    (Path(result_root) / ROOT_DESCRIPTOR_FILENAME).unlink(missing_ok=True)
 
 
 def read_evaluation_criteria(result_root: str | Path) -> dict[str, Any]:

@@ -73,41 +73,6 @@ def test_agent_config_rejects_file_arg_without_prompt_file_placeholder(tmp_path)
         raise AssertionError("file_arg prompt delivery must include the prompt file in argv")
 
 
-def test_codex_adapter_launch_spec_uses_prompt_file_without_prompt_text(tmp_path):
-    from skill_uplift.analysis.harness.agents.base import AgentLaunchContext
-    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
-
-    result_dir = tmp_path / "results"
-    workspace_dir = tmp_path / "workspace"
-    prompt_file = tmp_path / "prompt.txt"
-    result_dir.mkdir()
-    workspace_dir.mkdir()
-    prompt_file.write_text("Convert this job. Do not leak prompt text into argv.\n", encoding="utf-8")
-    config = AgentLaunchContext(
-        model="test-model",
-        model_was_explicit=True,
-        result_dir=result_dir,
-        workspace_dir=workspace_dir,
-        prompt_file=prompt_file,
-        events_dest=result_dir / "agent_events.jsonl",
-        stderr_dest=result_dir / "agent_stderr.txt",
-        final_message_dest=result_dir / "agent_last_message.txt",
-    )
-
-    spec = load_agent_adapter("codex").launch_spec(config)
-
-    rendered_argv = " ".join(spec.argv)
-    assert spec.prompt_file == prompt_file
-    assert spec.prompt_input_mode == "stdin"
-    assert spec.final_message_dest == result_dir / "agent_last_message.txt"
-    assert "{prompt_text}" not in rendered_argv
-    assert "Convert this job" not in rendered_argv
-    assert spec.argv[-1] == "-"
-    assert spec.argv[-3:] == ["-m", "test-model", "-"]
-    assert "--dangerously-bypass-approvals-and-sandbox" in spec.sandbox_flags
-    assert spec.bypass_reason
-
-
 def test_codex_adapter_runtime_env_sets_generic_agent_model_and_home(tmp_path):
     from types import SimpleNamespace
 
@@ -125,37 +90,5 @@ def test_codex_adapter_runtime_env_sets_generic_agent_model_and_home(tmp_path):
     assert env["BENCHMARK_AGENT"] == "codex"
     assert env["BENCHMARK_AGENT_MODEL"] == "test-model"
     assert env["CODEX_HOME"] == "/workspace/.codex"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
