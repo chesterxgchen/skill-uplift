@@ -169,3 +169,26 @@ def test_setup_inputs_join_the_starting_project(tmp_path: Path):
     assert (scratch / "before" / "data" / "valid.csv").is_file()
     assert not (scratch / "after" / "data" / "valid.csv").exists()  # the agent deleted it
     assert not (tmp_path / "escape.csv").exists()
+
+
+def test_setup_inputs_fill_in_across_trials(tmp_path: Path):
+    """A trial that saved only some setup inputs does not hide another trial's copies."""
+    from skill_uplift.adapters.bench import restore_setup_inputs
+
+    rels = ["source/data/train.csv", "source/data/valid.csv"]
+    trials = []
+    for name, saved in (("incomplete", rels[:1]), ("complete", rels)):
+        trial = tmp_path / name
+        (trial / "verifier").mkdir(parents=True)
+        (trial / "verifier" / "checks.json").write_text(json.dumps({"setup_outputs": rels}))
+        for rel in saved:
+            path = trial / "verifier" / "evidence" / "setup" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{name}\n")
+        trials.append(trial)
+    project = tmp_path / "job_input"
+    project.mkdir()
+    for trial in trials:
+        restore_setup_inputs(trial, [project])
+    assert (project / "data" / "train.csv").read_text() == "incomplete\n"  # first copy kept
+    assert (project / "data" / "valid.csv").read_text() == "complete\n"  # filled in
