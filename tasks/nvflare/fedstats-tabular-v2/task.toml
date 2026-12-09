@@ -8,6 +8,8 @@ description = "Federated statistics over 3 sites of headered patient CSV data sp
 # Each file is a dataset; the verifier accepts pooled statistics or per-dataset
 # statistics named by file (train, valid) or a fixed alias (training; validation, val).
 source = "./source"
+# The CSVs are generated at image build (seeded, so every run sees the same data).
+setup = "python /opt/task/generate_tabular_data.py --rows 9000,7000,4000 --split train=0.8,valid=0.2"
 
 [checks]
 kind = "tabular"
