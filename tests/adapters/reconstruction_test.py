@@ -151,3 +151,21 @@ def test_overall_reward_decides_the_gate(tmp_path: Path):
     assert _critical_failures(_gate(tmp_path, {"reward": 1, "a": 0})) == []
     # Without an overall reward, each component must pass.
     assert _critical_failures(_gate(tmp_path, {"a": 1, "b": 0})) == ["skill_uplift.b"]
+
+
+def test_setup_inputs_join_the_starting_project(tmp_path: Path):
+    """Data a task's setup generated at image build is part of every view of the project."""
+    task, trial = _trial(tmp_path, {"deleted": ["source/data/valid.csv"]}, {})
+    checks = json.loads((trial / "verifier" / "checks.json").read_text())
+    checks["setup_outputs"] = ["source/data/train.csv", "source/data/valid.csv", "source/../../escape.csv"]
+    (trial / "verifier" / "checks.json").write_text(json.dumps(checks))
+    for name in ("train.csv", "valid.csv"):
+        path = trial / "verifier" / "evidence" / "setup" / "source" / "data" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{name}\n")
+    scratch = _reconstruct(tmp_path, task, trial)
+    for view in ("before", "after", "input_after"):
+        assert (scratch / view / "data" / "train.csv").read_text() == "train.csv\n"
+    assert (scratch / "before" / "data" / "valid.csv").is_file()
+    assert not (scratch / "after" / "data" / "valid.csv").exists()  # the agent deleted it
+    assert not (tmp_path / "escape.csv").exists()
