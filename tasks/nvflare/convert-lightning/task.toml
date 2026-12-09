@@ -5,7 +5,8 @@ description = "Convert the AMES PyTorch Lightning project to an NVFLARE FedAvg j
 
 # Starting project: the AMES PyTorch Lightning project with its data (flare_test/ames-lightning).
 source = "./source"
-setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu"
+# The AMES data is downloaded at image build, not stored (see download_ames.sh).
+setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu && bash /opt/task/download_ames.sh"
 
 [checks]
 sites = 3

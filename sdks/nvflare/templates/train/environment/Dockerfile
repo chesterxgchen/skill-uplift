@@ -63,6 +63,8 @@ ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.t
 
 # The task's setup command (e.g. a data generator), run in the project folder
 # before the baseline manifest so its output counts as the starting state.
+# Data fetcher a task's setup may call (the AMES projects).
+COPY download_ames.sh /opt/task/download_ames.sh
 COPY task_setup.sh /opt/task/setup.sh
 RUN cd /workspace/source && bash /opt/task/setup.sh
 
