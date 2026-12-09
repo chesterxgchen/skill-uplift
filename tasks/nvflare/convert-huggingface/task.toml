@@ -3,10 +3,15 @@
 sdk = "nvflare"
 description = "Convert the SST-2 Hugging Face Trainer project to an NVFLARE FedAvg job and simulate 3 sites for 3 rounds."
 
-# Starting project: the SST-2 Hugging Face project with its prepared data (flare_test/hf);
-# requirements.txt is installed at image build. Downloads a small public model
+# Starting project: the SST-2 Hugging Face project (flare_test/hf); requirements.txt
+# is installed at image build. Downloads a small public model
 # (google/bert_uncased_L-2_H-128_A-2), so it needs internet.
 source = "./source"
+# The data is prepared at image build, not stored: the project's own prepare_data.py
+# takes a seeded, balanced SST-2 subset. The Hugging Face download is kept in the
+# build cache (/var/cache/task-data, see the train Dockerfile) and reused.
+# HF_HOME keeps the raw download there too, so it is not left in the image.
+setup = "HF_HOME=/var/cache/task-data/huggingface python prepare_data.py"
 
 [checks]
 sites = 3
