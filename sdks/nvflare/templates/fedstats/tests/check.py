@@ -5,8 +5,9 @@ Scores the run against ground truth computed from the task's own data:
 - source_unmodified: every file present before the agent ran (including the
   generated data) is unchanged, so the ground truth below is the right one.
 - job_generated: the agent created an NVFLARE job definition: a Python file
-  that imports nvflare and builds a FedJob or a recipe. job.py is the
-  convention; another file name is not a failure here.
+  that imports nvflare and builds a FedJob or a recipe, or a job folder
+  (meta.json with config_fed_server.json or config_fed_client.json below it).
+  job.py is the convention; another form is not a failure here.
 - file_conventions: in the with_skills arm (skills present under
   /runtime/skills, where Harbor injects them), the run created the files the
   skills use: client.py and job.py, with job.py defining the job. Not enforced
@@ -539,12 +540,23 @@ def setup_outputs() -> list[str]:
     return sorted(str(p.relative_to(SETUP_INPUTS)) for p in SETUP_INPUTS.rglob("*") if p.is_file())
 
 
+JOB_CONFIGS = {"config_fed_server.json", "config_fed_client.json"}
+
+
+def _job_folders(created: list[str]) -> list[str]:
+    """Created NVFLARE job folders: a meta.json with server or client app
+    configs below it (exported by a job API or written by hand)."""
+    configs = [Path(rel) for rel in created if Path(rel).name in JOB_CONFIGS]
+    roots = [Path(rel).parent for rel in created if Path(rel).name == "meta.json"]
+    return sorted(str(root) + "/" for root in roots if any(root in c.parents for c in configs))
+
+
 def main() -> None:
     kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
     setup = setup_outputs()
-    job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)]
+    job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)] + _job_folders(delta["created"])
     truth = tabular_truth() if kind == "tabular" else image_truth()
     outputs = find_stats_outputs()
 
