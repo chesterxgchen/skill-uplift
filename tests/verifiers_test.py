@@ -678,3 +678,15 @@ def test_a_project_skill_alone_does_not_enforce_skill_file_names(train, tmp_path
     (tmp_path / "skills" / "nvflare-convert-pytorch").mkdir()
     (tmp_path / "skills" / "nvflare-convert-pytorch" / "SKILL.md").write_text("")
     assert train.file_conventions(["source/fl_job.py"], ["source/fl_job.py"])["enforced"] is True
+
+
+@pytest.mark.parametrize(("sdk_skills", "enforced"), [((), False), (None, True)])
+def test_only_a_missing_sdk_skill_list_falls_back_to_any_installed_skill(
+    train, tmp_path, monkeypatch, sdk_skills, enforced
+):
+    # An empty list means no SDK skills are under test; None is an older run without the list.
+    (tmp_path / "skills" / "project-helper").mkdir(parents=True)
+    (tmp_path / "skills" / "project-helper" / "SKILL.md").write_text("")
+    monkeypatch.setattr(train, "INJECTED_SKILLS", tmp_path / "skills")
+    monkeypatch.setattr(train, "SDK_SKILLS", sdk_skills)
+    assert train.file_conventions(["source/fl_job.py"], ["source/fl_job.py"])["enforced"] is enforced

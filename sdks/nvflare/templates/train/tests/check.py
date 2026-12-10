@@ -58,15 +58,16 @@ _RUNTIME_PATH = Path("/tests/runtime.json")
 _RUNTIME = json.loads(_RUNTIME_PATH.read_text()) if _RUNTIME_PATH.is_file() else {}
 INJECTED_SKILLS = Path(_RUNTIME.get("skills_dir") or "/runtime/skills")
 # The SDK skills under test; Harbor uploads them only in the with_skills arm.
-SDK_SKILLS = tuple(_RUNTIME.get("sdk_skills") or ())
+# None when runtime.json predates the list (older runs).
+SDK_SKILLS = tuple(_RUNTIME["sdk_skills"]) if "sdk_skills" in _RUNTIME else None
 
 
 def _skills_injected() -> bool:
     """True in the with_skills arm: an SDK skill under test is installed.
-    Without a recorded list (older runs), any installed skill counts."""
-    if SDK_SKILLS:
-        return any((INJECTED_SKILLS / name / "SKILL.md").is_file() for name in SDK_SKILLS)
-    return any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    Only without a recorded list (older runs) does any installed skill count."""
+    if SDK_SKILLS is None:
+        return any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    return any((INJECTED_SKILLS / name / "SKILL.md").is_file() for name in SDK_SKILLS)
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
