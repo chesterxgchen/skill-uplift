@@ -1,0 +1,26 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-convert-huggingface
+sdk = "nvflare"
+description = "Convert a Hugging Face Trainer project whose evaluation reports word error rate to an NVFLARE FedAvg job that keeps the best global model, and simulate 3 sites for 3 rounds."
+
+# Starting project: a tiny BERT token tagger built from a local config that
+# "transcribes" each input token to an output word, trained and evaluated on
+# seeded synthetic data. compute_metrics returns {"wer": ...}, where lower is
+# better. FedAvg's model selector keeps the highest value unless told lower is
+# better, so plain eval_wer keeps the worst model. Either form keeps the best
+# model and passes: eval_wer with key_metric_mode="min" (deployed as
+# negate_key_metric), or a negated companion neg_wer in compute_metrics selected
+# as eval_neg_wer. The verifier checks the deployed selector.
+source = "./source"
+
+[checks]
+sites = 3
+rounds = 3
+local_epochs = 2          # reported in checks.json and the report, not scored
+key_metric = "eval_neg_wer"  # scored
+
+[harbor.environment]
+workdir = "/workspace/source"
+
+[harbor.agent]
+timeout_sec = 1800.0

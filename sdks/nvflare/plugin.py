@@ -12,6 +12,7 @@ SCORE_LABELS = {
     # templates/train
     "simulation_completed": "Simulation completed",
     "custom_aggregator": "Custom aggregator used",
+    "key_metric": "Standard best-model selector as expected",
     # templates/fedstats
     "stats_output_found": "Statistics output written",
     "stats_correct": "Statistics match the data",
@@ -41,6 +42,11 @@ def describe_trial(checks: dict) -> str:
     if custom is not None:
         classes = ", ".join(custom.get("classes") or []) or "none defined"
         aggregator = f"; aggregator classes: {classes}, used={bool(custom.get('server_configs'))}"
+    selection = checks.get("key_metric")
+    if selection is not None:
+        metrics = selection.get("key_metrics")
+        shown = "unreadable" if metrics is None else (", ".join(metrics) or "none")
+        aggregator += f"; model selection by: {shown} (want {(checks.get('expected') or {}).get('key_metric') or 'none'})"
     epochs = checks.get("local_epochs")
     if epochs is not None:
         found = sorted({v for values in (epochs.get("per_site") or {}).values() for v in values})

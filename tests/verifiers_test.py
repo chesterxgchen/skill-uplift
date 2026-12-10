@@ -690,3 +690,123 @@ def test_only_a_missing_sdk_skill_list_falls_back_to_any_installed_skill(
     monkeypatch.setattr(train, "INJECTED_SKILLS", tmp_path / "skills")
     monkeypatch.setattr(train, "SDK_SKILLS", sdk_skills)
     assert train.file_conventions(["source/fl_job.py"], ["source/fl_job.py"])["enforced"] is enforced
+
+
+@pytest.mark.parametrize(
+    "components, expected, ok",
+    [
+        ([{"id": "agg", "path": "x.Agg"}], "", True),  # train-only: no selector
+        ([{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": {"key_metric": "accuracy"}}], "", False),
+        ([{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": {"key_metric": "eval_neg_loss"}}], "eval_neg_loss", True),
+        ([{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": {"key_metric": "accuracy"}}], "eval_neg_loss", False),
+    ],
+)
+def test_key_metric_selection(train, tmp_path, components, expected, ok):
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": components})
+    assert train.selection_matches(train.model_selection(sim), expected) is ok
+
+
+def test_key_metric_unreadable_config_fails(train, tmp_path):
+    sim = tmp_path / "sim"
+    path = sim / "server" / "simulate_job" / "app_server" / "config" / "config_fed_server.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    assert train.selection_matches(train.model_selection(sim), "") is False
+
+
+@pytest.mark.parametrize(
+    "args, expected, ok",
+    [
+        ({"key_metric": "eval_wer", "negate_key_metric": True}, "eval_neg_wer", True),  # key_metric_mode="min"
+        ({"key_metric": "eval_loss", "negate_key_metric": True}, "eval_neg_loss", True),
+        ({"key_metric": "eval_wer"}, "eval_neg_wer", False),  # raw WER, higher kept: the worst model
+        ({"key_metric": "eval_wer", "negate_key_metric": False}, "eval_neg_wer", False),
+        ({"key_metric": "eval_neg_wer", "negate_key_metric": True}, "eval_neg_wer", False),  # double negation
+        ({"key_metric": "eval_wer", "negate_key_metric": True}, "", False),
+    ],
+)
+def test_key_metric_direction(train, tmp_path, args, expected, ok):
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": [{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": args}]})
+    assert train.selection_matches(train.model_selection(sim), expected) is ok
+
+
+SELECTOR = "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector"
+
+
+@pytest.mark.parametrize(
+    "components, expected, ok",
+    [
+        ([{"id": "model_selector", "path": SELECTOR, "args": {}}], "", False),  # default val_accuracy: enabled
+        ([{"id": "model_selector", "path": SELECTOR, "args": {}}], "val_accuracy", True),
+        ([{"id": "model_selector", "name": "IntimeModelSelector"}], "val_accuracy", True),  # built-in by name
+        ([{"id": "other", "path": "my.Widget", "args": {"key_metric": "eval_neg_loss"}}], "eval_neg_loss", False),
+        ([{"id": "other", "path": "my.Widget", "args": {"key_metric": "eval_neg_loss"}}], "", True),
+    ],
+)
+def test_selector_detection(train, tmp_path, components, expected, ok):
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": components})
+    assert train.selection_matches(train.model_selection(sim), expected) is ok
+
+
+def _summary(sim, summary):
+    path = sim / "server" / "simulate_job" / "metrics" / "metrics_summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(summary if isinstance(summary, str) else json.dumps(summary))
+
+
+@pytest.mark.parametrize(
+    "configured, summary, expected, ok",
+    [
+        # the selection the server recorded is the one graded
+        (["eval_neg_loss"], {"key_metric": {"name": "eval_neg_loss", "mode": "max"}, "best_round": 1}, "eval_neg_loss", True),
+        (["-eval_wer"], {"key_metric": {"name": "eval_wer", "mode": "min"}, "best_round": 2}, "eval_neg_wer", True),
+        # both selectors configured, but the recorded selection maximized raw eval_loss
+        (["eval_neg_loss", "eval_loss"], {"key_metric": {"name": "eval_loss", "mode": "max"}, "best_round": 1}, "eval_neg_loss", False),
+        # configured, but the metric never reached the server: nothing selected
+        (["eval_neg_loss"], {"status": "complete"}, "eval_neg_loss", False),
+        (["eval_neg_loss"], None, "eval_neg_loss", False),
+        (["eval_neg_loss"], "{not json", "eval_neg_loss", False),
+        ([], None, "", True),
+    ],
+)
+def test_selection_is_graded_on_the_recorded_choice(train, tmp_path, configured, summary, expected, ok):
+    sim = tmp_path / "sim"
+    (sim / "server").mkdir(parents=True)
+    if summary is not None:
+        _summary(sim, summary)
+    selection = {"key_metrics": configured, "recorded": train.recorded_selection(sim)}
+    assert train.selection_passes(selection, expected) is ok
+
+
+@pytest.mark.parametrize(
+    "configured, best_rounds, ok",
+    [
+        (["-eval_loss"], [1], True),  # FedJob without the metrics writer, one selector that selected
+        (["-eval_loss"], [], False),  # nothing shows a model was selected
+        (["-eval_loss", "eval_loss"], [1], False),  # two selectors: the log line cannot say which chose
+    ],
+)
+def test_selection_without_metrics_summary(train, tmp_path, configured, best_rounds, ok):
+    sim = tmp_path / "sim"
+    (sim / "server").mkdir(parents=True)
+    selection = {"key_metrics": configured, "recorded": train.recorded_selection(sim), "best_model_rounds": best_rounds}
+    assert train.selection_passes(selection, "eval_neg_loss") is ok
+
+
+def test_summary_without_selection_is_not_rescued_by_log_lines(train, tmp_path):
+    sim = tmp_path / "sim"
+    _summary(sim, {"status": "complete"})
+    selection = {"key_metrics": ["eval_neg_loss"], "recorded": train.recorded_selection(sim), "best_model_rounds": [1]}
+    assert train.selection_passes(selection, "eval_neg_loss") is False
+
+
+def test_best_rounds_come_from_one_attempt(train):
+    log = (
+        "Start FedAvg.\nRound 0 started.\nnew best validation metric at round 0: 1\n"
+        "Start FedAvg.\nRound 0 started.\nFinished FedAvg.\n"
+    )
+    first, second = train.fedavg_attempts(log)
+    assert first["best_model_rounds"] == [0] and second["best_model_rounds"] == []
