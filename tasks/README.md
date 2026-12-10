@@ -88,7 +88,7 @@ to select the headerless criteria. For an ad hoc pair, pass
 3. Point `source` at the starting project.
 4. Run it once with no agent to check the setup:
    `bin/run.sh tasks/<sdk>/<task> --agent nop`
-5. Run it for real: `bin/run.sh tasks/<sdk>/<task> --agent claude --attempts 3`.
+5. Run it for real: `bin/run.sh tasks/<sdk>/<task> --agent claude` (3 attempts per arm by default).
 
 To try a prompt without creating a task, use
 `bin/run.sh pair --sdk <sdk> --prompt FILE JOB_DIR`.
