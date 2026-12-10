@@ -30,7 +30,8 @@ Scores the run and snapshots evidence for the skill-uplift report:
   min/max mode, best round) used that metric in that direction, so a metric
   that never reaches the server, or a second selector on another metric, fails.
   Without a summary (the metrics writer is optional), exactly one selector and
-  a saved best checkpoint (best_FL_global_model.pt) are required instead. With
+  its "new best validation metric at round N" log line in the graded attempt
+  are required instead (independent of the persistor and its file names). With
   key_metric = "", no IntimeModelSelector is deployed, i.e. model selection is
   disabled. Other components are ignored whatever their arguments. A negated companion name (eval_neg_wer) is
   also met by the source metric with negate_key_metric set (eval_wer with
@@ -134,6 +135,8 @@ def find_simulations() -> list[dict]:
 
 
 _ROUND_STARTED = re.compile(r"Round (\d+) started\.")
+# Logged by IntimeModelSelector each time a round's global model becomes the best.
+_NEW_BEST = re.compile(r"new best validation metric at round (\d+)")
 
 
 def fedavg_attempts(text: str) -> list[dict]:
@@ -152,10 +155,13 @@ def fedavg_attempts(text: str) -> list[dict]:
             round_match and round_match.group(1) == "0" and current is not None and current["rounds"]
         )
         if starts or current is None:
-            current = {"rounds": set(), "finished": False, "errors": 0}
+            current = {"rounds": set(), "finished": False, "errors": 0, "best_rounds": set()}
             attempts.append(current)
         if round_match:
             current["rounds"].add(int(round_match.group(1)))
+        best_match = _NEW_BEST.search(line)
+        if best_match:
+            current["best_rounds"].add(int(best_match.group(1)))
         if "Finished FedAvg." in line:
             current["finished"] = True
         if re.search(r"\bERROR\b|Traceback", line):
@@ -165,6 +171,7 @@ def fedavg_attempts(text: str) -> list[dict]:
             "rounds_started": sorted(a["rounds"]),
             "finished_fedavg": a["finished"],
             "errors": a["errors"],
+            "best_model_rounds": sorted(a["best_rounds"]),
             "completed": a["finished"] and len(a["rounds"]) >= EXPECTED_ROUNDS,
         }
         for a in attempts
@@ -188,6 +195,7 @@ def summarize_simulation(sim_root: Path) -> dict:
         "rounds_started": best["rounds_started"] if best else [],
         "finished_fedavg": bool(best and best["finished_fedavg"]),
         "server_errors": best["errors"] if best else 0,
+        "best_model_rounds": best["best_model_rounds"] if best else [],
         "completed": bool(best and best["completed"]),
     }
 
@@ -340,16 +348,7 @@ def recorded_selection(sim_root: Path) -> dict:
     """The best-model selection the server recorded in metrics_summary.json
     (written by NVFLARE's MetricsArtifactWriter from the selector's own
     report): the metric, "-"-prefixed when minimized, and the best round.
-    selected is None when nothing was selected or no summary exists.
-    best_checkpoint is a saved best global model (the PyTorch persistor's
-    best_FL_global_model.pt), the evidence used when no summary is written
-    (the metrics writer is optional, e.g. in a hand-built FedJob)."""
-    checkpoint = next(iter(sorted((sim_root / "server").rglob("best_FL_global_model.pt"))), None)
-    found = _recorded_summary(sim_root)
-    return {**found, "best_checkpoint": str(checkpoint) if checkpoint else None}
-
-
-def _recorded_summary(sim_root: Path) -> dict:
+    selected is None when nothing was selected or no summary exists."""
     for path in sorted((sim_root / "server").rglob("metrics_summary.json")):
         try:
             summary = json.loads(path.read_text())
@@ -373,10 +372,10 @@ def selection_passes(selection: dict, expected: str) -> bool:
         return True
     recorded = selection.get("recorded") or {}
     if recorded.get("summary") is None:
-        # No metrics writer: one configured selector (already matched above)
-        # cannot be contradicted by another, and a saved best checkpoint shows
-        # it selected a model.
-        return len(selection.get("key_metrics") or []) == 1 and bool(recorded.get("best_checkpoint"))
+        # No metrics writer (it is optional): with one configured selector,
+        # already matched above, its own "new best" log line in the graded
+        # attempt shows that it, and only it, selected a model.
+        return len(selection.get("key_metrics") or []) == 1 and bool(selection.get("best_model_rounds"))
     selected = recorded.get("selected")
     return bool(selected) and selection_matches({"key_metrics": [selected]}, expected)
 
@@ -698,6 +697,7 @@ def main() -> None:
                 result["key_metric"] = {
                     **model_selection(Path(sim["path"])),
                     "recorded": recorded_selection(Path(sim["path"])),
+                    "best_model_rounds": sim.get("best_model_rounds", []),
                 }
             if EXPECTED_LOCAL_EPOCHS is not None:
                 # Reported only: a failure here must never stop the scores being written.

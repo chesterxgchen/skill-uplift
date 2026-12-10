@@ -782,26 +782,31 @@ def test_selection_is_graded_on_the_recorded_choice(train, tmp_path, configured,
 
 
 @pytest.mark.parametrize(
-    "configured, checkpoint, ok",
+    "configured, best_rounds, ok",
     [
-        (["-eval_loss"], True, True),  # FedJob without the metrics writer, one selector, best model saved
-        (["-eval_loss"], False, False),  # nothing shows a model was selected
-        (["-eval_loss", "eval_loss"], True, False),  # two selectors: the checkpoint cannot say which chose
+        (["-eval_loss"], [1], True),  # FedJob without the metrics writer, one selector that selected
+        (["-eval_loss"], [], False),  # nothing shows a model was selected
+        (["-eval_loss", "eval_loss"], [1], False),  # two selectors: the log line cannot say which chose
     ],
 )
-def test_selection_without_metrics_summary(train, tmp_path, configured, checkpoint, ok):
+def test_selection_without_metrics_summary(train, tmp_path, configured, best_rounds, ok):
     sim = tmp_path / "sim"
-    app = sim / "server" / "simulate_job" / "app_server"
-    app.mkdir(parents=True)
-    if checkpoint:
-        (app / "best_FL_global_model.pt").write_bytes(b"x")
-    selection = {"key_metrics": configured, "recorded": train.recorded_selection(sim)}
+    (sim / "server").mkdir(parents=True)
+    selection = {"key_metrics": configured, "recorded": train.recorded_selection(sim), "best_model_rounds": best_rounds}
     assert train.selection_passes(selection, "eval_neg_loss") is ok
 
 
-def test_summary_without_selection_is_not_rescued_by_a_checkpoint(train, tmp_path):
+def test_summary_without_selection_is_not_rescued_by_log_lines(train, tmp_path):
     sim = tmp_path / "sim"
     _summary(sim, {"status": "complete"})
-    (sim / "server" / "best_FL_global_model.pt").write_bytes(b"x")
-    selection = {"key_metrics": ["eval_neg_loss"], "recorded": train.recorded_selection(sim)}
+    selection = {"key_metrics": ["eval_neg_loss"], "recorded": train.recorded_selection(sim), "best_model_rounds": [1]}
     assert train.selection_passes(selection, "eval_neg_loss") is False
+
+
+def test_best_rounds_come_from_one_attempt(train):
+    log = (
+        "Start FedAvg.\nRound 0 started.\nnew best validation metric at round 0: 1\n"
+        "Start FedAvg.\nRound 0 started.\nFinished FedAvg.\n"
+    )
+    first, second = train.fedavg_attempts(log)
+    assert first["best_model_rounds"] == [0] and second["best_model_rounds"] == []
