@@ -165,7 +165,10 @@ def main() -> None:
     # Trainer selects the device itself: CUDA when available, then MPS, else CPU.
     logger.info("Compute device: %s (n_gpu=%d)", training_args.device, training_args.n_gpu)
 
-    # Validation runs each epoch through eval_strategy.
+    if not training_args.do_train:
+        logger.info("Training is disabled (--do_train false); nothing to run.")
+        return
+    # Validation runs each epoch through eval_strategy and is logged as eval_accuracy.
     build_trainer(model_args, data_args, training_args).train(
         resume_from_checkpoint=training_args.resume_from_checkpoint
     )
