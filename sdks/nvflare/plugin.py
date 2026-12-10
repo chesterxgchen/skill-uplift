@@ -12,7 +12,7 @@ SCORE_LABELS = {
     # templates/train
     "simulation_completed": "Simulation completed",
     "custom_aggregator": "Custom aggregator used",
-    "key_metric": "Best-model metric as expected",
+    "key_metric": "Standard best-model selector as expected",
     # templates/fedstats
     "stats_output_found": "Statistics output written",
     "stats_correct": "Statistics match the data",
