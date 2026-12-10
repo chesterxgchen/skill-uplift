@@ -711,3 +711,20 @@ def test_a_run_inside_another_runs_report_cannot_be_locked(tmp_path):
     assert not (nested / ".skill-uplift.lock").exists()
     with run_lock(outer, "rebuild"):  # the enclosing run is unaffected
         pass
+
+
+@pytest.mark.parametrize(
+    "exception, kind",
+    [
+        ("AgentTimeoutError", "agent"),
+        ("NonZeroAgentExitCodeError", "agent"),
+        ("AgentSetupTimeoutError", "infrastructure"),  # installing the agent CLI, before it runs
+        ("DockerBuildError", "infrastructure"),
+        ("ValueError", "other"),
+        (None, None),
+    ],
+)
+def test_failure_kind(exception, kind):
+    from skill_uplift.report import failure_kind
+
+    assert failure_kind(exception) == kind
