@@ -9,7 +9,8 @@ Harbor task inside the run folder:
     ├── instruction.md       the prompt, verbatim, then the unattended-install authorization
     ├── environment/         template environment/ + sdk/ (wheels, lock.json) + source/
     │                        + task_setup.sh (the input's setup command, run at image build)
-    ├── tests/               template tests/ + task_checks.json (+ the input's tests/ as tests/task/)
+    ├── tests/               template tests/ + task_checks.json + runtime.json (Harbor's skills_dir)
+    │                        (+ the input's tests/ as tests/task/)
     └── solution/            the input's reference solution, if any (run by --agent oracle)
     <run>/skills/            the skills given to the with_skills arm (profile exclusions applied)
 
@@ -33,6 +34,8 @@ from pathlib import Path
 from skill_uplift.analysis.harness.scenario_prompt import UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION
 from skill_uplift.sdk import CACHE_DIR, ROOT, SDKS_DIR, load_profile, prepare
 
+# Harbor's environment.skills_dir default.
+HARBOR_DEFAULT_SKILLS_DIR = "/runtime/skills"
 COPY_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".venv", "*.pyc", ".DS_Store", ".ipynb_checkpoints")
 
 # A starting project is baked into the image and given to the agent, and with a
@@ -377,6 +380,9 @@ def materialize(
     (out / "tests").mkdir(exist_ok=True)
     checks_path = out / "tests" / "task_checks.json"
     checks_path.write_text(json.dumps(checks, indent=2) + "\n")
+    # Where Harbor uploads --skill skills, so the verifier can tell the arms apart.
+    skills_dir = config.get("environment", {}).get("skills_dir") or HARBOR_DEFAULT_SKILLS_DIR
+    (out / "tests" / "runtime.json").write_text(json.dumps({"skills_dir": skills_dir}, indent=2) + "\n")
     if task.tests_dir:
         shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=COPY_IGNORE)
     if task.solution_dir:

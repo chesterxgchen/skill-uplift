@@ -52,7 +52,11 @@ CUSTOM_AGGREGATOR = bool(_CONFIG.get("custom_aggregator", False))
 EXPECTED_LOCAL_EPOCHS = float(_CONFIG["local_epochs"]) if "local_epochs" in _CONFIG else None
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
-INJECTED_SKILLS = Path("/runtime/skills")
+# Where Harbor uploads --skill skills, only in the with_skills arm: the task's
+# environment.skills_dir, recorded in /tests/runtime.json (Harbor's default otherwise).
+_RUNTIME_PATH = Path("/tests/runtime.json")
+_RUNTIME = json.loads(_RUNTIME_PATH.read_text()) if _RUNTIME_PATH.is_file() else {}
+INJECTED_SKILLS = Path(_RUNTIME.get("skills_dir") or "/runtime/skills")
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
