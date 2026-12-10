@@ -615,3 +615,23 @@ def test_missing_setup_input_does_not_stop_the_train_verdict(tmp_path, monkeypat
     monkeypatch.setattr(train, "WORKSPACE", tmp_path / "workspace")
     train.copy_evidence({"created": ["source/gone.py"], "modified": []}, [], ["source/data/train.csv"])
     assert not (tmp_path / "evidence" / "setup").exists()
+
+
+@pytest.mark.parametrize(
+    "created, folders",
+    [
+        # Hand-written or exported job folder, as baseline runs produce.
+        (["source/stats_job/meta.json", "source/stats_job/app/config/config_fed_server.json"], ["source/stats_job/"]),
+        (
+            ["source/out/job/meta.json", "source/out/job/app_site-1/config/config_fed_client.json"],
+            ["source/out/job/"],
+        ),
+        # A meta.json with no app config, or configs with no meta.json, is not a job.
+        (["source/notes/meta.json"], []),
+        (["source/app/config/config_fed_server.json"], []),
+        # Configs beside, not below, another folder's meta.json.
+        (["source/a/meta.json", "source/b/config/config_fed_server.json"], []),
+    ],
+)
+def test_job_folders_count_as_generated_jobs(fedstats, created, folders):
+    assert fedstats._job_folders(created) == folders
