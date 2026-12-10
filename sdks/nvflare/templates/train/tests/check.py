@@ -23,10 +23,16 @@ Scores the run and snapshots evidence for the skill-uplift report:
   epoch-named settings in its client configuration; if none are set there,
   the default of the epoch argument in the training script it runs).
 
-custom_aggregator and local_epochs are graded on one completed simulation
-that passes both (else the one passing more), never combined across runs.
+- key_metric (only with key_metric = "name"): the completed simulation's server
+  configuration selects the best global model by that metric: a component
+  (FedAvg recipes add IntimeModelSelector as model_selector) whose key_metric
+  argument is the name. With key_metric = "", no component selects by a metric,
+  i.e. model selection is disabled.
 
-N, the round count, custom_aggregator, and local_epochs come from /tests/task_checks.json,
+custom_aggregator, key_metric, and local_epochs are graded on one completed
+simulation that passes the most scored checks, never combined across runs.
+
+N, the round count, custom_aggregator, key_metric, and local_epochs come from /tests/task_checks.json,
 written from the task input's [checks] table (defaults: 2 sites, 2 rounds).
 
 The skills let the agent choose any runtime directory, so the simulation is
@@ -50,6 +56,8 @@ EXPECTED_SITES = tuple(f"site-{i}" for i in range(1, int(_CONFIG.get("sites", 2)
 EXPECTED_ROUNDS = int(_CONFIG.get("rounds", 2))
 CUSTOM_AGGREGATOR = bool(_CONFIG.get("custom_aggregator", False))
 EXPECTED_LOCAL_EPOCHS = float(_CONFIG["local_epochs"]) if "local_epochs" in _CONFIG else None
+# "" means model selection must be disabled; None means not checked.
+EXPECTED_KEY_METRIC = str(_CONFIG["key_metric"]) if "key_metric" in _CONFIG else None
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 # Where Harbor uploads --skill skills, only in the with_skills arm: the task's
@@ -277,6 +285,31 @@ def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
         if isinstance(config, dict) and workflow_uses(config, classes):
             found.append(str(path))
     return found
+
+
+def model_selection(sim_root: Path) -> dict:
+    """The key metrics the server configuration selects the best model by: the
+    key_metric argument of each server component. None when unreadable."""
+    for path in deployed_configs(sim_root / "server", "config_fed_server.json"):
+        try:
+            config = json.loads(path.read_text())
+        except (OSError, ValueError):
+            break
+        components = config.get("components") if isinstance(config, dict) else None
+        metrics = [
+            item["args"]["key_metric"]
+            for item in components or []
+            if isinstance(item, dict) and isinstance(item.get("args"), dict) and item["args"].get("key_metric")
+        ]
+        return {"server_config": str(path), "key_metrics": metrics}
+    return {"server_config": None, "key_metrics": None}
+
+
+def selection_matches(selection: dict, expected: str) -> bool:
+    metrics = selection.get("key_metrics")
+    if metrics is None:
+        return False
+    return not metrics if expected == "" else expected in metrics
 
 
 _EPOCH_KEYS = {
@@ -570,15 +603,17 @@ def main() -> None:
     expected = {"sites": list(EXPECTED_SITES), "rounds": EXPECTED_ROUNDS}
     classes = aggregator_classes(delta) if CUSTOM_AGGREGATOR else []
     graded = None
-    if CUSTOM_AGGREGATOR or EXPECTED_LOCAL_EPOCHS is not None:
+    if CUSTOM_AGGREGATOR or EXPECTED_KEY_METRIC is not None or EXPECTED_LOCAL_EPOCHS is not None:
         # Checks and reported facts come from ONE completed simulation: the first
-        # that passes the custom aggregator check (when enabled), else the first.
+        # that passes the most scored checks (custom aggregator, key metric).
         candidates = []
         for sim in (s for s in simulations if s["completed"]):
             result = {"simulation": sim["path"]}
             if CUSTOM_AGGREGATOR:
                 used_in = server_configs_naming(Path(sim["path"]), classes) if classes else []
                 result["custom_aggregator"] = {"classes": classes, "server_configs": used_in}
+            if EXPECTED_KEY_METRIC is not None:
+                result["key_metric"] = model_selection(Path(sim["path"]))
             if EXPECTED_LOCAL_EPOCHS is not None:
                 # Reported only: a failure here must never stop the scores being written.
                 try:
@@ -588,13 +623,19 @@ def main() -> None:
             candidates.append(result)
 
         def passed(result: dict) -> int:
-            return int(bool((result.get("custom_aggregator") or {}).get("server_configs")))
+            custom = int(bool((result.get("custom_aggregator") or {}).get("server_configs")))
+            selection = "key_metric" in result and selection_matches(result["key_metric"], EXPECTED_KEY_METRIC)
+            return custom + int(selection)
 
         graded = max(candidates, key=passed, default=None)
         if CUSTOM_AGGREGATOR:
             custom = (graded or {}).get("custom_aggregator") or {"classes": classes, "server_configs": []}
             scores["custom_aggregator"] = int(bool(custom["server_configs"]))
             expected["custom_aggregator"] = True
+        if EXPECTED_KEY_METRIC is not None:
+            selection = (graded or {}).get("key_metric") or {"server_config": None, "key_metrics": None}
+            scores["key_metric"] = int(selection_matches(selection, EXPECTED_KEY_METRIC))
+            expected["key_metric"] = EXPECTED_KEY_METRIC
         if EXPECTED_LOCAL_EPOCHS is not None:
             # Reported, not scored: reading the configuration cannot fully reproduce
             # how NVFLARE resolves the epochs a client trains with.
@@ -615,6 +656,8 @@ def main() -> None:
         checks["graded_simulation"] = graded["simulation"]
     if CUSTOM_AGGREGATOR:
         checks["custom_aggregator"] = custom
+    if EXPECTED_KEY_METRIC is not None:
+        checks["key_metric"] = selection
     if EXPECTED_LOCAL_EPOCHS is not None:
         checks["local_epochs"] = epochs
     copy_evidence(delta, simulations, setup)

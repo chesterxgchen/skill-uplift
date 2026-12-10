@@ -690,3 +690,26 @@ def test_only_a_missing_sdk_skill_list_falls_back_to_any_installed_skill(
     monkeypatch.setattr(train, "INJECTED_SKILLS", tmp_path / "skills")
     monkeypatch.setattr(train, "SDK_SKILLS", sdk_skills)
     assert train.file_conventions(["source/fl_job.py"], ["source/fl_job.py"])["enforced"] is enforced
+
+
+@pytest.mark.parametrize(
+    "components, expected, ok",
+    [
+        ([{"id": "agg", "path": "x.Agg"}], "", True),  # train-only: no selector
+        ([{"id": "model_selector", "args": {"key_metric": "accuracy"}}], "", False),
+        ([{"id": "model_selector", "args": {"key_metric": "eval_neg_loss"}}], "eval_neg_loss", True),
+        ([{"id": "model_selector", "args": {"key_metric": "accuracy"}}], "eval_neg_loss", False),
+    ],
+)
+def test_key_metric_selection(train, tmp_path, components, expected, ok):
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": components})
+    assert train.selection_matches(train.model_selection(sim), expected) is ok
+
+
+def test_key_metric_unreadable_config_fails(train, tmp_path):
+    sim = tmp_path / "sim"
+    path = sim / "server" / "simulate_job" / "app_server" / "config" / "config_fed_server.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    assert train.selection_matches(train.model_selection(sim), "") is False
