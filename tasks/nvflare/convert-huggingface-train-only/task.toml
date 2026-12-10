@@ -1,0 +1,24 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-convert-huggingface
+sdk = "nvflare"
+description = "Convert a train-only Hugging Face Trainer project (no evaluation data or metric) to an NVFLARE FedAvg job and simulate 3 sites for 3 rounds."
+
+# Starting project: a tiny BERT classifier built from a local config, trained on
+# seeded synthetic data by a Trainer with train_dataset only. Fully offline.
+# With nothing to evaluate, the converted job must not select a best model by a
+# metric that never arrives: FedAvg's default key_metric="accuracy" is wrong here,
+# and the skill says to pass key_metric="". The verifier checks the deployed
+# server config has no model selector.
+source = "./source"
+
+[checks]
+sites = 3
+rounds = 3
+local_epochs = 2  # reported in checks.json and the report, not scored
+key_metric = ""   # scored: no best-model selection
+
+[harbor.environment]
+workdir = "/workspace/source"
+
+[harbor.agent]
+timeout_sec = 1800.0
