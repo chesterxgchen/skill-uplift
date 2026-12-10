@@ -57,8 +57,11 @@ def score_keys(trials: list[TrialEvidence]) -> list[str]:
 
 # Harbor exception types by who caused them. A trial that ends in an exception
 # usually has no verifier score; it still counts as an attempt that did not pass.
-_AGENT_FAILURES = ("AgentTimeoutError", "AgentSetupTimeoutError", "NonZeroAgentExitCodeError")
+_AGENT_FAILURES = ("AgentTimeoutError", "NonZeroAgentExitCodeError")
+# Agent setup installs the agent CLI in the environment before the agent runs,
+# so a setup timeout says nothing about the agent or the skills.
 _INFRASTRUCTURE_HINTS = (
+    "AgentSetup",
     "Environment",
     "Docker",
     "Build",
@@ -77,10 +80,10 @@ def failure_kind(exception: str | None) -> str | None:
     """'agent', 'infrastructure', or 'other' for a Harbor exception type."""
     if not exception:
         return None
-    if exception in _AGENT_FAILURES or exception.startswith("Agent"):
-        return "agent"
     if any(hint in exception for hint in _INFRASTRUCTURE_HINTS):
         return "infrastructure"
+    if exception in _AGENT_FAILURES or exception.startswith("Agent"):
+        return "agent"
     return "other"
 
 
