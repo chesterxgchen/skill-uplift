@@ -6,9 +6,11 @@ description = "Convert a Hugging Face Trainer project whose evaluation reports w
 # Starting project: a tiny BERT token tagger built from a local config that
 # "transcribes" each input token to an output word, trained and evaluated on
 # seeded synthetic data. compute_metrics returns {"wer": ...}, where lower is
-# better. FedAvg's model selector keeps the highest value, so selecting eval_wer
-# keeps the worst model. The skill adds neg_wer (-wer) to compute_metrics and
-# selects eval_neg_wer. The verifier checks the deployed selector.
+# better. FedAvg's model selector keeps the highest value unless told lower is
+# better, so plain eval_wer keeps the worst model. Either form keeps the best
+# model and passes: eval_wer with key_metric_mode="min" (deployed as
+# negate_key_metric), or a negated companion neg_wer in compute_metrics selected
+# as eval_neg_wer. The verifier checks the deployed selector.
 source = "./source"
 
 [checks]

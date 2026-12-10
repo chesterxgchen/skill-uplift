@@ -713,3 +713,20 @@ def test_key_metric_unreadable_config_fails(train, tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text("{not json")
     assert train.selection_matches(train.model_selection(sim), "") is False
+
+
+@pytest.mark.parametrize(
+    "args, expected, ok",
+    [
+        ({"key_metric": "eval_wer", "negate_key_metric": True}, "eval_neg_wer", True),  # key_metric_mode="min"
+        ({"key_metric": "eval_loss", "negate_key_metric": True}, "eval_neg_loss", True),
+        ({"key_metric": "eval_wer"}, "eval_neg_wer", False),  # raw WER, higher kept: the worst model
+        ({"key_metric": "eval_wer", "negate_key_metric": False}, "eval_neg_wer", False),
+        ({"key_metric": "eval_neg_wer", "negate_key_metric": True}, "eval_neg_wer", False),  # double negation
+        ({"key_metric": "eval_wer", "negate_key_metric": True}, "", False),
+    ],
+)
+def test_key_metric_direction(train, tmp_path, args, expected, ok):
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": [{"id": "model_selector", "args": args}]})
+    assert train.selection_matches(train.model_selection(sim), expected) is ok
