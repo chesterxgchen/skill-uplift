@@ -289,7 +289,9 @@ def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
 
 def model_selection(sim_root: Path) -> dict:
     """The key metrics the server configuration selects the best model by: the
-    key_metric argument of each server component. None when unreadable."""
+    key_metric argument of each server component, prefixed with "-" when the
+    component negates it (lower is better, e.g. key_metric_mode="min").
+    None when unreadable."""
     for path in deployed_configs(sim_root / "server", "config_fed_server.json"):
         try:
             config = json.loads(path.read_text())
@@ -297,7 +299,7 @@ def model_selection(sim_root: Path) -> dict:
             break
         components = config.get("components") if isinstance(config, dict) else None
         metrics = [
-            item["args"]["key_metric"]
+            ("-" if item["args"].get("negate_key_metric") is True else "") + str(item["args"]["key_metric"])
             for item in components or []
             if isinstance(item, dict) and isinstance(item.get("args"), dict) and item["args"].get("key_metric")
         ]
@@ -305,11 +307,23 @@ def model_selection(sim_root: Path) -> dict:
     return {"server_config": None, "key_metrics": None}
 
 
+def _negated_companion(metric: str) -> str:
+    """The negated companion name for a minimized metric: -eval_wer -> eval_neg_wer."""
+    name = metric[1:]
+    return "eval_neg_" + name[len("eval_"):] if name.startswith("eval_") else "neg_" + name
+
+
 def selection_matches(selection: dict, expected: str) -> bool:
+    """"" expects no selector. A name expects a selector that keeps the highest
+    value of that metric; a negated companion (eval_neg_wer) is equally met by
+    selecting the source metric with the direction set to lower-is-better
+    (-eval_wer), since both keep the same model."""
     metrics = selection.get("key_metrics")
     if metrics is None:
         return False
-    return not metrics if expected == "" else expected in metrics
+    if expected == "":
+        return not metrics
+    return any(m == expected or (m.startswith("-") and _negated_companion(m) == expected) for m in metrics)
 
 
 _EPOCH_KEYS = {
