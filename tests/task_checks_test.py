@@ -130,7 +130,7 @@ def test_materialize_loads_validator_helpers_from_each_template(tmp_path, monkey
         assert json.loads((generated / "tests" / "task_checks.json").read_text()) == {**checks, "validated": True}
         # Runs are unattended: every prompt ends with the install authorization.
         assert (generated / "instruction.md").read_text() == f"Example\n\n{UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION}"
-        assert json.loads((generated / "tests" / "runtime.json").read_text()) == {"skills_dir": "/runtime/skills"}
+        assert json.loads((generated / "tests" / "runtime.json").read_text()) == {"skills_dir": "/runtime/skills", "sdk_skills": []}
 
 
 def test_materialize_records_a_task_configured_skills_dir_for_the_verifier(tmp_path, monkeypatch):
@@ -142,14 +142,18 @@ def test_materialize_records_a_task_configured_skills_dir_for_the_verifier(tmp_p
     monkeypatch.setattr(sdk, "SDKS_DIR", sdks)
     monkeypatch.setattr(tasks, "SDKS_DIR", sdks)
     prepared = tmp_path / "prepared"
-    (prepared / "skills").mkdir(parents=True)
+    (prepared / "skills" / "sdk-convert").mkdir(parents=True)
+    (prepared / "skills" / "sdk-convert" / "SKILL.md").write_text("")
     (prepared / "lock.json").write_text("{}")
     harbor = {"environment": {"skills_dir": "/opt/agent-skills"}}
     task = tasks.TaskInput("t", "custom", "Example", template="t", harbor=harbor)
 
     generated, _ = tasks.materialize(task, prepared, tmp_path / "run")
 
-    assert json.loads((generated / "tests" / "runtime.json").read_text()) == {"skills_dir": "/opt/agent-skills"}
+    assert json.loads((generated / "tests" / "runtime.json").read_text()) == {
+        "skills_dir": "/opt/agent-skills",
+        "sdk_skills": ["sdk-convert"],
+    }
 
 
 def test_materialize_does_not_execute_check_validator_outside_sdk_templates(tmp_path):

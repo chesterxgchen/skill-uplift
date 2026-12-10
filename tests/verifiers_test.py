@@ -666,3 +666,15 @@ def test_train_job_detection_and_file_conventions(train, tmp_path, monkeypatch, 
     train.main()
     scores = json.loads((tmp_path / "out" / "reward.json").read_text())
     assert (scores["job_generated"], scores["file_conventions"]) == (job_generated, conventions)
+
+
+def test_a_project_skill_alone_does_not_enforce_skill_file_names(train, tmp_path, monkeypatch):
+    # The baseline arm with a project skill in the skills directory, but no SDK skill.
+    (tmp_path / "skills" / "project-helper").mkdir(parents=True)
+    (tmp_path / "skills" / "project-helper" / "SKILL.md").write_text("")
+    monkeypatch.setattr(train, "INJECTED_SKILLS", tmp_path / "skills")
+    monkeypatch.setattr(train, "SDK_SKILLS", ("nvflare-convert-pytorch",))
+    assert train.file_conventions(["source/fl_job.py"], ["source/fl_job.py"])["enforced"] is False
+    (tmp_path / "skills" / "nvflare-convert-pytorch").mkdir()
+    (tmp_path / "skills" / "nvflare-convert-pytorch" / "SKILL.md").write_text("")
+    assert train.file_conventions(["source/fl_job.py"], ["source/fl_job.py"])["enforced"] is True

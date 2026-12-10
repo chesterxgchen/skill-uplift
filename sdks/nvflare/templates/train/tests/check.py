@@ -57,6 +57,16 @@ BASELINE = Path("/opt/task/baseline_manifest.json")
 _RUNTIME_PATH = Path("/tests/runtime.json")
 _RUNTIME = json.loads(_RUNTIME_PATH.read_text()) if _RUNTIME_PATH.is_file() else {}
 INJECTED_SKILLS = Path(_RUNTIME.get("skills_dir") or "/runtime/skills")
+# The SDK skills under test; Harbor uploads them only in the with_skills arm.
+SDK_SKILLS = tuple(_RUNTIME.get("sdk_skills") or ())
+
+
+def _skills_injected() -> bool:
+    """True in the with_skills arm: an SDK skill under test is installed.
+    Without a recorded list (older runs), any installed skill counts."""
+    if SDK_SKILLS:
+        return any((INJECTED_SKILLS / name / "SKILL.md").is_file() for name in SDK_SKILLS)
+    return any(INJECTED_SKILLS.glob("*/SKILL.md"))
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
@@ -498,7 +508,7 @@ def file_conventions(created: list[str], job_files: list[str]) -> dict:
     missing = [name for name in CONVENTION_FILES if name not in names]
     if "job.py" not in missing and not any(Path(rel).name == "job.py" for rel in job_files):
         missing.append("job.py (does not define the job)")
-    return {"enforced": any(INJECTED_SKILLS.glob("*/SKILL.md")), "missing": missing}
+    return {"enforced": _skills_injected(), "missing": missing}
 
 
 # Snapshot, taken at image build, of the files the task's setup created.

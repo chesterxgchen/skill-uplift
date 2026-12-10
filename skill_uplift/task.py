@@ -380,9 +380,6 @@ def materialize(
     (out / "tests").mkdir(exist_ok=True)
     checks_path = out / "tests" / "task_checks.json"
     checks_path.write_text(json.dumps(checks, indent=2) + "\n")
-    # Where Harbor uploads --skill skills, so the verifier can tell the arms apart.
-    skills_dir = config.get("environment", {}).get("skills_dir") or HARBOR_DEFAULT_SKILLS_DIR
-    (out / "tests" / "runtime.json").write_text(json.dumps({"skills_dir": skills_dir}, indent=2) + "\n")
     if task.tests_dir:
         shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=COPY_IGNORE)
     if task.solution_dir:
@@ -390,6 +387,14 @@ def materialize(
 
     skills_dir = run_dir / "skills"
     selected = _select_skills(prepared_sdk, profile.skills_exclude, skills_dir)
+    # Harbor uploads exactly these skills, and only in the with_skills arm, so
+    # the verifier tells the arms apart by finding them; a project's own skill
+    # in the same directory does not count.
+    runtime = {
+        "skills_dir": config.get("environment", {}).get("skills_dir") or HARBOR_DEFAULT_SKILLS_DIR,
+        "sdk_skills": selected,
+    }
+    (out / "tests" / "runtime.json").write_text(json.dumps(runtime, indent=2) + "\n")
 
     record = {
         "name": task.name,
