@@ -28,7 +28,9 @@ Scores the run and snapshots evidence for the skill-uplift report:
   model_selector) whose key_metric (default val_accuracy) is the name, AND the
   selection that simulation's server recorded (metrics_summary.json: metric,
   min/max mode, best round) used that metric in that direction, so a metric
-  that never reaches the server, or a second selector on another metric, fails. With
+  that never reaches the server, or a second selector on another metric, fails.
+  Without a summary (the metrics writer is optional), exactly one selector and
+  a saved best checkpoint (best_FL_global_model.pt) are required instead. With
   key_metric = "", no IntimeModelSelector is deployed, i.e. model selection is
   disabled. Other components are ignored whatever their arguments. A negated companion name (eval_neg_wer) is
   also met by the source metric with negate_key_metric set (eval_wer with
@@ -338,7 +340,16 @@ def recorded_selection(sim_root: Path) -> dict:
     """The best-model selection the server recorded in metrics_summary.json
     (written by NVFLARE's MetricsArtifactWriter from the selector's own
     report): the metric, "-"-prefixed when minimized, and the best round.
-    selected is None when nothing was selected or no summary exists."""
+    selected is None when nothing was selected or no summary exists.
+    best_checkpoint is a saved best global model (the PyTorch persistor's
+    best_FL_global_model.pt), the evidence used when no summary is written
+    (the metrics writer is optional, e.g. in a hand-built FedJob)."""
+    checkpoint = next(iter(sorted((sim_root / "server").rglob("best_FL_global_model.pt"))), None)
+    found = _recorded_summary(sim_root)
+    return {**found, "best_checkpoint": str(checkpoint) if checkpoint else None}
+
+
+def _recorded_summary(sim_root: Path) -> dict:
     for path in sorted((sim_root / "server").rglob("metrics_summary.json")):
         try:
             summary = json.loads(path.read_text())
@@ -360,8 +371,14 @@ def selection_passes(selection: dict, expected: str) -> bool:
         return False
     if expected == "":
         return True
-    recorded = (selection.get("recorded") or {}).get("selected")
-    return bool(recorded) and selection_matches({"key_metrics": [recorded]}, expected)
+    recorded = selection.get("recorded") or {}
+    if recorded.get("summary") is None:
+        # No metrics writer: one configured selector (already matched above)
+        # cannot be contradicted by another, and a saved best checkpoint shows
+        # it selected a model.
+        return len(selection.get("key_metrics") or []) == 1 and bool(recorded.get("best_checkpoint"))
+    selected = recorded.get("selected")
+    return bool(selected) and selection_matches({"key_metrics": [selected]}, expected)
 
 
 def selection_matches(selection: dict, expected: str) -> bool:
