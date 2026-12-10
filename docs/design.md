@@ -52,6 +52,7 @@ flowchart LR
 - A general agent leaderboard. Tasks exist to measure SDK skills.
 - Publication gating. Release evaluation (for NVFLARE, NVIDIA SkillEvaluator
   Tier 3) stays separate; skill-uplift is the diagnostic loop between releases.
+  See [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator).
 
 ## Why not just use Harbor?
 
@@ -115,6 +116,43 @@ this project stay small and focus on SDK skills.
 The dependency is contained: Harbor is pinned (`harbor==0.27.0`), and only
 `skill_uplift/loaders/harbor.py` reads Harbor's output, so an upgrade or a
 different runner changes one module.
+
+## How this differs from SkillEvaluator
+
+Both run a coding agent with and without a skill. They differ in what they
+accept as evidence, and so in the question they answer.
+
+| | SkillEvaluator | skill-uplift |
+|---|---|---|
+| Question | Did the agent behave and answer as the skill intends? | Given this user's project, did the agent end with a working, correct result? |
+| Evidence | The agent's transcript and outputs, graded against a reference answer and written assertions, largely by a model | The container's final state: file diff against the original project, the job the agent created, the simulation it ran, the configuration the server deployed |
+| Grader | Model-based signals (correctness, goal, workflow, skill loading, efficiency, security) | Deterministic checks; no model decides a score |
+| SDK under the skill | Judged through the transcript | Built from the revision under test and executed (inspector routing, recipe defaults) |
+| Breadth | Many cases per skill, one attempt each | A few tasks, several attempts per arm |
+| Covers well | Discoverability, safety, workflow adherence, advice-only tasks | Whether the result runs, side effects no assertion names, SDK behavior |
+| Blind spots | Plausible code that does not run; unasserted side effects | Anything without an artifact; correct but non-standard solutions a check does not recognize |
+
+Examples from the Hugging Face tasks:
+
+- Without skills, every trial edited the user's `train.py`; with skills, none
+  did. No eval assertion asked about it; the workspace diff showed it.
+- A trial kept `eval_wer` with `key_metric_mode="min"`. The deployed server
+  config proved it selects the lowest-WER model, which exposed a stale rule in
+  the skill that an assertion-based eval had encoded as the expected answer.
+
+**Division of work.** SkillEvaluator is the broad gate on skill changes;
+skill-uplift runs targeted end-to-end checks where execution matters
+(conversions, routing, recipe defaults). Findings flow one way as text: an
+outcome failure found here becomes an assertion in the skill's `evals.json`,
+so the broad gate keeps guarding it. skill-uplift does not call SkillEvaluator,
+map its scores onto SkillEvaluator's dimensions, or merge reports. New tasks
+are chosen for what only execution reveals, not copied from `evals.json`.
+
+**If a model judge is added**, it stays subordinate to execution: it grades
+artifacts (generated code, deployed config, logs), not the transcript; it
+answers only what a deterministic check cannot (for example, whether custom
+server code really keeps the lowest-loss model); and it is reported
+separately and never turns a failed hard check into a pass.
 
 ## Key decisions
 
@@ -198,6 +236,22 @@ matters when skills let the agent choose where to write. The NVFLARE skills
 put the simulation workspace in any temporary directory, so the verifier finds
 it by its folder layout.
 
+### Checks score the outcome, and accept every correct form
+
+A check reads what was deployed or produced, never the agent's code text, and
+passes every form that reaches the correct result. The best-model check reads
+the server configuration that the simulation deployed: a negated companion
+metric and the source metric with `key_metric_mode="min"` both keep the same
+model, so both pass. A check that accepts only the form a skill prescribes
+measures conformance to the skill, which is the wrong thing to reward when the
+skill itself can be stale. A check's report label names what it really
+verifies (for example "Standard best-model selector", since custom
+best-round tracking is not recognized).
+
+Trials that never gave the agent a fair attempt (agent setup, Docker,
+network, provider failures) are reported as infrastructure failures, apart
+from agent failures.
+
 ### Credentials from the agents' own sign-in
 
 `bin/lib/credentials.sh` looks in the same places, in the same order, as
@@ -258,9 +312,18 @@ rather than from each agent's own output:
    the report uses remain).
 5. **A second SDK** to prove the plugin boundary.
 6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
-   provider stalls don't count as skill failures.
+   provider stalls don't count as skill failures. (Started: Harbor exceptions
+   are split into agent and infrastructure failures, and agent setup gets a
+   longer limit.)
+7. **Optional model judge**, under the rules in
+   [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator),
+   for questions a deterministic check cannot settle.
+8. **Findings to evals.** A routine to turn an outcome failure found here into
+   an assertion in the skill's own `evals.json`.
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
+Hugging Face conversion tasks for factory-built Trainers and for best-model
+selection (train-only, loss-only, WER);
 federated statistics tasks with ground-truth checks; agent-skills-bench's full
 report from Harbor runs, with repeats (pass@k, paired deltas) from `--attempts`;
 agent-driven diagnostics (root-cause analysis, code-quality evaluation) in a

@@ -27,7 +27,9 @@ Scores the run and snapshots evidence for the skill-uplift report:
   configuration selects the best global model by that metric: a component
   (FedAvg recipes add IntimeModelSelector as model_selector) whose key_metric
   argument is the name. With key_metric = "", no component selects by a metric,
-  i.e. model selection is disabled.
+  i.e. model selection is disabled. A negated companion name (eval_neg_wer) is
+  also met by the source metric with negate_key_metric set (eval_wer with
+  key_metric_mode="min"): both keep the same model.
 
 custom_aggregator, key_metric, and local_epochs are graded on one completed
 simulation that passes the most scored checks, never combined across runs.
