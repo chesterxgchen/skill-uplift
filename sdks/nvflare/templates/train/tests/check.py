@@ -3,7 +3,11 @@
 Scores the run and snapshots evidence for the skill-uplift report:
 
 - source_unmodified: every file present before the agent ran is unchanged.
-- job_generated: the agent created an NVFLARE job definition (job.py).
+- job_generated: the agent created an NVFLARE job: a Python file that builds a
+  FedJob or recipe from nvflare, or a job folder (meta.json with server or
+  client app configs below it). Any file name counts.
+- file_conventions: with skills injected, the agent created client.py and a
+  job.py that builds the job (the skills' file names). Always 1 without skills.
 - simulation_completed: a simulation workspace with server and site-1..site-N
   where one FedAvg attempt started the expected number of rounds and finished
   (attempts appended to the same log are scored separately).
@@ -48,6 +52,23 @@ CUSTOM_AGGREGATOR = bool(_CONFIG.get("custom_aggregator", False))
 EXPECTED_LOCAL_EPOCHS = float(_CONFIG["local_epochs"]) if "local_epochs" in _CONFIG else None
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
+# Where Harbor uploads --skill skills, only in the with_skills arm: the task's
+# environment.skills_dir, recorded in /tests/runtime.json (Harbor's default otherwise).
+_RUNTIME_PATH = Path("/tests/runtime.json")
+_RUNTIME = json.loads(_RUNTIME_PATH.read_text()) if _RUNTIME_PATH.is_file() else {}
+INJECTED_SKILLS = Path(_RUNTIME.get("skills_dir") or "/runtime/skills")
+# The SDK skills under test; Harbor uploads them only in the with_skills arm.
+# None when runtime.json predates the list (older runs).
+SDK_SKILLS = tuple(_RUNTIME["sdk_skills"]) if "sdk_skills" in _RUNTIME else None
+
+
+def _skills_injected() -> bool:
+    """True in the with_skills arm: an SDK skill under test is installed.
+    Only without a recorded list (older runs) does any installed skill count."""
+    if SDK_SKILLS is None:
+        return any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    return any((INJECTED_SKILLS / name / "SKILL.md").is_file() for name in SDK_SKILLS)
+CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
 SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"))
@@ -434,6 +455,63 @@ def local_epochs(sim_root: Path) -> dict:
     return {"per_site": per_site, "source": source, "matches": ok, "training_tasks": sorted(task_names)}
 
 
+def _defines_job(path: Path) -> bool:
+    """A created Python file that imports a FedJob or recipe class from nvflare
+    and calls it. Parsed, so a mention in a comment or docstring never counts."""
+    if path.suffix != ".py" or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+        return False
+    try:
+        tree = ast.parse(path.read_text())
+    except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+        return False
+
+    def builder(name: str) -> bool:
+        return name.endswith(("Job", "Recipe"))
+
+    # Names bound by nvflare imports: builder classes, and modules (anything else).
+    classes, modules = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "nvflare":
+            for alias in node.names:
+                (classes if builder(alias.name) else modules).add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "nvflare":
+                    modules.add(alias.asname or alias.name.split(".")[0])
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in classes:
+                return True
+            if isinstance(func, ast.Attribute) and builder(func.attr):
+                root = func.value
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                if isinstance(root, ast.Name) and root.id in modules:
+                    return True
+    return False
+
+
+JOB_CONFIGS = {"config_fed_server.json", "config_fed_client.json"}
+
+
+def _job_folders(created: list[str]) -> list[str]:
+    """Created NVFLARE job folders: a meta.json with server or client app
+    configs below it (exported by a job API or written by hand)."""
+    configs = [Path(rel) for rel in created if Path(rel).name in JOB_CONFIGS]
+    roots = [Path(rel).parent for rel in created if Path(rel).name == "meta.json"]
+    return sorted(str(root) + "/" for root in roots if any(root in c.parents for c in configs))
+
+
+def file_conventions(created: list[str], job_files: list[str]) -> dict:
+    """The skills' file names: client.py, and a job.py that builds the job."""
+    names = {Path(rel).name for rel in created}
+    missing = [name for name in CONVENTION_FILES if name not in names]
+    if "job.py" not in missing and not any(Path(rel).name == "job.py" for rel in job_files):
+        missing.append("job.py (does not define the job)")
+    return {"enforced": _skills_injected(), "missing": missing}
+
+
 # Snapshot, taken at image build, of the files the task's setup created.
 SETUP_INPUTS = Path("/opt/task/setup_inputs")
 
@@ -480,12 +558,14 @@ def main() -> None:
     delta = workspace_delta()
     setup = setup_outputs()
     simulations = find_simulations()
-    job_files = [rel for rel in delta["created"] if Path(rel).name == "job.py"]
+    job_files = [rel for rel in delta["created"] if _defines_job(WORKSPACE / rel)] + _job_folders(delta["created"])
+    conventions = file_conventions(delta["created"], job_files)
 
     scores = {
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
         "job_generated": int(bool(job_files)),
         "simulation_completed": int(any(sim["completed"] for sim in simulations)),
+        "file_conventions": int(not (conventions["enforced"] and conventions["missing"])),
     }
     expected = {"sites": list(EXPECTED_SITES), "rounds": EXPECTED_ROUNDS}
     classes = aggregator_classes(delta) if CUSTOM_AGGREGATOR else []
@@ -525,6 +605,7 @@ def main() -> None:
     checks = {
         "scores": scores,
         "job_files": job_files,
+        "file_conventions": conventions,
         "setup_outputs": setup,
         "workspace_delta": delta,
         "simulations": simulations,

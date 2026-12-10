@@ -60,8 +60,22 @@ MEAN_TOLERANCE = float(CONFIG.get("mean_tolerance", 0.002))
 
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
-# Harbor uploads --skill skills here (environment.skills_dir unset), only in the with_skills arm.
-INJECTED_SKILLS = Path("/runtime/skills")
+# Where Harbor uploads --skill skills, only in the with_skills arm: the task's
+# environment.skills_dir, recorded in /tests/runtime.json (Harbor's default otherwise).
+_RUNTIME_PATH = Path("/tests/runtime.json")
+_RUNTIME = json.loads(_RUNTIME_PATH.read_text()) if _RUNTIME_PATH.is_file() else {}
+INJECTED_SKILLS = Path(_RUNTIME.get("skills_dir") or "/runtime/skills")
+# The SDK skills under test; Harbor uploads them only in the with_skills arm.
+# None when runtime.json predates the list (older runs).
+SDK_SKILLS = tuple(_RUNTIME["sdk_skills"]) if "sdk_skills" in _RUNTIME else None
+
+
+def _skills_injected() -> bool:
+    """True in the with_skills arm: an SDK skill under test is installed.
+    Only without a recorded list (older runs) does any installed skill count."""
+    if SDK_SKILLS is None:
+        return any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    return any((INJECTED_SKILLS / name / "SKILL.md").is_file() for name in SDK_SKILLS)
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
@@ -572,7 +586,7 @@ def main() -> None:
     best = results[best_index] if results else None
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
-    with_skills = any(INJECTED_SKILLS.glob("*/SKILL.md"))
+    with_skills = _skills_injected()
     created_names = {Path(rel).name for rel in delta["created"]}
     missing = [name for name in CONVENTION_FILES if name not in created_names]
     if "job.py" not in missing and not any(Path(rel).name == "job.py" for rel in job_files):
