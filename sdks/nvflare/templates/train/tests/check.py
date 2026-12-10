@@ -31,7 +31,9 @@ Scores the run and snapshots evidence for the skill-uplift report:
   that never reaches the server, or a second selector on another metric, fails.
   Without a summary (the metrics writer is optional), exactly one selector and
   its "new best validation metric at round N" log line in the graded attempt
-  are required instead (independent of the persistor and its file names). With
+  are required instead (independent of the persistor and its file names).
+  Selection only: whether the persistor keeps the selected weights on disk is
+  not graded. With
   key_metric = "", no IntimeModelSelector is deployed, i.e. model selection is
   disabled. Other components are ignored whatever their arguments. A negated companion name (eval_neg_wer) is
   also met by the source metric with negate_key_metric set (eval_wer with

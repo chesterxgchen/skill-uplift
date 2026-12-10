@@ -246,7 +246,11 @@ model, so both pass. A check that accepts only the form a skill prescribes
 measures conformance to the skill, which is the wrong thing to reward when the
 skill itself can be stale. A check's report label names what it really
 verifies (for example "Standard best-model selector", since custom
-best-round tracking is not recognized).
+best-round tracking is not recognized). A check's scope stays at the decision
+the task tests: the best-model check grades which round the standard selector
+chose, by which metric and direction, not how a persistor stores the weights
+afterwards. Persistence depends on persistor classes and their file settings;
+it gets its own check only if real trials show agents breaking it.
 
 Trials that never gave the agent a fair attempt (agent setup, Docker,
 network, provider failures) are reported as infrastructure failures, apart
