@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import json
+
 from typing import Any
 
 from .._context import JobExecutionSignal, ReportContext, StructureView
@@ -224,7 +226,13 @@ def missing_result_metrics_section(
                 "Treat the run as completed with a reported scalar metric, but flag that it did not follow the target "
                 "metric instruction."
             )
-        if not metric_names_for_runs({mode: run}) and observed_metrics == "none":
+        setup_failure = _agent_setup_failure(run)
+        if setup_failure:
+            action = (
+                f"Agent setup failed ({setup_failure}) before the agent started, so there is no final message or "
+                "job output; inspect the trial's agent setup logs (`agent/setup/`)."
+            )
+        elif not metric_names_for_runs({mode: run}) and observed_metrics == "none":
             action = "Inspect the final message and generated job logs; no parseable validation metric was reported."
             if successful_job_evidence(run, ctx.evidence.get(mode), ctx):
                 action = (
@@ -237,6 +245,17 @@ def missing_result_metrics_section(
             f"{markdown_cell(action)} |"
         )
     return "\n".join(lines)
+
+
+def _agent_setup_failure(run: RunEvidence) -> str:
+    """The Harbor exception type recorded for the run when agent setup failed, else ''."""
+    path = run.mode_dir / "agent_exit_summary.json" if run.mode_dir else None
+    try:
+        summary = json.loads(path.read_text()) if path and path.is_file() else {}
+    except (OSError, ValueError):
+        return ""
+    category = str(summary.get("failure_category") or "") if isinstance(summary, dict) else ""
+    return category if category.startswith("AgentSetup") else ""
 
 
 def activity_insights_table(runs: dict[str, RunEvidence], modes: list[str], ctx: ReportContext | None = None) -> str:

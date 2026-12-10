@@ -22,6 +22,10 @@ POLICY_CACHE_FILES = ("cloud-config-bundle-cache.json", "cloud-requirements-cach
 
 
 class Codex(HarborCodex):
+    # Setup installs nodejs, npm and the Codex CLI in every trial container.
+    # Harbor's 360s default is too tight when several trials install at once.
+    DEFAULT_SETUP_TIMEOUT_SEC = 900.0
+
     async def run(self, instruction, environment, context):
         host_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         caches = [host_home / name for name in POLICY_CACHE_FILES if (host_home / name).is_file()]
