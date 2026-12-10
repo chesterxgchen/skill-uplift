@@ -62,9 +62,12 @@ To change the size or location:
 ```
 
 The default run fine-tunes for four epochs with a `3e-4` learning rate, matching
-the compact model card's recommended search range. It writes the model and
-metrics to `output/`. The primary metric is `accuracy`; Hugging Face reports it
-from `Trainer.evaluate()` as `eval_accuracy`.
+the compact model card's recommended search range. `train.py` builds the Trainer
+in `build_trainer()` and trains it directly. It evaluates on the validation split
+after each epoch and logs the results to the console. The primary metric is
+`accuracy`, logged as `eval_accuracy`. By default it saves no checkpoints; pass
+`--save_strategy epoch` to save them under `--output_dir` (default `output/`).
+`--do_train false` skips training.
 
 For a short parser and execution smoke test:
 
