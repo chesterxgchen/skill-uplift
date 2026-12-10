@@ -9,6 +9,8 @@ import pytest
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "sdks" / "nvflare" / "templates"
 
+TRAIN_JOB = "from nvflare.app_opt.pt.recipes import FedAvgRecipe\nFedAvgRecipe()\n"
+
 
 def _load(name: str, path: Path):
     sys.path.insert(0, str(path.parent))
@@ -269,7 +271,7 @@ def _simulation(root: Path, aggregator: str, epochs: str) -> dict:
 )
 def test_one_simulation_is_graded_and_epochs_are_reported_not_scored(train, tmp_path, monkeypatch, runs, graded, epochs):
     (train.WORKSPACE / "source" / "aggr.py").write_text("class MeanAggregator(ModelAggregator):\n    pass\n")
-    (train.WORKSPACE / "source" / "job.py").write_text("")
+    (train.WORKSPACE / "source" / "job.py").write_text(TRAIN_JOB)
     sims = [_simulation(tmp_path / f"sim{i}", agg, ep) for i, (agg, ep) in enumerate(runs)]
     delta = {"created": ["source/aggr.py", "source/job.py"], "modified": [], "deleted": []}
     monkeypatch.setattr(train, "OUT", tmp_path / "out")
@@ -443,7 +445,7 @@ def test_undefined_mean_may_only_be_omitted_or_blank(tmp_path):
 
 
 def test_epoch_reporting_never_blocks_the_reward(train, tmp_path, monkeypatch):
-    (train.WORKSPACE / "source" / "job.py").write_text("")
+    (train.WORKSPACE / "source" / "job.py").write_text(TRAIN_JOB)
     sim = tmp_path / "sim"
     _config_with(sim, {"components": [], "workflows": [{"id": "w", "args": {"train_task_name": "train"}}]})
     _client_config(sim, "site-1", {"executors": [{"tasks": ["train"], "executor": {"args": {"task_script_args": "--epochs 3"}}}]})
@@ -635,3 +637,32 @@ def test_missing_setup_input_does_not_stop_the_train_verdict(tmp_path, monkeypat
 )
 def test_job_folders_count_as_generated_jobs(fedstats, created, folders):
     assert fedstats._job_folders(created) == folders
+
+
+@pytest.mark.parametrize(
+    "files, skills, job_generated, conventions",
+    [
+        # Baseline: any file name that builds the job counts; names are not enforced.
+        ({"fl_job.py": TRAIN_JOB, "fl_client.py": ""}, False, 1, 1),
+        # With skills: the skills' names are required.
+        ({"fl_job.py": TRAIN_JOB, "fl_client.py": ""}, True, 1, 0),
+        ({"job.py": TRAIN_JOB, "client.py": ""}, True, 1, 1),
+        # A job.py that does not build the job fails both.
+        ({"job.py": "print('todo')\n", "client.py": ""}, True, 0, 0),
+    ],
+)
+def test_train_job_detection_and_file_conventions(train, tmp_path, monkeypatch, files, skills, job_generated, conventions):
+    for name, text in files.items():
+        (train.WORKSPACE / "source" / name).write_text(text)
+    if skills:
+        (tmp_path / "skills" / "s").mkdir(parents=True)
+        (tmp_path / "skills" / "s" / "SKILL.md").write_text("")
+    delta = {"created": [f"source/{name}" for name in files], "modified": [], "deleted": []}
+    monkeypatch.setattr(train, "INJECTED_SKILLS", tmp_path / "skills")
+    monkeypatch.setattr(train, "OUT", tmp_path / "out")
+    monkeypatch.setattr(train, "workspace_delta", lambda: delta)
+    monkeypatch.setattr(train, "find_simulations", lambda: [])
+    monkeypatch.setattr(train, "copy_evidence", lambda *a: None)
+    train.main()
+    scores = json.loads((tmp_path / "out" / "reward.json").read_text())
+    assert (scores["job_generated"], scores["file_conventions"]) == (job_generated, conventions)
