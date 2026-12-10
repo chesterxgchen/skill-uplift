@@ -24,10 +24,12 @@ Scores the run and snapshots evidence for the skill-uplift report:
   the default of the epoch argument in the training script it runs).
 
 - key_metric (only with key_metric = "name"): the completed simulation's server
-  configuration selects the best global model by that metric: a component
-  (FedAvg recipes add IntimeModelSelector as model_selector) whose key_metric
-  argument is the name. With key_metric = "", no component selects by a metric,
-  i.e. model selection is disabled. A negated companion name (eval_neg_wer) is
+  configuration has an IntimeModelSelector (FedAvg recipes add it as
+  model_selector) whose key_metric (default val_accuracy) is the name, AND that
+  simulation's server log shows it selected a best round ("new best validation
+  metric at round N"), so a metric that never reaches the server fails. With
+  key_metric = "", no IntimeModelSelector is deployed, i.e. model selection is
+  disabled. Other components are ignored whatever their arguments. A negated companion name (eval_neg_wer) is
   also met by the source metric with negate_key_metric set (eval_wer with
   key_metric_mode="min"): both keep the same model.
 
@@ -129,6 +131,8 @@ def find_simulations() -> list[dict]:
 
 
 _ROUND_STARTED = re.compile(r"Round (\d+) started\.")
+# Logged by IntimeModelSelector each time a round's global model becomes the best.
+_NEW_BEST = re.compile(r"new best validation metric at round (\d+)")
 
 
 def fedavg_attempts(text: str) -> list[dict]:
@@ -147,10 +151,13 @@ def fedavg_attempts(text: str) -> list[dict]:
             round_match and round_match.group(1) == "0" and current is not None and current["rounds"]
         )
         if starts or current is None:
-            current = {"rounds": set(), "finished": False, "errors": 0}
+            current = {"rounds": set(), "finished": False, "errors": 0, "best_rounds": set()}
             attempts.append(current)
         if round_match:
             current["rounds"].add(int(round_match.group(1)))
+        best_match = _NEW_BEST.search(line)
+        if best_match:
+            current["best_rounds"].add(int(best_match.group(1)))
         if "Finished FedAvg." in line:
             current["finished"] = True
         if re.search(r"\bERROR\b|Traceback", line):
@@ -160,6 +167,7 @@ def fedavg_attempts(text: str) -> list[dict]:
             "rounds_started": sorted(a["rounds"]),
             "finished_fedavg": a["finished"],
             "errors": a["errors"],
+            "best_model_rounds": sorted(a["best_rounds"]),
             "completed": a["finished"] and len(a["rounds"]) >= EXPECTED_ROUNDS,
         }
         for a in attempts
@@ -183,6 +191,7 @@ def summarize_simulation(sim_root: Path) -> dict:
         "rounds_started": best["rounds_started"] if best else [],
         "finished_fedavg": bool(best and best["finished_fedavg"]),
         "server_errors": best["errors"] if best else 0,
+        "best_model_rounds": best["best_model_rounds"] if best else [],
         "completed": bool(best and best["completed"]),
     }
 
@@ -289,22 +298,38 @@ def server_configs_naming(sim_root: Path, classes: list[str]) -> list[str]:
     return found
 
 
+# The best-model selector FedAvg recipes deploy (id model_selector), and its
+# constructor default for key_metric.
+SELECTOR_CLASS = "IntimeModelSelector"
+SELECTOR_DEFAULT_KEY_METRIC = "val_accuracy"
+
+
+def _is_selector(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    path = item.get("path") or item.get("name") or ""
+    return isinstance(path, str) and path.rsplit(".", 1)[-1] == SELECTOR_CLASS
+
+
 def model_selection(sim_root: Path) -> dict:
-    """The key metrics the server configuration selects the best model by: the
-    key_metric argument of each server component, prefixed with "-" when the
-    component negates it (lower is better, e.g. key_metric_mode="min").
-    None when unreadable."""
+    """The metrics the server configuration's IntimeModelSelector components
+    select the best model by, with the class default when key_metric is not
+    set, prefixed with "-" when the component negates it (lower is better,
+    e.g. key_metric_mode="min"). Other components are ignored, whatever their
+    arguments. None when unreadable."""
     for path in deployed_configs(sim_root / "server", "config_fed_server.json"):
         try:
             config = json.loads(path.read_text())
         except (OSError, ValueError):
             break
         components = config.get("components") if isinstance(config, dict) else None
-        metrics = [
-            ("-" if item["args"].get("negate_key_metric") is True else "") + str(item["args"]["key_metric"])
-            for item in components or []
-            if isinstance(item, dict) and isinstance(item.get("args"), dict) and item["args"].get("key_metric")
-        ]
+        metrics = []
+        for item in components if isinstance(components, list) else []:
+            if not _is_selector(item):
+                continue
+            args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            metric = str(args.get("key_metric") or SELECTOR_DEFAULT_KEY_METRIC)
+            metrics.append(("-" if args.get("negate_key_metric") is True else "") + metric)
         return {"server_config": str(path), "key_metrics": metrics}
     return {"server_config": None, "key_metrics": None}
 
@@ -313,6 +338,12 @@ def _negated_companion(metric: str) -> str:
     """The negated companion name for a minimized metric: -eval_wer -> eval_neg_wer."""
     name = metric[1:]
     return "eval_neg_" + name[len("eval_"):] if name.startswith("eval_") else "neg_" + name
+
+
+def selection_passes(selection: dict, expected: str, best_model_rounds: list) -> bool:
+    """The configuration matches and, when a metric is expected, the graded
+    simulation's server actually selected a best round with it."""
+    return selection_matches(selection, expected) and (expected == "" or bool(best_model_rounds))
 
 
 def selection_matches(selection: dict, expected: str) -> bool:
@@ -629,7 +660,10 @@ def main() -> None:
                 used_in = server_configs_naming(Path(sim["path"]), classes) if classes else []
                 result["custom_aggregator"] = {"classes": classes, "server_configs": used_in}
             if EXPECTED_KEY_METRIC is not None:
-                result["key_metric"] = model_selection(Path(sim["path"]))
+                result["key_metric"] = {
+                    **model_selection(Path(sim["path"])),
+                    "best_model_rounds": sim.get("best_model_rounds", []),
+                }
             if EXPECTED_LOCAL_EPOCHS is not None:
                 # Reported only: a failure here must never stop the scores being written.
                 try:
@@ -640,7 +674,9 @@ def main() -> None:
 
         def passed(result: dict) -> int:
             custom = int(bool((result.get("custom_aggregator") or {}).get("server_configs")))
-            selection = "key_metric" in result and selection_matches(result["key_metric"], EXPECTED_KEY_METRIC)
+            selection = "key_metric" in result and selection_passes(
+                result["key_metric"], EXPECTED_KEY_METRIC, result["key_metric"]["best_model_rounds"]
+            )
             return custom + int(selection)
 
         graded = max(candidates, key=passed, default=None)
@@ -649,8 +685,14 @@ def main() -> None:
             scores["custom_aggregator"] = int(bool(custom["server_configs"]))
             expected["custom_aggregator"] = True
         if EXPECTED_KEY_METRIC is not None:
-            selection = (graded or {}).get("key_metric") or {"server_config": None, "key_metrics": None}
-            scores["key_metric"] = int(selection_matches(selection, EXPECTED_KEY_METRIC))
+            selection = (graded or {}).get("key_metric") or {
+                "server_config": None,
+                "key_metrics": None,
+                "best_model_rounds": [],
+            }
+            scores["key_metric"] = int(
+                selection_passes(selection, EXPECTED_KEY_METRIC, selection.get("best_model_rounds") or [])
+            )
             expected["key_metric"] = EXPECTED_KEY_METRIC
         if EXPECTED_LOCAL_EPOCHS is not None:
             # Reported, not scored: reading the configuration cannot fully reproduce

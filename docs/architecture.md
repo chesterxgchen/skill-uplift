@@ -326,7 +326,7 @@ check passes):
 | `file_conventions` | With skills: `client.py` and a `job.py` that builds the job exist (the skills' file names). Always 1 without skills |
 | `simulation_completed` | A simulation with server and site-1..N started the expected rounds and finished |
 | `custom_aggregator` | Only with `custom_aggregator = true`: an aggregator subclass written by the agent is bound by the workflow |
-| `key_metric` | Only with `key_metric` set: the deployed server config's best-model selector uses that metric. `""` means no selector. A negated companion (`eval_neg_wer`) is also met by the source metric with `negate_key_metric` (`key_metric_mode="min"`), since both keep the same model |
+| `key_metric` | Only with `key_metric` set: the deployed server config has an `IntimeModelSelector` (other components are ignored) whose `key_metric` (default `val_accuracy`) is the expected one, and that simulation's server log shows a best round selected (`new best validation metric at round N`), so a metric that never reaches the server fails. `""` means no selector. A negated companion (`eval_neg_wer`) is also met by the source metric with `negate_key_metric` (`key_metric_mode="min"`), since both keep the same model |
 
 `local_epochs` is reported, not scored. Settings checks are graded on one
 completed simulation, never combined across runs. The checks read deployed
