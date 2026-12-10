@@ -85,16 +85,7 @@ Revisit later. Current position is in
   Hugging Face skill (NVFlare change; 0/7 baseline vs 7/7 skills trials kept the
   source intact).
 
-## 5. NVFlare items (handled in NVFlare, not here)
-
-- [ ] SkillCritic finding: unbounded `while flare.is_running()` loop in
-  `nvflare-convert-pytorch/assets/client_with_eval.py`. Early read: mostly a
-  false positive, since `is_running()` turns false when the server ends the job.
-- [ ] Skill owners: have the agent combine read-only install checks into one
-  call, and batch validation checks.
-- [ ] PR #5982: hosted checks and human review.
-
-## 6. Code health and housekeeping
+## 5. Code health and housekeeping
 
 - [ ] **Move NVFLARE analysis into the SDK plugin folder** (design roadmap #3):
   the copied `analysis/` code still has NVFLARE-specific logic outside
