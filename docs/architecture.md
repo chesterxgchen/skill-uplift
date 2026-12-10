@@ -40,6 +40,111 @@ flowchart LR
 | 4. Verify | `sdks/{sdk}/templates/{template}/tests/` (runs in the container) | `reward.json`, `checks.json`, `evidence/` per trial |
 | 5. Report | `skill_uplift/report.py` | `jobs/{run}/report.md` |
 
+## System components
+
+skill-uplift is a thin layer around Harbor. Harbor runs containers, installs
+agents, and runs the verifier; skill-uplift prepares what goes in, decides
+what counts as success, and explains the difference between the arms.
+
+```mermaid
+flowchart TB
+  subgraph CLI["Entry points · bin/"]
+    RUN["run.sh<br/>one task, both arms"]
+    PREP["prepare-sdk.sh"]
+    DIAG["diagnose.sh<br/>opt-in agent RCA"]
+    CRED["lib/credentials.sh"]
+  end
+  subgraph ENGINE["Engine · skill_uplift/ (SDK-neutral)"]
+    SDKM["sdk.py<br/>build + cache SDK"]
+    TASKM["task.py<br/>generate Harbor task"]
+    REP["report.py<br/>summary report"]
+    LOAD["loaders/harbor.py<br/>read Harbor output"]
+    PLUG["plugins.py<br/>resolve SDK plugin"]
+    AG["agents/codex.py<br/>Codex subclass"]
+  end
+  subgraph SDKP["SDK plugin · sdks/nvflare/"]
+    PROF["profile.toml"]
+    TPL["templates/train · fedstats<br/>Dockerfile · verifier"]
+    PY["plugin.py<br/>labels · trial line"]
+  end
+  subgraph FULL["Full report · skill_uplift/"]
+    ADP["adapters/<br/>Harbor run → result root"]
+    ANA["analysis/<br/>agent-skills-bench engine<br/>+ NVFLARE report plugin"]
+    DIA["diagnostics.py · runlock.py"]
+  end
+  RUN --> SDKM --> TASKM
+  RUN --> CRED
+  PREP --> SDKM
+  PROF --> SDKM
+  TPL --> TASKM
+  TASKM --> H["Harbor<br/>baseline + with_skills"]
+  AG --> H
+  H --> LOAD --> REP
+  PY --> PLUG --> REP
+  H --> ADP --> ANA
+  DIAG --> DIA --> ANA
+```
+
+| Component | Code | Responsibility | Knows about |
+|---|---|---|---|
+| Runner | `bin/run.sh` | Parse options, find credentials, generate the task, call `harbor run` once per arm, write both reports | Harbor CLI, agents |
+| Credentials | `bin/lib/credentials.sh` | Find Claude/Codex sign-in (Keychain, files, env) and export it for Harbor | Agent login locations |
+| SDK preparation | `skill_uplift/sdk.py` | Build the wheel and extract the skills from one revision (or the latest release); cache by commit; write `lock.json` | `profile.toml` only, never SDK code |
+| Task generation | `skill_uplift/task.py` | Merge template + task input + SDK build into `jobs/{run}/task/{name}/`; select injected skills; write `task_checks.json` and `runtime.json` | Template layout, task input format |
+| Codex agent | `skill_uplift/agents/codex.py` | Harbor's Codex plus workspace policy caches; 900 s agent setup limit | Harbor agent API |
+| Verifier (per template) | `sdks/{sdk}/templates/{t}/tests/` | Runs in the trial container; decides each score from the workspace and the SDK's runtime output; copies evidence | The SDK's job and runtime layout |
+| Report plugin | `sdks/{sdk}/plugin.py`, `skill_uplift/plugins.py` | Score labels and the one-line trial summary, chosen by the SDK id in `sdk.lock.json` | Its own `checks.json` keys |
+| Summary report | `skill_uplift/report.py`, `loaders/harbor.py` | Pair the arms; check rates, time, tokens, cost; classify trial exceptions as agent, infrastructure, or other | Harbor `result.json`, verifier scores |
+| Harbor adapter | `skill_uplift/adapters/` | Write a Harbor run as an agent-skills-bench result root: events from the trajectory, deltas, records, acceptance checks | Harbor layout, agent event formats |
+| Full report engine | `skill_uplift/analysis/` | agent-skills-bench's analysis: insights, metrics, scenario report, "Why", NVFLARE report plugin | The result-root format |
+| Diagnostics | `skill_uplift/diagnostics.py`, `bin/diagnose.sh`, `docker/investigator/` | Opt-in investigator agent for root-cause analysis and code quality, in a sandbox container | Result root, investigator image |
+| Run lock | `skill_uplift/runlock.py` | One writer per `RUN/bench/` | Run folder layout |
+
+### Code layout
+
+```text
+bin/
+  run.sh                 entry point: one task (or pair), both arms, reports
+  prepare-sdk.sh         SDK build only
+  diagnose.sh            opt-in diagnostics for a finished run
+  lib/credentials.sh     agent sign-in discovery
+skill_uplift/            engine (Python, SDK-neutral)
+  __main__.py            CLI: prepare · materialize · report · diagnose
+  sdk.py                 stage 1: SDK build and cache
+  task.py                stage 2: task generation, skill selection, runtime.json
+  report.py              stage 5: summary report, failure classification
+  plugins.py             report plugin lookup by SDK id
+  loaders/harbor.py      the only reader of Harbor trial output for the summary
+  agents/codex.py        Harbor Codex subclass
+  adapters/              Harbor run → result root (full report input)
+    bench.py               records, deltas, acceptance checks per trial
+    trajectory.py          trajectory.json → agent events
+    trajectory_ext.py      timing/cost details the trajectory lacks
+    verifier_checks.py     verifier scores as quality-gate checks
+  analysis/              agent-skills-bench report engine (copied; see its README)
+    harness/reports/       insights, metrics, scenario report renderers
+    harness/sdks/nvflare/  NVFLARE capture spec and report plugin
+  diagnostics.py         investigator orchestration
+  runlock.py             write lock for RUN/bench/
+sdks/nvflare/            the NVFLARE plugin
+  profile.toml           build recipe, skills path, release package
+  plugin.py              SCORE_LABELS, describe_trial
+  templates/train/       conversions: Dockerfile, tests/check.py (train verifier)
+  templates/fedstats/    federated statistics: Dockerfile, tests/check.py (ground truth)
+docker/investigator/     diagnostics sandbox image
+tasks/nvflare/           task catalog (inputs; see tasks/README.md)
+tests/                   unit tests for the engine, verifiers, adapters, analysis
+```
+
+Dependency direction: `bin/` calls the engine and Harbor; the engine reads the
+SDK plugin as data (profile, templates) and imports only `plugin.py`; the
+verifier runs inside the container and imports nothing from the engine; the
+report reads only the run folder. The engine modules (`sdk.py`, `task.py`,
+`report.py`, `loaders/`, `adapters/`, `agents/`) contain no SDK logic; the CLI
+only defaults `--sdk` to `nvflare`. The copied `analysis/` code still has
+NVFLARE-specific logic outside `analysis/harness/sdks/`; moving it is roadmap
+item 3 in the design.
+
 ## Three layers
 
 Running never writes to the tool or to the inputs. Everything a run produces
@@ -148,6 +253,7 @@ flowchart LR
 | `environment/task_setup.sh` | The input's `setup` command (e.g. `python generate_data.py`), run in the project folder at image build |
 | `tests/` | Template verifier |
 | `tests/task_checks.json` | Template defaults, then the input's `[checks]` and `--check` overrides. The effective checks are also recorded in `task_input.json` |
+| `tests/runtime.json` | Where Harbor puts injected skills in the container (`skills_dir`) and which SDK skills were selected (`sdk_skills`), so the verifier can tell the arms apart (e.g. `file_conventions`) |
 | `tests/task/` | The input's own `tests/`, if any |
 | `solution/` | The input's reference solution, if any; run by `--agent oracle` |
 | `../../skills/` (in the run folder) | The SDK's skills (minus any `skills.exclude`); given to the with_skills arm |
@@ -178,7 +284,7 @@ flowchart TB
 | Agent | Harbor agent | Credentials (from the host environment) | Model |
 |---|---|---|---|
 | Claude Code | `claude-code` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` | CLI default unless `--model` |
-| Codex | `skill_uplift.agents.codex:Codex` (Harbor's Codex + workspace policy caches) | `CODEX_AUTH_JSON_PATH` (→ `~/.codex/auth.json`) or `OPENAI_API_KEY`; `config.toml` as base config | `model` from `config.toml` unless `--model` |
+| Codex | `skill_uplift.agents.codex:Codex` (Harbor's Codex + workspace policy caches; agent setup limit 900 s instead of Harbor's 360 s, since setup installs nodejs, npm, and the CLI in every container) | `CODEX_AUTH_JSON_PATH` (→ `~/.codex/auth.json`) or `OPENAI_API_KEY`; `config.toml` as base config | `model` from `config.toml` unless `--model` |
 
 `bin/lib/credentials.sh` fills these from the agents' normal sign-in:
 
@@ -210,6 +316,23 @@ flowchart TB
   OUT --> EX["tests/task/test.sh (optional)<br/>may add scores"]
 ```
 
+The NVFLARE `train` verifier's scores (`reward` is 1 only when every scored
+check passes):
+
+| Score | Passes when |
+|---|---|
+| `source_unmodified` | Every file present before the agent ran is unchanged |
+| `job_generated` | The agent created an NVFLARE job: a file that builds a FedJob or recipe, or an exported job folder |
+| `file_conventions` | With skills: `client.py` and a `job.py` that builds the job exist (the skills' file names). Always 1 without skills |
+| `simulation_completed` | A simulation with server and site-1..N started the expected rounds and finished |
+| `custom_aggregator` | Only with `custom_aggregator = true`: an aggregator subclass written by the agent is bound by the workflow |
+| `key_metric` | Only with `key_metric` set: the deployed server config's best-model selector uses that metric. `""` means no selector. A negated companion (`eval_neg_wer`) is also met by the source metric with `negate_key_metric` (`key_metric_mode="min"`), since both keep the same model |
+
+`local_epochs` is reported, not scored. Settings checks are graded on one
+completed simulation, never combined across runs. The checks read deployed
+configuration and runtime output, not the agent's code text, so any correct
+way to reach the result passes.
+
 | File | Content |
 |---|---|
 | `reward.json` | 0/1 scores; `reward` is the overall pass |
@@ -233,6 +356,20 @@ trajectory, for any agent: Claude Code and Codex use their own profiles, and
 any other Harbor agent is reported under its own name with the generic
 profile (`harbor.yaml`). No-op and reference-solution runs have no trajectory
 and get the summary only.
+
+A trial that ends in a Harbor exception has no verifier score and counts as
+not passing every check. The summary splits those trials by cause
+(`failure_kind` in `report.py`):
+
+| Kind | Harbor exceptions | Meaning |
+|---|---|---|
+| Agent failures | `AgentTimeoutError`, `NonZeroAgentExitCodeError`, other `Agent*` | The agent ran and failed |
+| Infrastructure failures | `AgentSetup*` (installing the agent CLI), Docker, build, network, rate limit, provider, verifier errors | The agent never got a fair attempt; read as a missing sample |
+| Other | anything else | Inspect `result.json` |
+
+The full report reads the same exception from the record's
+`agent_exit_summary.json` and points setup failures at `agent/setup/` rather
+than at the agent's output.
 
 ### Common evidence structure and adapters
 
@@ -378,7 +515,7 @@ since a ChatGPT sign-in file is not mounted).
 sdks/{name}/
 ├── profile.toml           how to build the SDK; where its skills are
 ├── plugin.py              optional: report labels and trial summaries
-└── template/              Harbor task template shared by all of this SDK's tasks
+└── templates/{template}/  Harbor task templates; a task picks one (NVFLARE: train, fedstats)
     ├── task.toml          default timeouts, resources, workdir
     ├── environment/
     │   └── Dockerfile     installs /opt/sdk/*.whl; copies source/ to /workspace/source
@@ -424,7 +561,7 @@ tasks/{sdk}/{task}/
 | `source` | `"./source"` (a folder here), `{ path = "…" }`, or `{ sdk_path = "…" }` (a path in the SDK source); the table forms take `exclude = ["pattern", …]` for files left out of the copy |
 | `template` | Template under `sdks/{sdk}/templates/` (default: the profile's `default_template`) |
 | `setup` | Shell command run in the project folder at image build, e.g. `python generate_data.py` |
-| `[checks]` | Settings for the template's verifier (train: `sites`, `rounds`, `custom_aggregator`, `local_epochs` (reported only); fedstats: `kind`, `data_dir`, `sites`, `csv_format`, `columns`); overridable with `--check` |
+| `[checks]` | Settings for the template's verifier (train: `sites`, `rounds`, `custom_aggregator`, `key_metric`, `local_epochs` (reported only); fedstats: `kind`, `data_dir`, `sites`, `csv_format`, `columns`); overridable with `--check` |
 | `[harbor.*]` | Overrides merged into the template's `task.toml`, e.g. `[harbor.agent] timeout_sec` |
 
 An ad hoc `pair` is the same input without a folder: the SDK from `--sdk`, the

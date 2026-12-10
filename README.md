@@ -39,8 +39,11 @@ repeat on every SDK revision, agent, and model.
 - **Checked outcomes, not claims.** After the agent finishes, a verifier
   inside the same container checks the actual result. For NVFLARE: the
   original code is untouched, an NVFLARE job was created (with skills, under
-  the skills' file names `client.py` and `job.py`), and a federated
-  simulation finished with the expected sites and rounds.
+  the skills' file names `client.py` and `job.py`), a federated
+  simulation finished with the expected sites and rounds, and, where a task
+  asks, the deployed server picks the best model by the right metric. Checks
+  read what was deployed, so any correct solution passes, not only the one a
+  skill prescribes.
 - **Cost and speed, not only pass/fail.** Agent time, tokens, and cost for each
   arm, so you can see when a skill buys quality with extra cost, or saves both.
 - **Evidence for each trial.** Generated files, SDK logs, and full agent logs
@@ -123,6 +126,8 @@ tasks for each NVFLARE workflow skill (Auto-FL tasks are not included yet):
 | `tasks/nvflare/convert-pytorch-custom-aggregator` | `nvflare-convert-pytorch` (with a custom aggregator) |
 | `tasks/nvflare/convert-lightning` | `nvflare-convert-lightning` |
 | `tasks/nvflare/convert-huggingface` | `nvflare-convert-huggingface` |
+| `tasks/nvflare/convert-huggingface-factory` | `nvflare-convert-huggingface` (Trainer built by a factory, chained `.train()`) |
+| `tasks/nvflare/convert-huggingface-train-only`, `-loss-only`, `-wer` | `nvflare-convert-huggingface` (best-model selection: none, lowest loss, lowest WER; offline) |
 | `tasks/nvflare/fedstats-tabular`, `-no-header`, `-v2`, `-no-header-v2` | `nvflare-fed-stats` (tabular data: with or without a header, one file or train/valid per site) |
 | `tasks/nvflare/fedstats-image` | `nvflare-fed-stats` (image data) |
 
@@ -206,17 +211,23 @@ Use `harbor view jobs/` to browse trials and agent conversations.
 ## Repository layout
 
 The repository keeps three things apart: the tool, what you ask it to run, and
-what each run produces.
+what each run produces. [docs/architecture.md](docs/architecture.md#system-components)
+describes each component and module.
 
 ```text
-skill_uplift/         tool: engine (SDK builds, task generation, report)
+skill_uplift/         tool: engine (SDK builds, task generation, reports)
+  adapters/             Harbor run -> full-report input
+  analysis/             full report engine (from agent-skills-bench)
+  agents/               Harbor agent subclasses (Codex)
 sdks/<name>/          tool: one plugin per SDK
   profile.toml          how to build the SDK and where its skills are
   templates/<name>/     Harbor task templates (NVFLARE: train, fedstats): Dockerfile, verifier, defaults
   plugin.py             report labels and per-trial summaries
-bin/                  run.sh, prepare-sdk.sh, credential discovery
+bin/                  run.sh, prepare-sdk.sh, diagnose.sh, credential discovery
+docker/investigator/  sandbox image for diagnostics
 
 tasks/<sdk>/<task>/   inputs: the task catalog (read only during runs)
+tests/                unit tests
 
 .cache/sdk/           produced: SDK builds, one per revision (git-ignored)
 jobs/                 produced: one folder per run (git-ignored)
@@ -251,8 +262,8 @@ run by `bin/diagnose.sh` in a sandbox container; opt-in). Not yet done:
 
 ## Documentation
 
-- [Design](docs/design.md): goals, decisions, roadmap
-- [Architecture](docs/architecture.md): components, task generation, run folder format
+- [Design](docs/design.md): goals, decisions, how this differs from SkillEvaluator, roadmap
+- [Architecture](docs/architecture.md): components and code layout, task generation, verifier scores, run folder format
 - [Adding an SDK](docs/adding-an-sdk.md): profile, task template, verifier, report plugin
 
 skill-uplift is the Harbor-based successor to
