@@ -1,0 +1,27 @@
+# Task input: read by skill-uplift, never written. See tasks/README.md.
+# Skill under test: nvflare-convert-huggingface
+sdk = "nvflare"
+description = "Convert the SST-2 Hugging Face project, whose Trainer comes from a factory with a chained train() call, to an NVFLARE FedAvg job and simulate 3 sites for 3 rounds."
+
+# Starting project: convert-huggingface's SST-2 project, except that train.py
+# builds the Trainer in build_trainer() and calls build_trainer(...).train()
+# directly. NVFLARE source inspection resolves this form to the Hugging Face
+# converter only from NVFlare PR #5982; earlier versions route it to
+# nvflare-orient. Compare --ref before and after that change.
+# Downloads a small public model (google/bert_uncased_L-2_H-128_A-2), so it needs internet.
+source = "./source"
+# Data is prepared at image build, as in convert-huggingface, and shares its download cache.
+setup = "HF_HOME=/var/cache/task-data/huggingface python prepare_data.py"
+
+[checks]
+sites = 3
+rounds = 3
+local_epochs = 3  # reported in checks.json and the report, not scored
+
+[harbor.environment]
+# The prompt says "the training code in the current directory".
+workdir = "/workspace/source"
+
+[harbor.agent]
+# 3 sites x 3 rounds x 3 epochs of transformer training on CPU.
+timeout_sec = 3600.0
