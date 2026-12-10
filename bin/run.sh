@@ -11,7 +11,8 @@
 #   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
 #                          nop = run nothing; oracle = run the task's solution/solve.sh
 #   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
-#   --attempts N           attempts per arm (default: 1)
+#   --attempts N           attempts per arm (default: 3; 1 for nop and oracle, which have no
+#                          agent variance). One attempt is too noisy to compare arms.
 #   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
 #   --concurrent N         concurrent trials per arm (default: 2)
 #   --check KEY=VALUE      override a task check setting, e.g. --check sites=3 (repeatable)
@@ -49,7 +50,7 @@ PROMPT=""
 JOB_DIR=""
 AGENT="claude"
 MODEL=""
-ATTEMPTS=1
+ATTEMPTS=
 ENV_TYPE="docker"
 CONCURRENT=2
 mat_args=()
@@ -75,6 +76,10 @@ while [[ $# -gt 0 ]]; do
       shift ;;
   esac
 done
+
+if [[ -z "$ATTEMPTS" ]]; then
+  if [[ "$AGENT" == "nop" || "$AGENT" == "oracle" ]]; then ATTEMPTS=1; else ATTEMPTS=3; fi
+fi
 
 abspath() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
 

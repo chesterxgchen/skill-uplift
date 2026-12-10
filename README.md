@@ -169,7 +169,7 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 |---|---|---|
 | `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs nothing and `oracle` runs the task's reference solution; both run only the baseline arm, to check the setup) |
 | `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
-| `--attempts N` | 1 | Attempts per arm; use 3 or more for decisions |
+| `--attempts N` | 3 (1 for `nop`, `oracle`) | Attempts per arm. One attempt is too noisy to compare arms |
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
 | `--concurrent N` | 2 | Trials run at the same time per arm |
 | `--check KEY=VALUE` | from the task | Override a check setting, e.g. `--check rounds=3` |
