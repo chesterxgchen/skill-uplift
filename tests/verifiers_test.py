@@ -751,24 +751,31 @@ def test_selector_detection(train, tmp_path, components, expected, ok):
     assert train.selection_matches(train.model_selection(sim), expected) is ok
 
 
+def _summary(sim, summary):
+    path = sim / "server" / "simulate_job" / "metrics" / "metrics_summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(summary if isinstance(summary, str) else json.dumps(summary))
+
+
 @pytest.mark.parametrize(
-    "expected, best_rounds, ok",
+    "configured, summary, expected, ok",
     [
-        ("eval_neg_loss", [0, 2], True),
-        ("eval_neg_loss", [], False),  # configured, but the metric never reached the server
-        ("", [], True),
+        # the selection the server recorded is the one graded
+        (["eval_neg_loss"], {"key_metric": {"name": "eval_neg_loss", "mode": "max"}, "best_round": 1}, "eval_neg_loss", True),
+        (["-eval_wer"], {"key_metric": {"name": "eval_wer", "mode": "min"}, "best_round": 2}, "eval_neg_wer", True),
+        # both selectors configured, but the recorded selection maximized raw eval_loss
+        (["eval_neg_loss", "eval_loss"], {"key_metric": {"name": "eval_loss", "mode": "max"}, "best_round": 1}, "eval_neg_loss", False),
+        # configured, but the metric never reached the server: nothing selected
+        (["eval_neg_loss"], {"status": "complete"}, "eval_neg_loss", False),
+        (["eval_neg_loss"], None, "eval_neg_loss", False),
+        (["eval_neg_loss"], "{not json", "eval_neg_loss", False),
+        ([], None, "", True),
     ],
 )
-def test_selection_requires_a_selected_round(train, expected, best_rounds, ok):
-    metrics = [expected] if expected else []
-    assert train.selection_passes({"key_metrics": metrics}, expected, best_rounds) is ok
-
-
-def test_best_rounds_come_from_the_completed_attempt(train):
-    log = (
-        "Start FedAvg.\nRound 0 started.\nnew best validation metric at round 0: 1\n"
-        "Start FedAvg.\nRound 0 started.\nRound 1 started.\nRound 2 started.\nFinished FedAvg.\n"
-    )
-    attempts = train.fedavg_attempts(log)
-    assert attempts[0]["best_model_rounds"] == [0]
-    assert attempts[1]["best_model_rounds"] == [] and attempts[1]["completed"] == (train.EXPECTED_ROUNDS <= 3)
+def test_selection_is_graded_on_the_recorded_choice(train, tmp_path, configured, summary, expected, ok):
+    sim = tmp_path / "sim"
+    (sim / "server").mkdir(parents=True)
+    if summary is not None:
+        _summary(sim, summary)
+    selection = {"key_metrics": configured, "recorded": train.recorded_selection(sim)}
+    assert train.selection_passes(selection, expected) is ok
