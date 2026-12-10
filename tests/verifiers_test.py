@@ -696,9 +696,9 @@ def test_only_a_missing_sdk_skill_list_falls_back_to_any_installed_skill(
     "components, expected, ok",
     [
         ([{"id": "agg", "path": "x.Agg"}], "", True),  # train-only: no selector
-        ([{"id": "model_selector", "args": {"key_metric": "accuracy"}}], "", False),
-        ([{"id": "model_selector", "args": {"key_metric": "eval_neg_loss"}}], "eval_neg_loss", True),
-        ([{"id": "model_selector", "args": {"key_metric": "accuracy"}}], "eval_neg_loss", False),
+        ([{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": {"key_metric": "accuracy"}}], "", False),
+        ([{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": {"key_metric": "eval_neg_loss"}}], "eval_neg_loss", True),
+        ([{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": {"key_metric": "accuracy"}}], "eval_neg_loss", False),
     ],
 )
 def test_key_metric_selection(train, tmp_path, components, expected, ok):
@@ -728,5 +728,47 @@ def test_key_metric_unreadable_config_fails(train, tmp_path):
 )
 def test_key_metric_direction(train, tmp_path, args, expected, ok):
     sim = tmp_path / "sim"
-    _config_with(sim, {"components": [{"id": "model_selector", "args": args}]})
+    _config_with(sim, {"components": [{"id": "model_selector", "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector", "args": args}]})
     assert train.selection_matches(train.model_selection(sim), expected) is ok
+
+
+SELECTOR = "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector"
+
+
+@pytest.mark.parametrize(
+    "components, expected, ok",
+    [
+        ([{"id": "model_selector", "path": SELECTOR, "args": {}}], "", False),  # default val_accuracy: enabled
+        ([{"id": "model_selector", "path": SELECTOR, "args": {}}], "val_accuracy", True),
+        ([{"id": "model_selector", "name": "IntimeModelSelector"}], "val_accuracy", True),  # built-in by name
+        ([{"id": "other", "path": "my.Widget", "args": {"key_metric": "eval_neg_loss"}}], "eval_neg_loss", False),
+        ([{"id": "other", "path": "my.Widget", "args": {"key_metric": "eval_neg_loss"}}], "", True),
+    ],
+)
+def test_selector_detection(train, tmp_path, components, expected, ok):
+    sim = tmp_path / "sim"
+    _config_with(sim, {"components": components})
+    assert train.selection_matches(train.model_selection(sim), expected) is ok
+
+
+@pytest.mark.parametrize(
+    "expected, best_rounds, ok",
+    [
+        ("eval_neg_loss", [0, 2], True),
+        ("eval_neg_loss", [], False),  # configured, but the metric never reached the server
+        ("", [], True),
+    ],
+)
+def test_selection_requires_a_selected_round(train, expected, best_rounds, ok):
+    metrics = [expected] if expected else []
+    assert train.selection_passes({"key_metrics": metrics}, expected, best_rounds) is ok
+
+
+def test_best_rounds_come_from_the_completed_attempt(train):
+    log = (
+        "Start FedAvg.\nRound 0 started.\nnew best validation metric at round 0: 1\n"
+        "Start FedAvg.\nRound 0 started.\nRound 1 started.\nRound 2 started.\nFinished FedAvg.\n"
+    )
+    attempts = train.fedavg_attempts(log)
+    assert attempts[0]["best_model_rounds"] == [0]
+    assert attempts[1]["best_model_rounds"] == [] and attempts[1]["completed"] == (train.EXPECTED_ROUNDS <= 3)
