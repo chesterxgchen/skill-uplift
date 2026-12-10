@@ -38,7 +38,8 @@ repeat on every SDK revision, agent, and model.
   effect: their *uplift*.
 - **Checked outcomes, not claims.** After the agent finishes, a verifier
   inside the same container checks the actual result. For NVFLARE: the
-  original code is untouched, a `job.py` was created, and a federated
+  original code is untouched, an NVFLARE job was created (with skills, under
+  the skills' file names `client.py` and `job.py`), and a federated
   simulation finished with the expected sites and rounds.
 - **Cost and speed, not only pass/fail.** Agent time, tokens, and cost for each
   arm, so you can see when a skill buys quality with extra cost, or saves both.

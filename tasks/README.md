@@ -18,11 +18,11 @@ tasks/<sdk>/<task>/
 
 | Task | Skill under test | Template | Starting project (in `source/`) | Checks |
 |---|---|---|---|---|
-| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | source unmodified, `job.py` created, FedAvg simulation with 3 sites and ≥ 3 rounds; local epochs per round reported (not scored) |
+| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | source unmodified, an NVFLARE job created (any file name; with skills, `client.py` and `job.py`), FedAvg simulation with 3 sites and ≥ 3 rounds; local epochs per round reported (not scored) |
 | `nvflare/convert-pytorch-custom-aggregator` | `nvflare-convert-pytorch` | `train` | the same AMES project (`../convert-pytorch/source`) | same, plus a class the agent wrote deriving from an NVFLARE aggregator that the completed simulation's workflow uses |
 | `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | AMES classifier in PyTorch Lightning, with its data | same as `convert-pytorch` |
 | `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | SST-2 sentiment classifier with the Hugging Face Trainer, with prepared data (downloads a small public model; needs internet) | same as `convert-pytorch` |
-| `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/data.csv` with a header row | source and data unmodified, `job.py` created, statistics JSON written, count and mean per numeric feature, per site and Global, match the data |
+| `nvflare/fedstats-tabular` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/data.csv` with a header row | source and data unmodified, an NVFLARE job created (any file name; with skills, `client.py` and `job.py`), statistics JSON written, count and mean per numeric feature, per site and Global, match the data |
 | `nvflare/fedstats-tabular-no-header` | `nvflare-fed-stats` | `fedstats` | the same data without a header row; `README.md` lists the columns | same, with the README's column names |
 | `nvflare/fedstats-tabular-v2` | `nvflare-fed-stats` | `fedstats` | patient CSV data, `site-1..3/{train,valid}.csv` with a header row | same; each file is a dataset, and statistics may be pooled per site or per dataset, named by file (`train`, `valid`) or a fixed alias (`training`; `validation`, `val`) |
 | `nvflare/fedstats-tabular-no-header-v2` | `nvflare-fed-stats` | `fedstats` | the v2 data without a header row; `README.md` lists the columns | same as `fedstats-tabular-v2`, with the README's column names |
