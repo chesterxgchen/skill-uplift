@@ -23,7 +23,7 @@ def describe_trial(checks: dict) -> str:
     """One-line summary from the verifier's checks.json."""
     if not checks:
         return ""
-    jobs = ", ".join(checks.get("job_files") or []) or "no job.py"
+    jobs = ", ".join(checks.get("job_files") or []) or "no job"
     if "kind" in checks:
         return _describe_stats(checks, jobs)
     expected = checks.get("expected") or {}
