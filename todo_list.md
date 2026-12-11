@@ -94,5 +94,3 @@ Revisit later. Current position is in
   (roadmap #8; deferred).
 - [ ] **Share one Dockerfile block** between the `train` and `fedstats` templates
   (roadmap #6).
-- [ ] Local cleanup as needed (old job folders, SDK builds, Docker images); list
-  before deleting.
