@@ -87,10 +87,48 @@ Revisit later. Current position is in
 
 ## 5. Code health and housekeeping
 
+The copied report engine is most of the repo (about 30k lines of code plus
+24k of tests, against about 5.7k lines of harness code). PR #19 removed the
+unused parts; these items reduce what is left.
+
+### Report engine
+
+- [ ] **Cut the engine loose from the old runner.** `adapters/bench.py` (726
+  lines) imports helpers from `analysis/harness/host/runner.py`,
+  `host/build.py` and `container/agent_run.py` (about 4,900 lines together), so
+  those modules stay in the import graph. Move the few helpers `bench.py` uses
+  out of them, then delete what becomes unreachable. Step by step; no rewrite of
+  the engine.
+- [ ] **Shrink `bench.py`.** It mainly rewrites Harbor results into
+  agent-skills-bench's old result layout so the engine can read them. Read
+  Harbor results directly where the engine allows.
+- [ ] **Review `sdks/nvflare/_logic.py` function by function** (4,915 lines;
+  roadmap #8, deferred). PR #19 left it alone on purpose.
 - [ ] **Move NVFLARE analysis into the SDK plugin folder** (design roadmap #3):
   the copied `analysis/` code still has NVFLARE-specific logic outside
   `analysis/harness/sdks/`.
-- [ ] **Second cleanup pass on the report engine**, including `_logic.py`
-  (roadmap #8; deferred).
+- [ ] **Cover `diagnose` in the dead-code guard.** Unused-code removal was
+  checked by rebuilding every saved report; `diagnose` (RCA, code-quality
+  checks) has no such comparison, so code reached only from it is unguarded.
+
+### Harness code
+
 - [ ] **Share one Dockerfile block** between the `train` and `fedstats` templates
-  (roadmap #6).
+  (roadmap #6). They differ only in the CPU torch line and an index URL; the SDK
+  install, wheel check, wheel pin, setup, `pip freeze` and the start-of-run file
+  list are copied in both (the PR #10 pin had to be added twice). `materialize`
+  writes the shared block; templates keep only framework lines.
+- [ ] **Keep agent-specific parsing out of `adapters/trajectory.py`** (620 lines).
+  It holds Codex's output header, polling reconstruction and code-mode
+  expansion beside Claude's error header. Add agent-specific parsing only when
+  a real run needs it; delete it when Harbor's structured fields cover the case.
+- [ ] **Decide on the Codex polling code** (roadmap #5): unproven on a real run.
+  A Codex `convert-pytorch` run with a long simulator job decides whether it goes.
+- [ ] **No third lock.** `runlock.py` guards report writers and `sdk.py` has its
+  own publish lock; both are justified by concurrent runs. Reuse one of them.
+
+### Local cleanup (list paths before deleting)
+
+- [ ] Oracle and superseded run folders under `jobs/`.
+- [ ] Old SDK builds in the SDK cache (one per commit tested).
+- [ ] Docker images for retired task builds.
