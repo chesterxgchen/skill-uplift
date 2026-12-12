@@ -82,10 +82,11 @@ ls -1 "$JOBS" | sort >"$before"
 
 echo "Running ${#task_dirs[@]} task(s), $PARALLEL at a time; logs in $LOGS"
 
-# Progress every PROGRESS_SECONDS (default 60): each started task's current arm
+# Progress at the start and every PROGRESS_SECONDS (default 60): each started task's current arm
 # and how many of its trials have finished (Harbor writes a result.json per trial).
 progress() {
-  while sleep "${PROGRESS_SECONDS:-60}"; do
+  sleep 5  # let the first run folders appear, then report at once and every interval
+  while true; do
     line=""
     while IFS= read -r run; do
       [[ -f "$JOBS/$run/sdk.lock.json" ]] || continue
@@ -95,6 +96,7 @@ progress() {
       line+="  $task: $arm $done_n done;"
     done < <(ls -1 "$JOBS" | sort | comm -13 "$before" -)
     [[ -n "$line" ]] && echo "[$(date +%H:%M)]${line%;}"
+    sleep "${PROGRESS_SECONDS:-60}"
   done
 }
 progress &
