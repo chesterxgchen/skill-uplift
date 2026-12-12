@@ -71,11 +71,29 @@ for ((i = 0; i < ${#run_args[@]}; i += 2)); do
     --sdk-repo) repo="${run_args[i+1]}" ;;
   esac
 done
+# Trials per arm, as run.sh decides it: --attempts, else 1 for nop/oracle, else 3.
+ATTEMPTS=3
+for ((i = 0; i < ${#run_args[@]}; i += 2)); do
+  case "${run_args[i]}" in
+    --agent) case "${run_args[i+1]}" in nop|oracle) ATTEMPTS=1 ;; esac ;;
+  esac
+done
+for ((i = 0; i < ${#run_args[@]}; i += 2)); do
+  [[ "${run_args[i]}" == "--attempts" ]] && ATTEMPTS="${run_args[i+1]}"
+done
 prep=(uv run --quiet python -m skill_uplift prepare --sdk "$SDK")
 [[ -n "$ref" ]] && prep+=(--ref "$ref")
 [[ -n "$repo" ]] && prep+=(--sdk-repo "$repo")
 echo "Preparing the SDK (a new commit builds the wheel, a few minutes; log: $LOGS/prepare.log)"
-(cd "$ROOT" && "${prep[@]}" >"$LOGS/prepare.log" 2>&1) || { echo "SDK build failed; see $LOGS/prepare.log" >&2; exit 1; }
+# A ticker in the background; the build stays in the foreground so Ctrl-C reaches it.
+( start=$SECONDS; while sleep 15; do echo "  ... still preparing the SDK ($((SECONDS - start))s)"; done ) &
+ticker=$!
+prep_ok=1
+(cd "$ROOT" && "${prep[@]}" >"$LOGS/prepare.log" 2>&1) || prep_ok=0
+kill "$ticker" 2>/dev/null || true
+wait "$ticker" 2>/dev/null || true
+[[ $prep_ok -eq 1 ]] || { echo "SDK build failed; see $LOGS/prepare.log" >&2; exit 1; }
+echo "SDK ready: $(grep -o '"commit": "[0-9a-f]*"' "$LOGS/prepare.log" | head -1 | cut -d'"' -f4 | cut -c1-12)"
 
 before="$LOGS/runs-before.txt"
 ls -1 "$JOBS" | sort >"$before"
@@ -91,11 +109,21 @@ progress() {
     while IFS= read -r run; do
       [[ -f "$JOBS/$run/sdk.lock.json" ]] || continue
       task="${run#*-}"; task="${task%-*-*}"
-      arm="baseline"; [[ -d "$JOBS/$run/with_skills" ]] && arm="with_skills"
-      done_n=$(find "$JOBS/$run/$arm" -mindepth 2 -maxdepth 2 -name result.json 2>/dev/null | wc -l | tr -d ' ')
-      line+="  $task: $arm $done_n done;"
+      if [[ -f "$JOBS/$run/report.md" ]]; then
+        line+=$'\n'"  $task: done"
+      elif [[ -d "$JOBS/$run/with_skills" || -d "$JOBS/$run/baseline" ]]; then
+        arm="baseline"; step="1/2"
+        [[ -d "$JOBS/$run/with_skills" ]] && { arm="with skills"; step="2/2"; }
+        dir="$JOBS/$run/${arm/ /_}"
+        finished=$(find "$dir" -mindepth 2 -maxdepth 2 -name result.json 2>/dev/null | wc -l | tr -d ' ')
+        started=$(find "$dir" -mindepth 1 -maxdepth 1 -type d -name '*__*' 2>/dev/null | wc -l | tr -d ' ')
+        mins=$(( ($(date +%s) - $(stat -f %m "$JOBS/$run/sdk.lock.json" 2>/dev/null || stat -c %Y "$JOBS/$run/sdk.lock.json")) / 60 ))
+        line+=$'\n'"  $task: arm $step ($arm), $finished of $ATTEMPTS trials finished, $((started - finished)) running, ${mins} min elapsed"
+      else
+        line+=$'\n'"  $task: generating the task"
+      fi
     done < <(ls -1 "$JOBS" | sort | comm -13 "$before" -)
-    [[ -n "$line" ]] && echo "[$(date +%H:%M)]${line%;}"
+    [[ -n "$line" ]] && echo "[$(date +%H:%M)] progress:$line"
     sleep "${PROGRESS_SECONDS:-60}"
   done
 }
