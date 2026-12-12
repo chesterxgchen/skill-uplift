@@ -256,6 +256,54 @@ Trials that never gave the agent a fair attempt (agent setup, Docker,
 network, provider failures) are reported as infrastructure failures, apart
 from agent failures.
 
+### Graded scores: outcome first, then cost and code
+
+A pass/fail reward hides partial results: a baseline that computes correct
+federated statistics in its own layout, without privacy protection, scores
+the same 0 as one that produces nothing. Each trial therefore gets two graded
+scores, from 0 to 1, and the report keeps them apart so a cheap trial never
+hides a wrong one.
+
+**Outcome score.** Task-specific. Gates come first: if one fails, the outcome
+score is 0. The graded parts follow, weighted toward correctness.
+
+| Task type | Gates | Graded parts (weight) |
+|---|---|---|
+| Federated statistics | Job generated; statistics found in any layout; count and mean correct per site; source unmodified | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
+| ML conversion | Job generated; simulation completed; source unmodified | Model quality (0.7); best-model selection as the task expects (0.3) |
+
+*Model quality* compares the final aggregated validation metric (from the
+server's `metrics_summary.json`) with the task's reference: the same metric
+from the task's oracle run (`solution/solve.sh`), stored in the task folder.
+Within a tolerance of the reference (2% of its value, at least 0.01) the part
+scores 1; it falls linearly to 0 at four tolerances short. Direction follows
+the metric: higher accuracy, lower loss. A task without a reference skips the
+part and says so in the report; a trial whose run records no final metric
+scores 0 on it, with the reason.
+
+**Overall score.** The same parts for every task:
+
+| Part | Weight | Measured by |
+|---|---|---|
+| Outcome | 0.60 | The outcome score |
+| Code quality | 0.15 | Deterministic, over the Python files the agent created: non-blank, non-comment lines; the highest branching complexity of any function; custom framework subclasses (`Controller`, `Executor`, ...) where a built-in component exists |
+| Time | 0.10 | Agent time |
+| Tokens | 0.10 | Input plus output tokens |
+| Layout | 0.05 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
+
+Time, tokens, and the size and complexity parts of code quality have no fixed
+budget, since those depend on the dataset and the number of rounds. Each is
+scored against the best trial of the same run, across both arms: the best
+gets 1, any other gets best ÷ its own. Scores are therefore comparable within
+a run, and across runs only through their outcome parts.
+
+The weights are fixed for all tasks and recorded with each report (as a
+scoring version), so every run is graded the same way. "Success" in the
+report still means every check passed (outcome 1). The report adds the mean
+outcome and overall scores per arm and, per trial, each part's score and the
+reason for any deduction (for example "privacy: exact per-site min/max
+published").
+
 ### Credentials from the agents' own sign-in
 
 `bin/lib/credentials.sh` looks in the same places, in the same order, as
@@ -324,6 +372,12 @@ rather than from each agent's own output:
    for questions a deterministic check cannot settle.
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
+9. **Graded scores**, as designed in
+   [Graded scores](#graded-scores-outcome-first-then-cost-and-code), in three
+   steps: the scoring framework with federated statistics (any-layout
+   statistics, privacy); ML model quality with oracle references; code-quality
+   metrics. A model judge (item 7) may later add what deterministic metrics
+   cannot see, such as readability.
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 Hugging Face conversion tasks for factory-built Trainers and for best-model
