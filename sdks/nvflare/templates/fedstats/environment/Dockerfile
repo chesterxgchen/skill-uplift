@@ -2,8 +2,11 @@
 # Harbor injects into the agent's skills folder differ.
 FROM python:3.12-slim
 
+# nodejs, npm and ripgrep are what Harbor's agent setup (e.g. Codex) would
+# otherwise apt-get install in every trial container; Harbor skips packages that
+# are already present, so they are installed once here, in the cached image.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates procps git \
+    && apt-get install -y --no-install-recommends curl ca-certificates procps git nodejs npm ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Placed here when the run's task is generated: sdk/ holds the SDK wheels and
