@@ -100,37 +100,6 @@ ls -1 "$JOBS" | sort >"$before"
 
 echo "Running ${#task_dirs[@]} task(s), $PARALLEL at a time; logs in $LOGS"
 
-# Progress at the start and every PROGRESS_SECONDS (default 60): each started task's current arm
-# and how many of its trials have finished (Harbor writes a result.json per trial).
-progress() {
-  sleep 5  # let the first run folders appear, then report at once and every interval
-  while true; do
-    line=""
-    while IFS= read -r run; do
-      [[ -f "$JOBS/$run/sdk.lock.json" ]] || continue
-      task="${run#*-}"; task="${task%-*-*}"
-      if [[ -f "$JOBS/$run/report.md" ]]; then
-        line+=$'\n'"  $task: done"
-      elif [[ -d "$JOBS/$run/with_skills" || -d "$JOBS/$run/baseline" ]]; then
-        arm="baseline"; step="1/2"
-        [[ -d "$JOBS/$run/with_skills" ]] && { arm="with skills"; step="2/2"; }
-        dir="$JOBS/$run/${arm/ /_}"
-        finished=$(find "$dir" -mindepth 2 -maxdepth 2 -name result.json 2>/dev/null | wc -l | tr -d ' ')
-        started=$(find "$dir" -mindepth 1 -maxdepth 1 -type d -name '*__*' 2>/dev/null | wc -l | tr -d ' ')
-        mins=$(( ($(date +%s) - $(stat -f %m "$JOBS/$run/sdk.lock.json" 2>/dev/null || stat -c %Y "$JOBS/$run/sdk.lock.json")) / 60 ))
-        line+=$'\n'"  $task: arm $step ($arm), $finished of $ATTEMPTS trials finished, $((started - finished)) running, ${mins} min elapsed"
-      else
-        line+=$'\n'"  $task: generating the task"
-      fi
-    done < <(ls -1 "$JOBS" | sort | comm -13 "$before" -)
-    [[ -n "$line" ]] && echo "[$(date +%H:%M)] progress:$line"
-    sleep "${PROGRESS_SECONDS:-60}"
-  done
-}
-progress &
-progress_pid=$!
-trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
-
 # Run folders this sweep created: new since it started, named for one of its tasks.
 sweep_runs() {
   ls -1 "$JOBS" | sort | comm -13 "$before" - | while IFS= read -r run; do
@@ -139,6 +108,20 @@ sweep_runs() {
     done
   done
 }
+
+# Progress at the start and every PROGRESS_SECONDS (default 60): per task, its arm
+# and trials finished; per trial, elapsed time and phase (skill_uplift/progress.py).
+progress() {
+  sleep 5  # let the first run folders appear, then report at once and every interval
+  while true; do
+    # shellcheck disable=SC2046
+    (cd "$ROOT" && python3 -m skill_uplift.progress "$JOBS" $(sweep_runs) --attempts "$ATTEMPTS") || true
+    sleep "${PROGRESS_SECONDS:-60}"
+  done
+}
+progress &
+progress_pid=$!
+trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
 
 on_interrupt() {
   trap - INT TERM
