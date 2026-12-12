@@ -18,6 +18,10 @@
 # Each task's log goes to jobs/sweep-<stamp>-logs/<task>.log. A failed task
 # does not stop the others; the summary covers every run that produced trials.
 #
+# Ctrl-C stops every task and removes the run folders this sweep created that
+# did not finish (no report.md), plus the sweep's log folder; finished runs are
+# kept and listed. Each removed folder is printed.
+#
 # Example:
 #   bin/sweep.sh --agent codex --ref 8587f97
 
@@ -97,20 +101,61 @@ progress &
 progress_pid=$!
 trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
 
+# Run folders this sweep created: new since it started, named for one of its tasks.
+sweep_runs() {
+  ls -1 "$JOBS" | sort | comm -13 "$before" - | while IFS= read -r run; do
+    for d in "${task_dirs[@]}"; do
+      case "$run" in *-"$(basename "$d")"-*-????) echo "$run"; break ;; esac
+    done
+  done
+}
+
+on_interrupt() {
+  trap - INT TERM
+  echo
+  echo "Stopping: waiting for the tasks to shut down their containers..."
+  kill "$progress_pid" 2>/dev/null || true
+  # Ctrl-C already reached every task (same process group). Wait, up to 3 minutes,
+  # until no Harbor process still writes into this sweep's runs (it stops containers).
+  runs="$(sweep_runs)"
+  for _ in $(seq 1 90); do
+    busy=0
+    for run in $runs; do pgrep -f "harbor run .*$JOBS/$run" >/dev/null 2>&1 && busy=1; done
+    [[ $busy -eq 0 ]] && break
+    sleep 2
+  done
+  [[ $busy -eq 1 ]] && echo "Note: some Harbor processes are still running; check with: ps aux | grep 'harbor run'"
+  while IFS= read -r run; do
+    if [[ -f "$JOBS/$run/report.md" ]]; then
+      echo "  kept (finished)  jobs/$run"
+    else
+      rm -r "${JOBS:?}/$run"
+      echo "  removed          jobs/$run"
+    fi
+  done < <(sweep_runs)
+  rm -r "${LOGS:?}"
+  echo "  removed          ${LOGS#"$ROOT"/}"
+  left=$(docker ps -q --filter "label=com.docker.compose.project" --filter "status=running" 2>/dev/null | wc -l | tr -d ' ')
+  [[ "$left" != "0" ]] && echo "Note: $left compose container(s) still running; check with: docker ps"
+  exit 130
+}
+trap on_interrupt INT TERM
+
 export ROOT LOGS
+# In the foreground: Ctrl-C reaches xargs, run.sh and Harbor together (a
+# background job would ignore it), then the trap runs once xargs exits.
 printf '%s\n' "${task_dirs[@]}" | xargs -P "$PARALLEL" -I{} bash -c '
   dir="$1"; shift
   name="$(basename "$dir")"
   echo "  start  $name"
   if "$ROOT/bin/run.sh" "$dir" "$@" >"$LOGS/$name.log" 2>&1; then echo "  done   $name"
   else echo "  FAILED $name (see $LOGS/$name.log)"; fi
-' _ {} ${run_args[@]+"${run_args[@]}"}
+' _ {} ${run_args[@]+"${run_args[@]}"} || true
 
-# The runs this sweep created: run folders that did not exist before it started.
 new_runs=()
 while IFS= read -r name; do
   [[ -f "$JOBS/$name/sdk.lock.json" ]] && new_runs+=("$JOBS/$name")
-done < <(ls -1 "$JOBS" | sort | comm -13 "$before" -)
+done < <(sweep_runs)
 
 if [[ ${#new_runs[@]} -eq 0 ]]; then
   echo "No run folders were created; see the logs in $LOGS" >&2
