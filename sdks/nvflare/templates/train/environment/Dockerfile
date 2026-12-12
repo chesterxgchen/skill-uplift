@@ -9,6 +9,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates procps git nodejs npm ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
+# The Codex CLI, so Codex trials skip Harbor's per-trial install (nvm, Node,
+# npm; about two minutes each). Harbor accepts any installed version when none
+# is pinned and records it as the agent version. The version is whatever npm
+# had when this layer was built; it changes only when the image is rebuilt.
+RUN npm install -g @openai/codex && codex --version
+
 # CPU PyTorch is preinstalled so trials measure the conversion, not a large
 # framework download. The agent still checks requirements as the skill directs.
 RUN pip install --no-cache-dir "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
