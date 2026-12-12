@@ -70,13 +70,33 @@ done
 prep=(uv run --quiet python -m skill_uplift prepare --sdk "$SDK")
 [[ -n "$ref" ]] && prep+=(--ref "$ref")
 [[ -n "$repo" ]] && prep+=(--sdk-repo "$repo")
-echo "Preparing the SDK: ${prep[*]}"
+echo "Preparing the SDK (a new commit builds the wheel, a few minutes; log: $LOGS/prepare.log)"
 (cd "$ROOT" && "${prep[@]}" >"$LOGS/prepare.log" 2>&1) || { echo "SDK build failed; see $LOGS/prepare.log" >&2; exit 1; }
 
 before="$LOGS/runs-before.txt"
 ls -1 "$JOBS" | sort >"$before"
 
 echo "Running ${#task_dirs[@]} task(s), $PARALLEL at a time; logs in $LOGS"
+
+# Progress every PROGRESS_SECONDS (default 60): each started task's current arm
+# and how many of its trials have finished (Harbor writes a result.json per trial).
+progress() {
+  while sleep "${PROGRESS_SECONDS:-60}"; do
+    line=""
+    while IFS= read -r run; do
+      [[ -f "$JOBS/$run/sdk.lock.json" ]] || continue
+      task="${run#*-}"; task="${task%-*-*}"
+      arm="baseline"; [[ -d "$JOBS/$run/with_skills" ]] && arm="with_skills"
+      done_n=$(find "$JOBS/$run/$arm" -mindepth 2 -maxdepth 2 -name result.json 2>/dev/null | wc -l | tr -d ' ')
+      line+="  $task: $arm $done_n done;"
+    done < <(ls -1 "$JOBS" | sort | comm -13 "$before" -)
+    [[ -n "$line" ]] && echo "[$(date +%H:%M)]${line%;}"
+  done
+}
+progress &
+progress_pid=$!
+trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
+
 export ROOT LOGS
 printf '%s\n' "${task_dirs[@]}" | xargs -P "$PARALLEL" -I{} bash -c '
   dir="$1"; shift
