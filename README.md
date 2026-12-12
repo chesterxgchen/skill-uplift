@@ -113,6 +113,14 @@ of the same version in the SDK checkout (`~/projects/NVFlare`). With any of them
 the first run builds the wheel from that ref and takes the skills from the same
 commit. Either way the wheel and the skills are one version, and both are cached. Each run then writes `jobs/<stamp>-<task>-<agent>-<id>/report.md`.
 
+To compare several tasks run against one SDK commit, put their runs in one table
+(pass rate per arm, agent time, token and cost changes, and the with-skills
+checks that did not always pass):
+
+```bash
+uv run python -m skill_uplift summary --commit 8587f97 --agent codex --out summary.md
+```
+
 ## Inputs: where the prompt and the job folder go
 
 There are two ways to say what to run.

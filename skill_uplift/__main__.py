@@ -73,6 +73,12 @@ def main() -> None:
         action="store_true",
         help="Skip the full agent-skills-bench report (<run_dir>/bench/), written by default for Claude and Codex runs",
     )
+    s = sub.add_parser("summary", help="One effectiveness and efficiency table across run folders")
+    s.add_argument("run_dirs", type=Path, nargs="*", help="Run folders (default: every run under --jobs-dir)")
+    s.add_argument("--jobs-dir", type=Path, default=Path("jobs"))
+    s.add_argument("--commit", help="Only runs whose SDK commit starts with this (e.g. 8587f97)")
+    s.add_argument("--agent", help="Only runs by this agent (e.g. codex)")
+    s.add_argument("--out", type=Path, help="Also write the table to this file")
     d = sub.add_parser(
         "diagnose",
         help="Agent-driven root-cause analysis and code-quality evaluation for a run's full report (RUN_DIR/bench/)",
@@ -117,6 +123,14 @@ def main() -> None:
         print(f"Summary: {out}")
         if not args.no_bench:
             _write_bench_report(args.run_dir)
+    elif args.command == "summary":
+        from skill_uplift import summary
+
+        runs = args.run_dirs or summary.find_runs(args.jobs_dir, commit=args.commit, agent=args.agent)
+        text = summary.render(runs)
+        if args.out:
+            args.out.write_text(text)
+        print(text)
     elif args.command == "diagnose":
         from skill_uplift.diagnostics import diagnose
 
