@@ -62,12 +62,10 @@ def test_framework_subclass_is_counted(tmp_path):
 
 
 def test_project_edits_are_a_deduction_not_a_gate():
-    docs = _graded()
-    docs["source_edits"] = {"penalty": 0.1, "files": ["source/README.md"], "reason": "changed project documentation"}
-    code = _graded(privacy=0)
-    code["source_edits"] = {"penalty": 0.3, "files": ["source/train.py"], "reason": "changed project code"}
-    assert scoring.outcome(_trial("baseline", docs)).outcome == 0.9
-    assert scoring.outcome(_trial("baseline", code)).outcome == 0.42
+    edited = _graded(privacy=0)
+    edited["source_edits"] = {"deduction": 0.1, "files": ["source/train.py"], "reason": "modified project files"}
+    s = scoring.outcome(_trial("with_skills", edited))
+    assert s.outcome == 0.5 and any("source modified" in r for r in s.reasons)
 
 
 def test_legacy_source_gate_failure_needs_a_rerun():

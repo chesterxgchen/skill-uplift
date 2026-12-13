@@ -679,26 +679,18 @@ def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> Non
 
 
 
-# Graded outcome: editing the user's project is a deduction, not a gate
+# Graded outcome: editing the user's project costs a fixed 0.1 in both arms
 # (docs/design.md, "Graded scores"); reward.json keeps source_unmodified pass/fail.
-DOC_SUFFIXES = {".md", ".rst", ".txt"}
-DOC_EDIT_PENALTY, CODE_EDIT_PENALTY = 0.1, 0.3
+SOURCE_EDIT_DEDUCTION = 0.1
 
 
 def source_edits(delta: dict) -> dict:
     changed = list(delta["modified"]) + list(delta["deleted"])
-    code = [
-        rel for rel in changed
-        if rel in delta["deleted"] or Path(rel).suffix not in DOC_SUFFIXES or Path(rel).name.startswith("requirements")
-    ]
-    penalty = CODE_EDIT_PENALTY if code else DOC_EDIT_PENALTY if changed else 0.0
-    if not changed:
-        reason = ""
-    elif code:
-        reason = "changed project code or requirements: " + ", ".join(code)
-    else:
-        reason = "changed project documentation: " + ", ".join(changed)
-    return {"penalty": penalty, "files": changed, "reason": reason}
+    return {
+        "deduction": SOURCE_EDIT_DEDUCTION if changed else 0.0,
+        "files": changed,
+        "reason": ("modified project files: " + ", ".join(changed)) if changed else "",
+    }
 
 
 def final_global_model(sim_root: Path) -> Path | None:
