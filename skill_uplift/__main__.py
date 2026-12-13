@@ -79,6 +79,10 @@ def main() -> None:
     s.add_argument("--commit", help="Only runs whose SDK commit starts with this (e.g. 8587f97)")
     s.add_argument("--agent", help="Only runs by this agent (e.g. codex)")
     s.add_argument("--out", type=Path, help="Also write the table to this file")
+    cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
+    cr.add_argument("run_dir", type=Path)
+    cr.add_argument("--reviewer", default="claude", choices=["claude", "codex"])
+    cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
     d = sub.add_parser(
         "diagnose",
         help="Agent-driven root-cause analysis and code-quality evaluation for a run's full report (RUN_DIR/bench/)",
@@ -133,6 +137,10 @@ def main() -> None:
         print(text)
         if text.startswith("No runs"):
             raise SystemExit(1)
+    elif args.command == "review-code":
+        from skill_uplift.code_review import review_run
+
+        print(f"Code review: {review_run(args.run_dir, reviewer=args.reviewer, seed=args.seed)}")
     elif args.command == "diagnose":
         from skill_uplift.diagnostics import diagnose
 

@@ -426,11 +426,14 @@ rather than from each agent's own output:
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
 9. **Graded scores**, as designed in
-   [Graded scores](#graded-scores-outcome-first-then-cost-and-code), in three
-   steps: the scoring framework with federated statistics (any-layout
-   statistics, privacy); ML model quality with oracle references; the
-   code-quality review (the first use of item 7's model judge, building on the
-   existing agent code-quality evaluation in `bin/diagnose.sh`).
+   [Graded scores](#graded-scores-outcome-first-then-cost-and-code). Done:
+   gates and parts from the fed-stats and train verifiers (`checks.json`,
+   `graded`), the scoring module (`skill_uplift/scoring.py`, scoring version
+   `graded-1`), the blind code review (`skill_uplift review-code`), and model
+   quality for the AMES tasks (`tests/ames/evaluate.py`, a verifier-only half
+   of the scaffold test split, oracle references in each task's
+   `tests/reference.json`). Left: verifier evaluations and references for the
+   Hugging Face tasks, whose graded outcome is n/a until then.
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 Hugging Face conversion tasks for factory-built Trainers and for best-model

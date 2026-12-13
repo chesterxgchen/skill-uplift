@@ -12,7 +12,8 @@ from pathlib import Path
 
 from skill_uplift.loaders.harbor import load_run
 from skill_uplift.plugins import load_plugin
-from skill_uplift.report import _delta, _fmt, score_keys, summarize
+from skill_uplift.report import _delta, _fmt, graded_means, score_keys, summarize
+from skill_uplift.scoring import score_run
 
 
 def _lock(run_dir: Path) -> dict:
@@ -59,10 +60,13 @@ def render(run_dirs: list[Path]) -> str:
         s = summarize(trials)
         base, skill = s["baseline"], s["with_skills"]
         task = trials[0].task
+        m = graded_means(score_run(trials, run_dir))
         failures = sum(arm[k] for arm in (base, skill) for k in ("agent_failures", "infrastructure_failures"))
         rows.append(
             f"| {task} | {trials[0].agent} "
             f"| {_rate(base, 'reward')} | {_rate(skill, 'reward')} | {_delta(_pass_rate(base, 'reward'), _pass_rate(skill, 'reward'), 'pct')} "
+            f"| {_fmt(m[('baseline', 'outcome')])} | {_fmt(m[('with_skills', 'outcome')])} "
+            f"| {_fmt(m[('baseline', 'overall')])} | {_fmt(m[('with_skills', 'overall')])} "
             f"| {_fmt(base['agent_seconds'], 'sec')} | {_fmt(skill['agent_seconds'], 'sec')} "
             f"| {_delta(base['agent_seconds'], skill['agent_seconds'], 'sec')} "
             f"| {_delta(base['input_tokens'], skill['input_tokens'], 'int')} "
@@ -85,12 +89,14 @@ def render(run_dirs: list[Path]) -> str:
         "",
         f"- SDK commit(s): {', '.join(sorted(commits))}",
         "- Effectiveness: trials that passed every check, baseline vs with skills.",
+        "- Outcome and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); n/a when a required part is unmeasured.",
         "- Efficiency: average agent time per trial, and the with-skills change in input tokens and cost.",
         "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
         "",
-        "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Time (baseline) | Time (skills) "
+        "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Outcome (baseline) | Outcome (skills) "
+        "| Overall (baseline) | Overall (skills) | Time (baseline) | Time (skills) "
         "| Time change | Input tokens change | Cost change | Failures | Run |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         *rows,
     ]
     if gaps:

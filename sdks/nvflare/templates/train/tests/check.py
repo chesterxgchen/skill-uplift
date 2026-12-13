@@ -58,6 +58,8 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 _CONFIG_PATH = Path("/tests/task_checks.json")
@@ -68,6 +70,13 @@ CUSTOM_AGGREGATOR = bool(_CONFIG.get("custom_aggregator", False))
 EXPECTED_LOCAL_EPOCHS = float(_CONFIG["local_epochs"]) if "local_epochs" in _CONFIG else None
 # "" means model selection must be disabled; None means not checked.
 EXPECTED_KEY_METRIC = str(_CONFIG["key_metric"]) if "key_metric" in _CONFIG else None
+# How the verifier measures model quality: a folder under /tests holding
+# evaluate.py (e.g. "ames"), "none" when the task does not require it (train
+# only), or unset when no verifier evaluation exists yet (the graded outcome is
+# then n/a). The oracle's result on the same holdout is /tests/task/reference.json.
+MODEL_QUALITY = _CONFIG.get("model_quality")
+TESTS = Path(__file__).resolve().parent
+REFERENCE = TESTS / "task" / "reference.json"
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 # Where Harbor uploads --skill skills, only in the with_skills arm: the task's
@@ -669,6 +678,58 @@ def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> Non
         copy(SETUP_INPUTS / rel, EVIDENCE / "setup" / rel)
 
 
+def final_global_model(sim_root: Path) -> Path | None:
+    """The final global model the simulation's persistor saved in the server
+    workspace: FL_global_model.pt (NVFLARE's default name), else the newest
+    other model file that is not a best-model copy."""
+    server = sim_root / "server"
+    if not server.is_dir():
+        return None
+    models = [p for p in server.rglob("*") if p.is_file() and p.suffix in {".pt", ".pth", ".ckpt"}]
+    named = [p for p in models if p.name == "FL_global_model.pt"]
+    others = [p for p in models if "best" not in p.name.lower()]
+    pick = named or others
+    return max(pick, key=lambda p: p.stat().st_mtime) if pick else None
+
+
+def model_quality(sim_root: Path | None) -> dict:
+    """Score 0-1 against the oracle reference: 1 within tolerance (2% of the
+    reference, at least 0.01), falling linearly to 0 at four tolerances short.
+    score None means unmeasurable for a reason outside the trial."""
+    if MODEL_QUALITY in (None, ""):
+        return {"score": None, "reason": "no verifier evaluation for this task yet"}
+    evaluator = TESTS / MODEL_QUALITY / "evaluate.py"
+    if not evaluator.is_file():
+        return {"score": None, "reason": f"evaluator {MODEL_QUALITY}/evaluate.py missing"}
+    try:
+        reference = json.loads(REFERENCE.read_text())
+    except (OSError, ValueError):
+        reference = None
+    model = final_global_model(sim_root) if sim_root else None
+    if model is None:
+        return {"score": 0, "reason": "no saved global model in the completed simulation", "reference": reference}
+    try:
+        done = subprocess.run(
+            [sys.executable, str(evaluator), str(model), str(WORKSPACE / "source")],
+            capture_output=True, text=True, timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return {"score": 0, "reason": "evaluation timed out", "model": str(model), "reference": reference}
+    if done.returncode != 0:
+        why = (done.stderr.strip().splitlines() or ["unknown error"])[-1]
+        return {"score": 0, "reason": f"global model could not be evaluated: {why}", "model": str(model), "reference": reference}
+    measured = json.loads(done.stdout.strip().splitlines()[-1])
+    result = {"model": str(model), "measured": measured, "reference": reference}
+    if not reference or reference.get("metric") != measured.get("metric"):
+        return {**result, "score": None, "reason": "oracle reference not recorded for this task"}
+    ref, value = float(reference["value"]), float(measured["value"])
+    tolerance = max(0.02 * abs(ref), 0.01)
+    shortfall = (ref - value) if reference.get("direction", "max") == "max" else (value - ref)
+    score = 1.0 if shortfall <= tolerance else max(0.0, 1 - (shortfall - tolerance) / (3 * tolerance))
+    reason = "" if score == 1 else f"{measured['metric']} {value:.3f} vs oracle {ref:.3f}"
+    return {**result, "score": round(score, 3), "reason": reason}
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     delta = workspace_delta()
@@ -730,6 +791,32 @@ def main() -> None:
             expected["local_epochs"] = EXPECTED_LOCAL_EPOCHS
     scores["reward"] = int(all(scores.values()))
 
+    # Graded parts (docs/design.md, "Graded scores"); reward.json keeps pass/fail.
+    completed = [s for s in simulations if s["completed"]]
+    sim_path = (graded or {}).get("simulation") or (completed[0]["path"] if completed else None)
+    gates = {k: scores[k] for k in ("job_generated", "simulation_completed", "source_unmodified")}
+    if CUSTOM_AGGREGATOR:
+        gates["custom_aggregator"] = scores["custom_aggregator"]
+    if MODEL_QUALITY == "none":
+        parts = {"training_completed": {"score": scores["simulation_completed"], "weight": 1.0}}
+        quality = None
+    else:
+        quality = model_quality(Path(sim_path) if sim_path and all(gates.values()) else None)
+        parts = {"model_quality": {"score": quality["score"], "weight": 0.7, "reason": quality.get("reason", "")}}
+        if EXPECTED_KEY_METRIC is not None:
+            parts["best_model_selection"] = {"score": scores["key_metric"], "weight": 0.3}
+        else:
+            parts["best_model_selection"] = {"applies": False, "weight": 0.3, "reason": "task sets no key_metric"}
+    graded_parts = {
+        "gates": gates,
+        "parts": parts,
+        "layout": {
+            "score": round(max(0, len(CONVENTION_FILES) - len(conventions["missing"])) / len(CONVENTION_FILES), 3),
+            "reason": "missing " + ", ".join(conventions["missing"]) if conventions["missing"] else "",
+        },
+        "model_quality": quality,
+    }
+
     checks = {
         "scores": scores,
         "job_files": job_files,
@@ -738,6 +825,7 @@ def main() -> None:
         "workspace_delta": delta,
         "simulations": simulations,
         "expected": expected,
+        "graded": graded_parts,
     }
     if graded is not None:
         checks["graded_simulation"] = graded["simulation"]
