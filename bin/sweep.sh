@@ -30,6 +30,7 @@
 #     sweep.log      this console output
 #     summary.md, summary.html, summary.json
 #     prepare.log    the SDK build
+#     skill_gates.log  the skill gates scan of the prepared skills
 #     runs.txt       run folders this sweep created
 #     logs/<task>.log  console output of bin/run.sh for that task
 #
@@ -148,6 +149,17 @@ kill "$ticker" 2>/dev/null || true
 wait "$ticker" 2>/dev/null || true
 [[ $prep_ok -eq 1 ]] || { echo "SDK build failed; see $SWEEP/prepare.log" >&2; exit 1; }
 echo "SDK ready: $(grep -o '"commit": "[0-9a-f]*"' "$SWEEP/prepare.log" | head -1 | cut -d'"' -f4 | cut -c1-12)"
+
+# Skill gates once per skills build, before any task: every run.sh then copies
+# the cached result instead of scanning while trials run (docs/design.md,
+# "Skill gates"). Reported, never scored; a failure here only warns.
+SKILLS_DIR="$(sed -n 's/^Skills: //p' "$SWEEP/prepare.log" | tail -1)"
+if [[ -n "$SKILLS_DIR" ]]; then
+  echo "Skill gates on the prepared skills (log: $SWEEP/skill_gates.log)"
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift skill-gates --skills "$SKILLS_DIR" --reuse) \
+    >"$SWEEP/skill_gates.log" 2>&1 \
+    || echo "Skill gates failed before the tasks (see $SWEEP/skill_gates.log); each run retries" >&2
+fi
 
 # Each run.sh records the exact run folder it creates here, so the sweep never
 # mistakes another run (started elsewhere, for the same task) for its own.

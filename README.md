@@ -265,14 +265,15 @@ Use `harbor view jobs/` to browse trials and agent conversations.
 **Skill gates.** Every run also checks the skills it injects with
 [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier-1 (static
 checks: security, secrets, PII, license, quality and more; no LLM, no API key),
-pinned at 1.4.0 in a container, while the trials run. Results go to
+pinned at 1.4.0 in a container, before the trials (never alongside them). Results go to
 `jobs/<run>/skill_gates.json`, a Skill gates section in `report.md`, and the
 sweep summary's Skill gates and Needs attention sections. A failed gate warns;
 it never changes scores, pass rates or exit codes. Each skill gets a **security** verdict (security scan,
 secrets, code risk, PII, Unicode smuggling, dependency audit, code integrity) and
 a **quality** verdict (schema, quality score 0-100, script lint, license, harness
-compatibility). The first run builds the gate image (a few minutes); the tasks
-of a sweep share one scan per skills content and day. To scan again (for
+compatibility). The first run builds the gate image (a few minutes). A sweep
+scans its prepared skills once before its tasks, and each run reuses that scan
+(cached per skill content and day). To scan again (for
 example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
 [Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
 

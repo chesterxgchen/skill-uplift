@@ -16,14 +16,12 @@ by severity, the failed checks and the top findings with file and line.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import signal
 import subprocess
 import tempfile
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -37,11 +35,13 @@ PARALLEL = 4
 TIMEOUT_SECONDS = 600  # one skill's scan
 BUILD_TIMEOUT_SECONDS = 1200
 INSPECT_TIMEOUT_SECONDS = 60  # the image build
-LOCK_WAIT_SECONDS = 1800  # waiting for another run's scan of the same skills
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
-SCHEMA = 2
+SCHEMA = 3
 # SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
+# These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
+# an upgrade, compare them with a real report's results[].validator, or a
+# renamed security check silently counts as quality.
 SECURITY_CHECKS = (
     "Security Scan", "Secrets Detection", "Code Risk Analysis", "PII Scan", "Unicode Smuggling Detection",
     "Dependency Vulnerability Audit", "Code Integrity & Hygiene",
@@ -188,75 +188,85 @@ def _scan(image: str, skills: Path, name: str, out: Path) -> dict:
     return summarize(name, report)
 
 
-def _lock(path: Path, deadline: float):
-    """An exclusive lock on path, waiting at most until deadline."""
-    stream = open(path, "w")  # noqa: SIM115 - held by the caller's with-block
-    while True:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return stream
-        except BlockingIOError:
-            if time.monotonic() > deadline:
-                stream.close()
-                raise SystemExit(f"skill gates: another scan of these skills held {path} for over {LOCK_WAIT_SECONDS}s")
-            time.sleep(2)
+def skill_digest(skills: Path, name: str) -> str:
+    """One skill's content (its folder under skills/)."""
+    d = skills / name
+    return _digest_files(sorted(p for p in d.rglob("*") if p.is_file() and not p.is_symlink()), skills)
 
 
 def scan(skills: Path, reuse: bool = True) -> dict:
-    """Gate results for a skills folder. With reuse, a same-day result for the
-    same skills and image comes from the cache (the tasks of a sweep share one
-    scan); without it the skills are scanned again. A result with a scanner
-    error is never cached, so a retry scans again."""
-    image = ensure_image()
+    """Gate results for a skills folder, cached per skill. With reuse, a
+    same-day result for the same skill content and image comes from the cache,
+    so a sweep that scanned its prepared skills once serves every task, even one
+    that excludes some of them; without reuse every skill is scanned again. A
+    result with a scanner error is never cached, so a retry scans again. No
+    lock: two cold scans only repeat work, and each cache write is atomic."""
     import datetime
 
+    image = ensure_image()
     # Per day: vulnerability data changes even when the skills do not.
     today = datetime.date.today().isoformat()
-    key = f"{skills_digest(skills)[:24]}-{image.rsplit('-', 1)[-1]}-{today}-v{SCHEMA}"
+    suffix = f"{image.rsplit('-', 1)[-1]}-{today}-v{SCHEMA}"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cached = CACHE_DIR / f"{key}.json"
-    # Tasks of a sweep start together: one scans, the others wait and reuse it.
-    with _lock(CACHE_DIR / f"{key}.lock", time.monotonic() + LOCK_WAIT_SECONDS):
-        if reuse and cached.is_file():
-            return json.loads(cached.read_text())
-        names = [d.name for d in skill_dirs(skills)]
+    names = [d.name for d in skill_dirs(skills)]
+    paths = {n: CACHE_DIR / f"{skill_digest(skills, n)[:24]}-{suffix}.json" for n in names}
+    results: dict[str, dict] = {}
+    if reuse:
+        for n, path in paths.items():
+            try:
+                results[n] = json.loads(path.read_text())
+            except (OSError, ValueError):
+                pass
+    todo = [n for n in names if n not in results]
+    if todo:
         with tempfile.TemporaryDirectory(prefix="gates-") as tmp:
             out = Path(tmp)
             pool = ThreadPoolExecutor(max_workers=PARALLEL)
             try:
-                results = list(pool.map(lambda n: _scan(image, skills, n, out), names))
+                scanned = list(pool.map(lambda n: _scan(image, skills, n, out), todo))
             finally:
                 # On a stop signal, queued skills never start and running scans are not awaited.
                 pool.shutdown(wait=not _STOPPING, cancel_futures=True)
-        data = {
-            "tool": "skillevaluator",
-            "schema": SCHEMA,
-            "version": SKILLEVALUATOR_VERSION,
-            "tier": "tier1 (static, no LLM)",
-            "image": image,
-            "skills_digest": key,
-            "date": today,
-            "skills": results,
-            "passed": all(r["status"] == "passed" for r in results),
-        }
-        if any(r["status"] == "error" for r in results):
-            cached.unlink(missing_ok=True)  # a scanner error: the next run scans again
-        else:
-            tmp_path = cached.with_suffix(".tmp")
-            tmp_path.write_text(json.dumps(data, indent=2) + "\n")
-            tmp_path.replace(cached)
-        return data
+        for n, result in zip(todo, scanned):
+            results[n] = result
+            if result["status"] == "error":
+                paths[n].unlink(missing_ok=True)  # a scanner error: the next run scans again
+                continue
+            tmp_path = paths[n].with_suffix(f".{os.getpid()}.tmp")
+            tmp_path.write_text(json.dumps(result, indent=2) + "\n")
+            tmp_path.replace(paths[n])
+    ordered = [results[n] for n in names]
+    return {
+        "tool": "skillevaluator",
+        "schema": SCHEMA,
+        "version": SKILLEVALUATOR_VERSION,
+        "tier": "tier1 (static, no LLM)",
+        "image": image,
+        "skills_digest": skills_digest(skills),
+        "date": today,
+        "skills": ordered,
+        "passed": all(r["status"] == "passed" for r in ordered),
+    }
 
 
-def gate_run(run_dir: Path, reuse: bool = False) -> Path:
-    """Scan the skills this run injects and write RUN_DIR/skill_gates.json.
-    bin/run.sh passes reuse (a sweep scans once); a manual rerun scans again."""
-    skills = run_dir / "skills"
+def scan_stoppable(skills: Path, reuse: bool) -> dict:
+    """scan() for a CLI process: SIGTERM or Ctrl-C stops queued scans and kills
+    running containers."""
     if not skill_dirs(skills):
         raise SystemExit(f"{skills} has no skills to check")
     signal.signal(signal.SIGTERM, _stop_containers)
     signal.signal(signal.SIGINT, _stop_containers)
-    data = scan(skills, reuse=reuse)
+    return scan(skills, reuse=reuse)
+
+
+def gate_run(run_dir: Path, reuse: bool = False) -> Path:
+    """Scan the skills this run injects and write RUN_DIR/skill_gates.json.
+    bin/run.sh passes reuse, so a run copies the result its sweep scanned
+    before the tasks started; a manual rerun scans again."""
+    skills = run_dir / "skills"
+    if not skill_dirs(skills):
+        raise SystemExit(f"{skills} has no skills to check")
+    data = scan_stoppable(skills, reuse=reuse)
     out = run_dir / RESULT_FILE
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")

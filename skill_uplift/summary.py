@@ -129,8 +129,18 @@ def gate_sets(tasks: list[dict]) -> list[dict]:
             continue
         key = json.dumps([gates.get("skills_digest"), gates.get("skills")], sort_keys=True, default=str)
         entry = by_key.setdefault(key, {**gates, "tasks": []})
-        entry["tasks"].append(t["task"])
+        entry["tasks"].append(run_label(t))
     return list(by_key.values())
+
+
+def run_label(t: dict) -> str:
+    """A task and its run ID: a sweep may hold several runs of one task."""
+    return f"{t['task']} ({t['run']})" if t.get("run") and t["run"] != t["task"] else t["task"]
+
+
+def ungated(tasks: list[dict]) -> list[str]:
+    """Runs with no skill-gate result (the scan failed, timed out or never ran)."""
+    return [run_label(t) for t in tasks if not t.get("gates")]
 
 
 def to_json(tasks: list[dict]) -> str:
@@ -196,11 +206,16 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
     sets = gate_sets(tasks)
     if not sets:
         lines.append("Not run for these runs.")
+    missing = ungated(tasks)
+    if sets and missing:
+        lines.append(f"Not run for {len(missing)} of {len(tasks)} runs: {', '.join(missing)}. "
+                     "The counts below cover only the scanned runs.")
+        lines.append("")
     if len(sets) > 1:
-        lines.append("Gate results differ between runs; each is listed with its tasks.")
+        lines.append("Gate results differ between runs; each is listed with its runs.")
     for gates in sets:
         if len(sets) > 1:
-            lines += ["", f"Tasks: {', '.join(gates['tasks'])}"]
+            lines += ["", f"Runs: {', '.join(gates['tasks'])}"]
         bad = skill_gates.failed(gates)
         c = skill_gates.counts(gates)
         lines.append(
