@@ -33,7 +33,7 @@ REVIEWERS = {
     # narrowest it offers (it can still read host files).
     "codex": ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
 }
-REVIEW_VERSION = "review-1"
+REVIEW_VERSION = "review-2"
 MAX_FILE_CHARS = 20_000
 MAX_SOLUTION_CHARS = 120_000  # per trial; files past it are listed, not shown
 PROMPT = """You review code written by different solvers for the same task. The solvers are
@@ -41,7 +41,9 @@ anonymous (S1, S2, ...) and listed in random order. Compare them against each ot
 
 Score every solution from 0 to 1 on each criterion:
 - framework_fit: uses the SDK's built-in components and recipes where they exist,
-  instead of re-implementing controllers, executors or aggregators.
+  instead of re-implementing controllers, executors or aggregators. Custom code
+  the task prompt asks for (for example a custom aggregator) is intended: never
+  lower any score for writing it, only judge how well it is written.
 - simplicity: no code, files or configuration the task does not need.
 - readability: clear names and structure; easy for a maintainer to follow.
 - correctness_risks: 1 when no risk is visible; lower for swallowed exceptions,
