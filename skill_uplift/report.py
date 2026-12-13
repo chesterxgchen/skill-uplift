@@ -218,6 +218,9 @@ def render(run_dir: Path) -> str:
     from skill_uplift import why
 
     lines += why.markdown(why.load(run_dir))
+    from skill_uplift import why_judge
+
+    lines += why_judge.markdown(why_judge.load(run_dir))
     return "\n".join(lines) + "\n"
 
 
