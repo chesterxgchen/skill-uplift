@@ -432,8 +432,9 @@ rather than from each agent's own output:
    `graded-1`), the blind code review (`skill_uplift review-code`), and model
    quality for the AMES tasks (`tests/ames/evaluate.py`, a verifier-only half
    of the scaffold test split, oracle references in each task's
-   `tests/reference.json`). Left: verifier evaluations and references for the
-   Hugging Face tasks, whose graded outcome is n/a until then.
+   `tests/reference.json`), and for the Hugging Face tasks (`tests/sst2/`: 300
+   SST-2 validation sentences outside the project's data; `tests/hf-loss/`,
+   `tests/hf-wer/`: the project's generator with a verifier-only seed).
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 Hugging Face conversion tasks for factory-built Trainers and for best-model
