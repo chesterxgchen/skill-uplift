@@ -84,6 +84,11 @@ def main() -> None:
         help="Model quality on the host, in a clean container from the task image (RUN_DIR/model_quality.json)",
     )
     me.add_argument("run_dir", type=Path)
+    sg = sub.add_parser(
+        "skill-gates",
+        help="SkillEvaluator Tier-1 static checks on the run's skills, in a pinned container (RUN_DIR/skill_gates.json)",
+    )
+    sg.add_argument("run_dir", type=Path)
     cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
     cr.add_argument("run_dir", type=Path)
     cr.add_argument(
@@ -164,6 +169,12 @@ def main() -> None:
         from skill_uplift.model_eval import evaluate_run
 
         print(f"Model quality: {evaluate_run(args.run_dir)}")
+    elif args.command == "skill-gates":
+        from skill_uplift.skill_gates import failed, gate_run, load
+
+        out = gate_run(args.run_dir)
+        bad = failed(load(args.run_dir))
+        print(f"Skill gates: {out} ({len(bad)} skill(s) did not pass)" if bad else f"Skill gates: {out} (all passed)")
     elif args.command == "review-code":
         from skill_uplift.code_review import review_run
 
