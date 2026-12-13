@@ -315,3 +315,34 @@ def test_mixed_reads_count_toward_neither_skill_text_nor_carry_over(tmp_path):
         _record(tmp_path, "with_skills", t, [mixed, EXPLORE, RUN_OK])
     s = why.analyze(tmp_path)["arms"]["with_skills"]
     assert s["skill_text_tokens"] == 0 and s["carry_tokens"] == 0
+
+
+def test_a_single_citation_given_as_a_string_stays_one_citation():
+    from skill_uplift import why_judge
+
+    kept = why_judge.validate({"suggestions": [{"target": "skill", "title": "t", "text": "x",
+                                                "evidence": "SKILL.md:23"}]}, [])
+    assert kept[0]["evidence"] == ["SKILL.md:23"]
+
+
+def test_a_breakdown_that_cannot_be_rebuilt_is_removed_and_never_judged(tmp_path, monkeypatch, capsys):
+    import shutil
+    import sys
+
+    from skill_uplift import __main__ as cli
+    from skill_uplift import why_judge
+
+    run = _judged_run(tmp_path)
+    assert (run / why.RESULT_FILE).is_file()
+    shutil.rmtree(run / "bench" / "records" / "repeat=a" / "mode=with_skills")
+    shutil.rmtree(run / "bench" / "records" / "repeat=b" / "mode=with_skills")
+    asked = []
+    monkeypatch.setattr(why_judge, "judge", lambda *a: asked.append(a))
+    monkeypatch.setattr(cli, "render", lambda run_dir: "report\n", raising=False)
+    monkeypatch.setattr(sys, "argv", ["skill_uplift", "report", str(run), "--no-bench", "--judge", "claude"])
+    try:
+        cli.main()
+    except Exception:  # noqa: BLE001 - rendering a synthetic run is not what this test checks
+        pass
+    assert not (run / why.RESULT_FILE).exists() and not asked
+    assert "no current breakdown" in capsys.readouterr().out

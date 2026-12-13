@@ -111,7 +111,9 @@ def validate(reply: dict, rule_titles: list[str]) -> list[dict]:
         target = str(item.get("target") or "")
         title = " ".join(str(item.get("title") or "").split())[:120]
         text = _clip(item.get("text"), 1500)
-        evidence = [str(e)[:300] for e in item.get("evidence") or [] if str(e).strip()][:3]
+        cited = item.get("evidence")
+        cited = [cited] if isinstance(cited, str) else cited if isinstance(cited, list) else []  # one citation as a string
+        evidence = [str(e)[:300] for e in cited if str(e).strip()][:3]
         if target not in why.TARGETS or not title or not text or not evidence or title.lower() in seen:
             continue
         if item.get("hypothesis") and not text.startswith("Hypothesis:"):
