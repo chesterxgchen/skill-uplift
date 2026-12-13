@@ -1,0 +1,361 @@
+"""Skill gates: SkillEvaluator Tier-1 static checks on the skills a run tests.
+
+Tier-1 examines the skill files, not the trials, so it runs once per skills
+content and is cached: every task of a sweep shares one skills build and one
+scan. It runs keyless (no LLM checks) in a pinned image (docker/skill-gates/)
+with the skills mounted read-only. It reads the skill files and never runs them;
+it needs the network only for SkillSpector's vulnerability lookups (OSV.dev),
+without which skills that declare dependencies come back incomplete. The cache
+is kept per day, so new advisories appear in the next day's runs. A failed gate is reported, never
+scored: the uplift results and exit codes do not change (docs/design.md, "Skill
+gates").
+
+Output: RUN_DIR/skill_gates.json, per skill the Tier-1 status, finding counts
+by severity, the failed checks and the top findings with file and line.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCKERFILE_DIR = ROOT / "docker" / "skill-gates"
+CACHE_DIR = ROOT / ".cache" / "skill-gates"
+RESULT_FILE = "skill_gates.json"
+SKILLEVALUATOR_VERSION = "1.4.0"
+PARALLEL = 4
+TIMEOUT_SECONDS = 600  # one skill's scan
+BUILD_TIMEOUT_SECONDS = 1200  # the image build
+INSPECT_TIMEOUT_SECONDS = 60  # checking whether the image exists
+TOP_FINDINGS = 5
+# Result format of skill_gates.json; part of the cache key.
+SCHEMA = 3
+# SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
+# These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
+# an upgrade, compare them with a real report's results[].validator, or a
+# renamed security check silently counts as quality.
+SECURITY_CHECKS = (
+    "Security Scan", "Secrets Detection", "Code Risk Analysis", "PII Scan", "Unicode Smuggling Detection",
+    "Dependency Vulnerability Audit", "Code Integrity & Hygiene",
+)
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _digest_files(paths: list[Path], root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(str(path.relative_to(root)).encode() + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def image_tag() -> str:
+    """The gate image, named by its Dockerfile: a changed pin builds a new image."""
+    files = sorted(p for p in DOCKERFILE_DIR.rglob("*") if p.is_file())
+    return f"skill-uplift-gates:{SKILLEVALUATOR_VERSION}-{_digest_files(files, DOCKERFILE_DIR)[:12]}"
+
+
+def ensure_image() -> str:
+    tag = image_tag()
+    inspect = subprocess.run(
+        ["docker", "image", "inspect", tag], capture_output=True, check=False, timeout=INSPECT_TIMEOUT_SECONDS
+    )
+    if inspect.returncode != 0:
+        print(f"Building {tag} (SkillEvaluator {SKILLEVALUATOR_VERSION}, a few minutes the first time) ...", flush=True)
+        subprocess.run(
+            ["docker", "build", "--quiet", "-t", tag, str(DOCKERFILE_DIR)],
+            check=True, stdout=subprocess.DEVNULL, timeout=BUILD_TIMEOUT_SECONDS,
+        )
+    return tag
+
+
+def skill_dirs(skills: Path) -> list[Path]:
+    return sorted(p.parent for p in skills.glob("*/SKILL.md") if not p.parent.is_symlink())
+
+
+def skills_digest(skills: Path) -> str:
+    files = sorted(p for d in skill_dirs(skills) for p in d.rglob("*") if p.is_file() and not p.is_symlink())
+    return _digest_files(files, skills)
+
+
+def summarize(name: str, report: dict | None, error: str = "") -> dict:
+    """One skill's gate result from SkillEvaluator's tier1 JSON report."""
+    if not isinstance(report, dict):
+        none = {"status": "error", "failed_checks": [], "incomplete_checks": [], "checks": 0, "severity_counts": {}}
+        return {"name": name, "status": "error", "reason": error or "no report", "severity_counts": {}, "failed_checks": [],
+                "top_findings": [], "security": dict(none), "quality": {**none, "score": None, "grade": None}}
+    results = [r for r in report.get("results") or [] if isinstance(r, dict)]
+    findings = []
+    for group in report.get("finding_groups") or []:
+        if group.get("severity") not in ("critical", "high", "medium"):
+            continue
+        where = (group.get("occurrences") or [{}])[0]
+        validators = group.get("validators") or []
+        findings.append({
+            "area": "security" if set(validators) & set(SECURITY_CHECKS) or group.get("category") == "SECURITY"
+            else "quality",
+            "severity": group.get("severity"),
+            "check": group.get("check_name") or group.get("category") or "",
+            "message": str(group.get("message") or "")[:300],
+            "file": where.get("file_path") or where.get("file") or "",
+            "line": where.get("line_number") or where.get("line"),
+        })
+    findings.sort(key=lambda f: (_SEVERITY_ORDER.get(f["severity"], 9), f["area"] != "security"))
+    incomplete = report.get("incomplete_scans") or []
+    # Why a scan was incomplete, from the validator that reported it.
+    reasons = [
+        str(e)[:300]
+        for r in report.get("results") or []
+        if r.get("incomplete_scans")
+        for e in ((r.get("legacy") or {}).get("errors") or [])
+    ]
+    status = str(report.get("overall_status") or ("passed" if report.get("overall_passed") else "failed"))
+    def area(in_area) -> dict:
+        checks = [r for r in results if in_area(r.get("validator"))]
+        failed_checks = [r.get("validator") for r in checks if r.get("status") == "failed"]
+        partial = [r.get("validator") for r in checks if r.get("incomplete_scans")]
+        counts = {k: sum(int((r.get("summary") or {}).get(f"{k}_count") or 0) for r in checks)
+                  for k in ("critical", "high", "medium")}
+        state = "failed" if failed_checks else ("incomplete" if partial else ("passed" if checks else "not run"))
+        return {"status": state, "failed_checks": failed_checks, "incomplete_checks": partial,
+                "checks": len(checks), "severity_counts": counts}
+
+    security = area(lambda v: v in SECURITY_CHECKS)
+    quality = area(lambda v: v not in SECURITY_CHECKS)
+    summary = next((q for q in report.get("quality_summary") or [] if isinstance(q, dict)), {})
+    quality["score"] = summary.get("overall_score")
+    quality["grade"] = summary.get("grade")
+    return {
+        "name": name,
+        "security": security,
+        "quality": quality,
+        "status": "incomplete" if incomplete and status == "passed" else status,
+        "severity_counts": report.get("severity_counts") or {},
+        "failed_checks": [r.get("validator") for r in report.get("results") or [] if r.get("status") == "failed"],
+        "incomplete": [str(i)[:200] for i in incomplete],
+        "reason": "; ".join(reasons)[:400] if incomplete else "",
+        "top_findings": findings[:TOP_FINDINGS],
+    }
+
+
+_RUNNING: set[str] = set()
+_STOPPING = False
+
+
+def _stop_containers(signum=None, frame=None) -> None:
+    """Stop this process's scan containers (when the run exits early), then exit.
+    No new scan starts once stopping: queued skills are cancelled."""
+    global _STOPPING
+    _STOPPING = True
+    for container in list(_RUNNING):
+        subprocess.run(["docker", "kill", container], capture_output=True, check=False, timeout=30)
+    if signum is not None:
+        raise SystemExit(128 + signum)
+
+
+def _scan(image: str, skills: Path, name: str, out: Path) -> dict:
+    """Tier-1 on one skill: keyless, skills read-only (network for OSV.dev only)."""
+    if _STOPPING:
+        return summarize(name, None, "stopped: the run exited")
+    container = f"skill-gates-{uuid.uuid4().hex[:12]}"
+    command = [
+        "docker", "run", "--rm", "--name", container, "--user", f"{os.getuid()}:{os.getgid()}",
+        "-v", f"{skills.resolve()}:/skills:ro", "-v", f"{out.resolve()}:/out",
+        image, "tier1", f"/skills/{name}", "--no-llm", "-r", "json", "-o", f"/out/{name}",
+    ]
+    _RUNNING.add(container)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        subprocess.run(["docker", "kill", container], capture_output=True, check=False, timeout=30)
+        return summarize(name, None, f"scan could not run: {type(exc).__name__}")
+    finally:
+        _RUNNING.discard(container)
+    report_path = out / name / "skillevaluator-tier1.json"
+    try:
+        report = json.loads(report_path.read_text())
+    except (OSError, ValueError):
+        why = (done.stderr.strip().splitlines() or ["no message"])[-1]
+        return summarize(name, None, f"no report (exit {done.returncode}): {why}"[:300])
+    return summarize(name, report)
+
+
+def skill_digest(skills: Path, name: str) -> str:
+    """One skill's content (its folder under skills/)."""
+    d = skills / name
+    return _digest_files(sorted(p for p in d.rglob("*") if p.is_file() and not p.is_symlink()), skills)
+
+
+def scan(skills: Path, reuse: bool = True) -> dict:
+    """Gate results for a skills folder, cached per skill. With reuse, a
+    same-day result for the same skill content and image comes from the cache,
+    so a sweep that scanned its prepared skills once serves every task, even one
+    that excludes some of them; without reuse every skill is scanned again. A
+    result with a scanner error is never cached, so a retry scans again. No
+    lock: two cold scans only repeat work, and each cache write is atomic."""
+    import datetime
+
+    image = ensure_image()
+    # Per day: vulnerability data changes even when the skills do not.
+    today = datetime.date.today().isoformat()
+    suffix = f"{image.rsplit('-', 1)[-1]}-{today}-v{SCHEMA}"
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    names = [d.name for d in skill_dirs(skills)]
+    paths = {n: CACHE_DIR / f"{skill_digest(skills, n)[:24]}-{suffix}.json" for n in names}
+    results: dict[str, dict] = {}
+    if reuse:
+        for n, path in paths.items():
+            try:
+                results[n] = json.loads(path.read_text())
+            except (OSError, ValueError):
+                pass
+    todo = [n for n in names if n not in results]
+    if todo:
+        with tempfile.TemporaryDirectory(prefix="gates-") as tmp:
+            out = Path(tmp)
+            pool = ThreadPoolExecutor(max_workers=PARALLEL)
+            try:
+                scanned = list(pool.map(lambda n: _scan(image, skills, n, out), todo))
+            finally:
+                # On a stop signal, queued skills never start and running scans are not awaited.
+                pool.shutdown(wait=not _STOPPING, cancel_futures=True)
+        for n, result in zip(todo, scanned):
+            results[n] = result
+            if result["status"] == "error":
+                paths[n].unlink(missing_ok=True)  # a scanner error: the next run scans again
+                continue
+            tmp_path = paths[n].with_suffix(f".{os.getpid()}.tmp")
+            tmp_path.write_text(json.dumps(result, indent=2) + "\n")
+            tmp_path.replace(paths[n])
+    # Each result names the content it describes, so a run can take it from a
+    # sweep's preflight only when its copy of the skill is the same.
+    ordered = [{**results[n], "digest": skill_digest(skills, n)} for n in names]
+    return {
+        "tool": "skillevaluator",
+        "schema": SCHEMA,
+        "version": SKILLEVALUATOR_VERSION,
+        "tier": "tier1 (static, no LLM)",
+        "image": image,
+        "skills_digest": skills_digest(skills),
+        "date": today,
+        "skills": ordered,
+        "passed": all(r["status"] == "passed" for r in ordered),
+    }
+
+
+def scan_stoppable(skills: Path, reuse: bool) -> dict:
+    """scan() for a CLI process: SIGTERM or Ctrl-C stops queued scans and kills
+    running containers."""
+    if not skill_dirs(skills):
+        raise SystemExit(f"{skills} has no skills to check")
+    signal.signal(signal.SIGTERM, _stop_containers)
+    signal.signal(signal.SIGINT, _stop_containers)
+    return scan(skills, reuse=reuse)
+
+
+def gate_run(run_dir: Path, reuse: bool = False) -> Path:
+    """Scan the skills this run injects and write RUN_DIR/skill_gates.json.
+    bin/run.sh passes reuse, so a run copies the result its sweep scanned
+    before the tasks started; a manual rerun scans again."""
+    skills = run_dir / "skills"
+    if not skill_dirs(skills):
+        raise SystemExit(f"{skills} has no skills to check")
+    data = scan_stoppable(skills, reuse=reuse)
+    out = run_dir / RESULT_FILE
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(out)
+    return out
+
+
+def adopt(run_dir: Path, preflight: Path) -> Path | None:
+    """Take this run's gate results from its sweep's preflight scan instead of
+    scanning, so no scan runs while another task's trials do; scan errors are
+    taken as they are (a manual `skill-gates RUN` rescans). A skill missing from
+    the preflight, or changed since, is an error result. With no preflight
+    result at all, the run has no gates (shown as not run)."""
+    try:
+        data = json.loads(preflight.read_text()) if not preflight.is_symlink() else None
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return None
+    skills = run_dir / "skills"
+    by_name = {s.get("name"): s for s in data.get("skills") or []}
+    results = []
+    for d in skill_dirs(skills):
+        found = by_name.get(d.name)
+        if found and found.get("digest") == skill_digest(skills, d.name):
+            results.append(found)
+        else:
+            results.append(summarize(d.name, None, "not in the sweep's preflight scan (or changed since)"))
+    out = run_dir / RESULT_FILE
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**data, "skills_digest": skills_digest(skills), "skills": results,
+                               "passed": all(r["status"] == "passed" for r in results)}, indent=2) + "\n")
+    tmp.replace(out)
+    return out
+
+
+def load(run_dir: Path) -> dict | None:
+    """A run's gate results, or None when the gates did not run."""
+    path = run_dir / RESULT_FILE
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("skills"), list) else None
+
+
+def failed(data: dict | None) -> list[dict]:
+    """Skills whose gate did not pass (failed, incomplete or error)."""
+    return [s for s in (data or {}).get("skills", []) if s.get("status") != "passed"]
+
+
+def area_status(skill: dict, name: str) -> str:
+    """A skill's security or quality verdict; older results without areas use the overall status."""
+    return (skill.get(name) or {}).get("status") or skill.get("status", "error")
+
+
+def counts(data: dict | None) -> dict:
+    """Skills per security verdict and per quality verdict."""
+    out = {"skills": 0, "security_passed": 0, "quality_passed": 0}
+    for skill in (data or {}).get("skills", []):
+        out["skills"] += 1
+        out["security_passed"] += area_status(skill, "security") == "passed"
+        out["quality_passed"] += area_status(skill, "quality") == "passed"
+    return out
+
+
+def short_reason(skill: dict) -> str:
+    """Why a skill did not pass, in a few words (the full reason stays in the file)."""
+    reason = skill.get("reason") or ""
+    if "reference_missing" in reason:
+        return "analysis partial: the skill names files the scanner could not resolve"
+    return reason[:160]
+
+
+def describe(skill: dict) -> str:
+    """One line: status, the failed checks and the first high finding."""
+    text = f"{skill['name']}: security {area_status(skill, 'security')}, quality {area_status(skill, 'quality')}"
+    if skill.get("failed_checks"):
+        text += " (" + ", ".join(skill["failed_checks"]) + ")"
+    top = (skill.get("top_findings") or [None])[0]
+    if top and top.get("severity") in ("critical", "high"):
+        where = f"{top['file']}:{top['line']}" if top.get("line") else top.get("file", "")
+        area = f" {top['area']}" if top.get("area") else ""
+        text += f"; {top['severity']}{area}: {top['check']}: {top['message']} ({where})"
+    elif skill.get("reason"):
+        text += f"; {short_reason(skill)}"
+    return text
+

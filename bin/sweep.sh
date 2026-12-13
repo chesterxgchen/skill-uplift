@@ -30,6 +30,7 @@
 #     sweep.log      this console output
 #     summary.md, summary.html, summary.json
 #     prepare.log    the SDK build
+#     skill_gates.log, skill_gates.json  the skill gates preflight scan
 #     runs.txt       run folders this sweep created
 #     logs/<task>.log  console output of bin/run.sh for that task
 #
@@ -148,6 +149,23 @@ kill "$ticker" 2>/dev/null || true
 wait "$ticker" 2>/dev/null || true
 [[ $prep_ok -eq 1 ]] || { echo "SDK build failed; see $SWEEP/prepare.log" >&2; exit 1; }
 echo "SDK ready: $(grep -o '"commit": "[0-9a-f]*"' "$SWEEP/prepare.log" | head -1 | cut -d'"' -f4 | cut -c1-12)"
+
+# Skill gates once per skills build, before any task (docs/design.md, "Skill
+# gates"). Every task takes its results from this preflight, errors included,
+# so no scan runs while trials do; a manual `skill-gates RUN` rescans. Reported,
+# never scored: a failure here only warns, but Ctrl-C stops the sweep.
+export SKILL_UPLIFT_GATES_PREFLIGHT="$SWEEP/skill_gates.json"
+SKILLS_DIR="$(sed -n 's/^Skills: //p' "$SWEEP/prepare.log" | tail -1)"
+if [[ -n "$SKILLS_DIR" ]]; then
+  echo "Skill gates on the prepared skills (log: $SWEEP/skill_gates.log)"
+  gates_rc=0
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift skill-gates --skills "$SKILLS_DIR" --reuse \
+    --out "$SKILL_UPLIFT_GATES_PREFLIGHT") >"$SWEEP/skill_gates.log" 2>&1 || gates_rc=$?
+  if (( gates_rc >= 128 )); then echo "Skill gates interrupted; sweep stopped" >&2; exit "$gates_rc"; fi
+  if (( gates_rc != 0 )); then
+    echo "Skill gates failed before the tasks (see $SWEEP/skill_gates.log); the summary shows them as not run" >&2
+  fi
+fi
 
 # Each run.sh records the exact run folder it creates here, so the sweep never
 # mistakes another run (started elsewhere, for the same task) for its own.
