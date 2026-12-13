@@ -14,6 +14,8 @@ source = "./source"
 setup = "HF_HOME=/var/cache/task-data/huggingface python prepare_data.py"
 
 [checks]
+# Model quality: model_eval/sst2/evaluate.py, run on the host, on a verifier-only holdout, against tests/reference.json.
+model_quality = "sst2"
 sites = 3
 rounds = 3
 local_epochs = 3  # reported in checks.json and the report, not scored

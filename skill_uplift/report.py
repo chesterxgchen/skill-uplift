@@ -14,6 +14,7 @@ from statistics import mean
 
 from skill_uplift.loaders.harbor import ARMS, TrialEvidence, load_run
 from skill_uplift.plugins import load_plugin
+from skill_uplift.scoring import score_run
 
 COST_ROWS = (
     ("Agent time", "agent_seconds", "sec"),
@@ -115,6 +116,17 @@ def summarize(trials: list[TrialEvidence]) -> dict:
     return summary
 
 
+def graded_means(graded: dict) -> dict:
+    """Mean outcome and overall score per arm; None when any trial's score is n/a."""
+    out = {}
+    for arm in ARMS:
+        items = [s for s in graded["trials"] if s.arm == arm]
+        for key in ("outcome", "overall"):
+            values = [getattr(s, key) for s in items]
+            out[(arm, key)] = mean(values) if items and None not in values else None
+    return out
+
+
 def render(run_dir: Path) -> str:
     trials = load_run(run_dir)
     if not trials:
@@ -150,6 +162,12 @@ def render(run_dir: Path) -> str:
 
     for key in score_keys(trials):
         lines.append(f"| {plugin.label(key)} | {rate(base, key)} | {rate(skill, key)} | {_delta(base[key], skill[key], 'pct')} |")
+    graded = score_run(trials, run_dir)
+    means = graded_means(graded)
+    for label, key in (("Outcome score (mean, 0-1)", "outcome"), ("Overall score (mean, 0-1)", "overall")):
+        b, k = means[("baseline", key)], means[("with_skills", key)]
+        change = f"{k - b:+.2f}" if b is not None and k is not None else ""
+        lines.append(f"| {label} | {_fmt(b)} | {_fmt(k)} | {change} |")
     for label, key, kind in COST_ROWS:
         lines.append(
             f"| {label} | {_fmt(base[key], kind)} | {_fmt(skill[key], kind)} | {_delta(base[key], skill[key], kind)} |"
@@ -177,4 +195,39 @@ def render(run_dir: Path) -> str:
             f"| {_fmt(t.agent_seconds, 'sec')} "
             f"| {plugin.describe_trial(t.checks)} | {t.exception or ''} |"
         )
+    lines += _graded_section(graded)
     return "\n".join(lines) + "\n"
+
+
+def _part(p: dict) -> str:
+    return "dropped" if not p.get("applies", True) else _fmt(p.get("score"))
+
+
+def _graded_section(graded: dict) -> list[str]:
+    w = graded["weights"]
+    review = graded.get("code_review")
+    lines = [
+        "",
+        "## Graded scores",
+        "",
+        f"Scoring version {graded['scoring_version']}: overall = "
+        + ", ".join(f"{name} {weight:.2f}" for name, weight in w.items())
+        + ". Time and tokens are scored against the best trial that passed every outcome gate. "
+        + (
+            f"Code quality: blind agent review ({review.get('reviewer', 'unknown reviewer')})."
+            if review
+            else "Code quality: deterministic metrics (no agent review recorded)."
+        ),
+        "",
+        "| Arm | Trial | Outcome | Overall | Code | Time | Tokens | Layout | Deductions |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for s in graded["trials"]:
+        p = s.overall_parts
+        why = "; ".join(([s.outcome_reason] if s.outcome_reason else []) + s.reasons)
+        lines.append(
+            f"| {s.arm} | {s.trial} | {_fmt(s.outcome)} | {_fmt(s.overall)} "
+            f"| {_part(p.get('code_quality', {}))} | {_part(p.get('time', {}))} | {_part(p.get('tokens', {}))} "
+            f"| {_part(p.get('layout', {}))} | {why.replace('|', '/')} |"
+        )
+    return lines

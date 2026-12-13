@@ -1,0 +1,6 @@
+{
+  "metric": "auroc",
+  "direction": "max",
+  "value": 0.7980167667667668,
+  "source": "oracle solution/solve.sh, NVFLARE 8587f97, verifier-only AMES holdout (364 rows)"
+}
