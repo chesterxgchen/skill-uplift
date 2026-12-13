@@ -741,3 +741,17 @@ def test_report_builds_engine_records_before_the_short_report(tmp_path, monkeypa
     monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path), "--out", str(tmp_path / "out.md")])
     cli.main()
     assert order == ["engine", "report"]
+
+
+def test_short_report_is_written_when_the_engine_build_fails(tmp_path, monkeypatch):
+    from skill_uplift import __main__ as cli
+
+    def broken(run_dir):
+        raise SystemExit("task/fedstats/instruction.md is missing")  # as build_result_root does
+
+    monkeypatch.setattr(cli, "_write_bench_report", broken)
+    monkeypatch.setattr(cli, "render", lambda run_dir: "short report")
+    out = tmp_path / "out.md"
+    monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path), "--out", str(out)])
+    cli.main()
+    assert out.read_text() == "short report"

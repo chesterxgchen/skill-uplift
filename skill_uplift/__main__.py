@@ -130,8 +130,14 @@ def main() -> None:
         if managed is not None:
             raise SystemExit(f"--out must not be inside {managed / 'bench'}: that full report is managed by skill-uplift")
         # The engine records come first: scoring reads commands and retries from them.
+        # If they cannot be built, the short report is still written, with commands
+        # and retries unavailable.
         if not args.no_bench:
-            _write_bench_report(args.run_dir)
+            try:
+                _write_bench_report(args.run_dir)
+            except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
+                # build_result_root exits (SystemExit) on a malformed run folder.
+                print(f"Full report: failed ({type(error).__name__}: {error}); commands and retries are unavailable")
         text = render(args.run_dir)
         out.write_text(text)
         print(text)

@@ -306,3 +306,20 @@ def test_a_failed_job_run_and_its_rerun_count_one_retry(tmp_path, monkeypatch):
     counts = scoring._process(tmp_path)
     # The failed job run is counted once, by its rerun; the failed install is one more.
     assert counts == {"commands": 3, "failed_commands": 2, "job_runs": 2, "retries": 2}
+
+
+def test_direct_simulator_runs_count_as_job_runs():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    assert _logic.is_job_run_command("nvflare simulator /tmp/job -w /tmp/ws -n 2 -t 2")
+    assert _logic.is_job_run_command("python -m nvflare.cli simulator jobs/stats -n 3")
+    assert not _logic.is_job_run_command("nvflare simulator --help")
+
+
+def test_a_script_whose_output_shows_a_simulator_run_is_a_job_run():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    output = "INFO - job dir = /tmp/x/server/simulate_job\nINFO - End the Simulator run.\n"
+    assert _logic.is_job_run_command("python -B run_federated_statistics.py", output)
+    assert not _logic.is_job_run_command("python -B run_federated_statistics.py --help", "usage: ...")
+    assert not _logic.is_job_run_command("python - <<'PY'\nprint(1)\nPY", output)  # inline check script
