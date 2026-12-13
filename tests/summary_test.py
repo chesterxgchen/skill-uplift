@@ -118,6 +118,6 @@ def test_html_headline_compares_only_tasks_measured_in_both_arms(tmp_path):
                 "arms": {"baseline": arm(base), "with_skills": arm(skill)}, "weights": {}, "gaps": []}
 
     page = render_html([task("a", 0.5, 0.8), task("b", None, 0.2)], tmp_path)
-    tile = page.split('<div class="label">Overall</div>')[1].split("</div></div>")[0]
+    tile = page.split('<div class="label">Overall</div>')[1].split('class="tile"')[0]
     # Only task a counts: 0.80 vs 0.50, not a skills mean pulled down by task b.
     assert "0.80" in tile and "+0.30" in tile and "baseline 0.50" in tile
