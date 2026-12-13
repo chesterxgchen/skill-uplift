@@ -278,13 +278,13 @@ that contradicts its own contract:
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
-*Edits to the user's project* are a deduction, not a gate, the same in both
-arms so the comparison stays fair: the pass/fail check "source unmodified"
-stays in `reward.json`, but a trial that modified or deleted project files is
-still graded, and 0.1 is subtracted from its outcome score. Model quality is
-then measured with the project as the trial left it. (Scoring version
-`graded-3`; trials verified before it that failed the former gate show
-"re-run needed".)
+*Edits to the user's project* are a note, not a gate or a deduction, the same
+in both arms so the comparison stays fair: the pass/fail check "source
+unmodified" stays in `reward.json`, and a trial that modified or deleted
+project files is graded as usual, with the edited files named in the report
+and counted per arm in the summary. Model quality is measured with the
+project as the trial left it. (Since scoring version `graded-4`; trials
+verified before `graded-3` that failed the former gate show "re-run needed".)
 
 *When a part does not apply* because the task does not require it (declared
 in the task, as for train-only's model quality), it is dropped and the
@@ -327,21 +327,31 @@ saved no loadable global model scores 0 on the part, with the reason.
 
 | Part | Weight | Measured by |
 |---|---|---|
-| Outcome | 0.60 | The outcome score |
+| Outcome | 0.50 | The outcome score (result accuracy) |
 | Code quality | 0.15 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
-| Time | 0.10 | Agent time |
-| Tokens | 0.10 | Input plus output tokens |
 | Layout | 0.05 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
+| Time | 0.075 | Agent time |
+| Tokens | 0.075 | Input plus output tokens |
+| Commands | 0.075 | Shell commands the agent ran (the bench engine's `command_count`) |
+| Retries | 0.075 | Failed commands plus job runs after the first (the engine's command-failure analysis) |
 
-Time and tokens have no fixed budget, since they depend on the dataset and the
-number of rounds. Each is scored against a benchmark from the same run: the
-best (lowest, positive) value among trials, in either arm, that passed every
-outcome gate. A qualifying trial scores benchmark ÷ its own value; a trial
-that failed a gate scores 0 on time and tokens, so a fast failure earns
-nothing and never sets the benchmark. A measurement that is missing or not
-positive also scores 0, with the reason. A run with no qualifying trial drops
-both parts (rescaled as above). Scores are therefore comparable within a run,
-and across runs only through their outcome parts.
+**Skill quality** is reported next to the outcome, from time, tokens,
+commands and retries with equal weights. The outcome measures whether the
+result is right; skill quality measures how directly the agent got there.
+Poor skills show either way: a poor result, or a good result reached through
+many commands and random retries, which means the skills were not clear.
+
+Time, tokens, commands and retries have no fixed budget, since they depend on
+the dataset and the number of rounds. Each is scored against a benchmark from
+the same run: the best (lowest, positive) value among trials, in either arm,
+that passed every outcome gate. A qualifying trial scores benchmark ÷ its own
+value (retries are counted plus one, so a trial with none can set the
+benchmark); a trial that failed a gate scores 0 on all four, so a fast
+failure earns nothing and never sets the benchmark. A measurement that is
+missing or not positive also scores 0, with the reason. A run with no
+qualifying trial, or no bench-engine records, drops these parts (rescaled as
+above). Scores are therefore comparable within a run, and across runs only
+through their outcome parts.
 
 *Code quality* is judged by an agent, because no person reviews every trial's
 code and line counts alone cannot tell necessary code from clutter. It
@@ -377,7 +387,8 @@ follows the model-judge rules above:
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
 report still means every check passed (outcome 1). The report adds the mean
-outcome and overall scores per arm and, per trial, each part's score and the
+outcome, skill quality and overall scores per arm, mean commands and retries,
+trials that modified the source, and, per trial, each part's score and the
 reason for any deduction (for example "privacy: exact per-site min/max
 published").
 

@@ -37,6 +37,7 @@ def _fmt(value, kind: str = "num") -> str:
         "sec": lambda v: f"{v:.0f}s",
         "usd": lambda v: f"${v:.2f}",
         "int": lambda v: f"{v:,.0f}",
+        "cnt": lambda v: f"{v:.1f}",
     }.get(kind, lambda v: f"{v:.2f}")(value)
 
 
@@ -117,13 +118,18 @@ def summarize(trials: list[TrialEvidence]) -> dict:
 
 
 def graded_means(graded: dict) -> dict:
-    """Mean outcome and overall score per arm; None when any trial's score is n/a."""
+    """Per arm: mean outcome, skill quality and overall (None when any trial's
+    score is n/a), mean commands and retries, and trials that edited the source."""
     out = {}
     for arm in ARMS:
         items = [s for s in graded["trials"] if s.arm == arm]
-        for key in ("outcome", "overall"):
+        for key in ("outcome", "skill_quality", "overall"):
             values = [getattr(s, key) for s in items]
             out[(arm, key)] = mean(values) if items and None not in values else None
+        for key in ("commands", "retries"):
+            values = [s.process.get(key) for s in items]
+            out[(arm, key)] = mean(values) if items and None not in values else None
+        out[(arm, "source_modified")] = sum(s.source_modified for s in items)
     return out
 
 
@@ -164,10 +170,22 @@ def render(run_dir: Path) -> str:
         lines.append(f"| {plugin.label(key)} | {rate(base, key)} | {rate(skill, key)} | {_delta(base[key], skill[key], 'pct')} |")
     graded = score_run(trials, run_dir)
     means = graded_means(graded)
-    for label, key in (("Outcome score (mean, 0-1)", "outcome"), ("Overall score (mean, 0-1)", "overall")):
+    for label, key in (
+        ("Outcome score (mean, 0-1)", "outcome"),
+        ("Skill quality (mean, 0-1)", "skill_quality"),
+        ("Overall score (mean, 0-1)", "overall"),
+    ):
         b, k = means[("baseline", key)], means[("with_skills", key)]
         change = f"{k - b:+.2f}" if b is not None and k is not None else ""
         lines.append(f"| {label} | {_fmt(b)} | {_fmt(k)} | {change} |")
+    for label, key in (("Commands (mean)", "commands"), ("Retries (mean)", "retries")):
+        b, k = means[("baseline", key)], means[("with_skills", key)]
+        change = f"{k - b:+.1f}" if b is not None and k is not None else ""
+        lines.append(f"| {label} | {_fmt(b, 'cnt')} | {_fmt(k, 'cnt')} | {change} |")
+    lines.append(
+        f"| Trials that modified the source (note) | {means[('baseline', 'source_modified')]} "
+        f"| {means[('with_skills', 'source_modified')]} | |"
+    )
     for label, key, kind in COST_ROWS:
         lines.append(
             f"| {label} | {_fmt(base[key], kind)} | {_fmt(skill[key], kind)} | {_delta(base[key], skill[key], kind)} |"
@@ -203,6 +221,13 @@ def _part(p: dict) -> str:
     return "dropped" if not p.get("applies", True) else _fmt(p.get("score"))
 
 
+def _count(process: dict, key: str, part: dict) -> str:
+    """Raw count and its score, e.g. "53 (0.64)"."""
+    if process.get(key) is None:
+        return "n/a"
+    return f"{process[key]} ({_part(part)})"
+
+
 def _graded_section(graded: dict) -> list[str]:
     w = graded["weights"]
     review = graded.get("code_review")
@@ -211,23 +236,26 @@ def _graded_section(graded: dict) -> list[str]:
         "## Graded scores",
         "",
         f"Scoring version {graded['scoring_version']}: overall = "
-        + ", ".join(f"{name} {weight:.2f}" for name, weight in w.items())
-        + ". Time and tokens are scored against the best trial that passed every outcome gate. "
+        + ", ".join(f"{name} {weight:g}" for name, weight in w.items())
+        + ". Skill quality = " + ", ".join(graded["skill_quality_parts"]) + " (equal weights). "
+        + "Time, tokens, commands and retries are scored against the best trial that passed every outcome gate; "
+        + "a retry is a failed command or a job run after the first. Source edits are a note, not a deduction. "
         + (
             f"Code quality: blind agent review ({review.get('reviewer', 'unknown reviewer')})."
             if review
             else "Code quality: deterministic metrics (no agent review recorded)."
         ),
         "",
-        "| Arm | Trial | Outcome | Overall | Code | Time | Tokens | Layout | Deductions |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+        "| Arm | Trial | Outcome | Skill quality | Overall | Code | Time | Tokens | Commands | Retries | Layout | Notes |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for s in graded["trials"]:
         p = s.overall_parts
         why = "; ".join(([s.outcome_reason] if s.outcome_reason else []) + s.reasons)
         lines.append(
-            f"| {s.arm} | {s.trial} | {_fmt(s.outcome)} | {_fmt(s.overall)} "
+            f"| {s.arm} | {s.trial} | {_fmt(s.outcome)} | {_fmt(s.skill_quality)} | {_fmt(s.overall)} "
             f"| {_part(p.get('code_quality', {}))} | {_part(p.get('time', {}))} | {_part(p.get('tokens', {}))} "
+            f"| {_count(s.process, 'commands', p.get('commands', {}))} | {_count(s.process, 'retries', p.get('retries', {}))} "
             f"| {_part(p.get('layout', {}))} | {why.replace('|', '/')} |"
         )
     return lines

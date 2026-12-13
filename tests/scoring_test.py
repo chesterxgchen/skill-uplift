@@ -60,11 +60,11 @@ def test_framework_subclass_is_counted(tmp_path):
     assert metrics["framework_subclasses"] == ["ctl.py:2 Mine(Controller)"] and metrics["python_lines"] == 3
 
 
-def test_project_edits_are_a_deduction_not_a_gate():
+def test_project_edits_are_a_note_not_a_score_change():
     edited = _graded(privacy=0)
     edited["source_edits"] = {"deduction": 0.1, "files": ["source/train.py"], "reason": "modified project files"}
     s = scoring.outcome(_trial("with_skills", edited))
-    assert s.outcome == 0.5 and any("source modified" in r for r in s.reasons)
+    assert s.outcome == 0.6 and s.source_modified and any("source modified" in r for r in s.reasons)
 
 
 def test_legacy_source_gate_failure_needs_a_rerun():
@@ -225,3 +225,37 @@ def test_task_prompt_is_not_read_through_a_link(tmp_path):
     (run / "task" / "t" / "instruction.md").unlink()
     (run / "task" / "t" / "instruction.md").write_text("Convert the project")
     assert code_review._task_prompt(run) == "Convert the project"
+
+
+def test_commands_and_retries_make_skill_quality(tmp_path, monkeypatch):
+    counts = {
+        "baseline": {"commands": 60, "failed_commands": 3, "job_runs": 2, "retries": 4},
+        "with_skills": {"commands": 30, "failed_commands": 0, "job_runs": 1, "retries": 0},
+    }
+    monkeypatch.setattr(scoring, "process_counts", lambda _: counts)
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())], tmp_path)
+    base, skill = run["trials"]
+    # Same right result and speed; the baseline took twice the commands and four retries.
+    assert base.outcome == skill.outcome == 1.0
+    assert base.overall_parts["commands"]["score"] == 0.5 and base.overall_parts["retries"]["score"] == 0.2
+    assert skill.skill_quality == 1.0 and base.skill_quality == round((1 + 1 + 0.5 + 0.2) / 4, 3)
+    assert base.process == counts["baseline"]
+
+
+def test_without_engine_records_commands_and_retries_are_dropped():
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())])
+    base = run["trials"][0]
+    assert base.overall_parts["retries"]["applies"] is False and base.skill_quality == 1.0
+
+
+def test_process_counts_use_the_engine_records(tmp_path):
+    import json
+
+    record = tmp_path / "bench" / "records" / "mode=with_skills"
+    record.mkdir(parents=True)
+    (record / "harbor_source.json").write_text(json.dumps({"trial_dir": "/x/with_skills/t__abc"}))
+    (record / "run_summary.json").write_text(json.dumps({"command_count": 7}))
+    (record / "agent_events.jsonl").write_text("")
+    assert scoring.process_counts(tmp_path) == {
+        "t__abc": {"commands": 7, "failed_commands": 0, "job_runs": 0, "retries": 0}
+    }
