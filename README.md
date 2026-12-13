@@ -217,14 +217,15 @@ StatisticsPrivacyFilter on statistics results"). See
 Code quality in the overall score comes from deterministic metrics (lines,
 branching complexity, custom framework subclasses) unless a blind agent review
 is recorded. The review is opt-in because it sends the task prompt and every
-trial's code to the provider: set `SKILL_UPLIFT_CODE_REVIEW=claude` for
-`bin/run.sh` and `bin/sweep.sh`, or run it on a finished run. Claude runs it
+trial's code to the judge: add `--judge claude` to `bin/run.sh` or
+`bin/sweep.sh` (the judge is separate from `--agent`, so every agent is graded
+on the same scale), or run it on a finished run. Claude runs it
 with no tools, MCP servers or host settings, from an empty folder. Codex is not
 offered as a reviewer: it has no mode without tools or host file reads, and the
 trials' code in the prompt is untrusted.
 
 ```bash
-uv run python -m skill_uplift review-code jobs/<run> --reviewer claude  # writes jobs/<run>/code_review.json
+uv run python -m skill_uplift review-code jobs/<run> --judge claude  # writes jobs/<run>/code_review.json
 uv run python -m skill_uplift report jobs/<run> --no-bench # refresh report.md
 ```
 

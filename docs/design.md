@@ -362,7 +362,8 @@ follows the model-judge rules above:
 - **Bounded:** the review moves only the code-quality part (0.15 of the
   overall score); it never changes a gate or the outcome score. Its scores and
   reasons are saved with the run. The review is opt-in
-  (`SKILL_UPLIFT_CODE_REVIEW=claude`; Codex is not offered, as it cannot run
+  (`--judge claude`, separate from `--agent` so every agent is graded on the
+  same scale; Codex is not offered, as it cannot run
   without tools or host file reads), since it sends the task
   prompt and every trial's code to the named provider; without it, or if it
   fails or omits a rubric item for a trial, code quality comes from the

@@ -87,8 +87,8 @@ def main() -> None:
     cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
     cr.add_argument("run_dir", type=Path)
     cr.add_argument(
-        "--reviewer", required=True, choices=["claude"],
-        help="Provider that receives the task prompt and every trial's code",
+        "--judge", required=True, choices=["claude"],
+        help="Judge that receives the task prompt and every trial's code (separate from the agent under test)",
     )
     cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
     d = sub.add_parser(
@@ -152,7 +152,7 @@ def main() -> None:
     elif args.command == "review-code":
         from skill_uplift.code_review import review_run
 
-        print(f"Code review: {review_run(args.run_dir, reviewer=args.reviewer, seed=args.seed)}")
+        print(f"Code review: {review_run(args.run_dir, reviewer=args.judge, seed=args.seed)}")
     elif args.command == "diagnose":
         from skill_uplift.diagnostics import diagnose
 
