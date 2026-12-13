@@ -317,9 +317,26 @@ def _phase_totals(actions: list[dict]) -> dict:
 
 
 def _skill_text(actions: list[dict]) -> int:
-    """Estimated tokens of the skill text the agent read (chars/4 of read outputs)."""
+    """Estimated tokens of the skill text the agent read (chars/4 of read outputs),
+    from unambiguous skill reads only: a command that also reads project files
+    would count their text as skill text."""
     return sum(len(a["output"]) // CHARS_PER_TOKEN for a in actions
-               if a["phase"] == "read skills" and a["is_command"])
+               if a["phase"] == "read skills" and a["is_command"] and _only_skill_read(a["command"]))
+
+
+_READERS = {"cat", "sed", "head", "tail", "nl", "less", "more"}
+
+
+def _only_skill_read(command: str) -> bool:
+    """One reader (cat, sed, ...) whose every file argument is under a skills folder."""
+    if re.search(r"[;&|<>`$\n]", command):
+        return False
+    words = command.split()
+    if not words or words[0] not in _READERS:
+        return False
+    # Every other argument is a file, except a sed line range such as 1,80p.
+    files = [w for w in words[1:] if not w.startswith("-") and not re.fullmatch(r"['\"]?[\d,$]+p['\"]?", w)]
+    return bool(files) and all("skills/" in w.strip("'\"") for w in files)
 
 
 def _carry(actions: list[dict]) -> int:
@@ -592,6 +609,9 @@ def _skill_reference(run_dir: Path | None, path: str) -> str | None:
     skill = root / name  # only the skill whose folder the agent read: another skill's file does not count
     if not name or root.is_symlink() or skill.is_symlink() or not skill.is_dir():
         return None
+    if (skill / rel).exists():
+        return None  # the skill ships it: the agent read it from the wrong place
+    cited = re.compile(r"(?<![\w./-])" + re.escape(rel) + r"(?![\w/-]|\.\w)")
     for f in sorted(skill.rglob("*")):
         if f.is_symlink() or not f.is_file() or f.stat().st_size > 1_000_000:
             continue
@@ -600,7 +620,7 @@ def _skill_reference(run_dir: Path | None, path: str) -> str | None:
         except OSError:
             continue
         for n, line in enumerate(text.splitlines(), 1):
-            if rel in line:
+            if cited.search(line):
                 return f"{f.relative_to(root)}:{n}"
     return None
 
