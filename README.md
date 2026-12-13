@@ -214,8 +214,10 @@ with the reason for every deduction (for example "privacy: no
 StatisticsPrivacyFilter on statistics results"). See
 [Graded scores](docs/design.md#graded-scores-outcome-first-then-cost-and-code).
 
-Code quality in the overall score comes from deterministic metrics unless a
-blind agent review was recorded for the run; to add one (it reads only the
+Code quality in the overall score comes from a blind agent review that
+`bin/run.sh` runs at the end of every Claude or Codex run (reviewer: Claude;
+set `SKILL_UPLIFT_CODE_REVIEW=0` to skip). Without it, deterministic metrics
+are used. To review an older run (it reads only the
 code each trial created, with arms hidden and order shuffled), run
 
 ```bash

@@ -168,6 +168,19 @@ fi
 echo "Run folder: $RUN_DIR"
 # Short summary (report.md) and, for Claude and Codex runs, the full
 # agent-skills-bench report under bench/ (insights, metrics, scenario report).
+# Blind code review for the graded code-quality part (docs/design.md, "Graded
+# scores"): a fixed reviewer (Claude) for every run, so scores stay comparable.
+# If it is unavailable or fails, the report falls back to deterministic metrics.
+# Set SKILL_UPLIFT_CODE_REVIEW=0 to skip it.
+if [[ ( "$AGENT" == "claude" || "$AGENT" == "codex" ) && "${SKILL_UPLIFT_CODE_REVIEW:-1}" != "0" ]]; then
+  if command -v claude >/dev/null 2>&1; then
+    echo "Reviewing generated code (blind, all trials together)..."
+    (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR") \
+      || echo "Code review failed; code quality uses deterministic metrics" >&2
+  else
+    echo "claude CLI not found: code quality uses deterministic metrics" >&2
+  fi
+fi
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
 
 # Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
