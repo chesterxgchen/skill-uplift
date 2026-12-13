@@ -40,7 +40,9 @@ def test_table_reports_pass_rates_time_and_with_skills_gaps(tmp_path, monkeypatc
     # The trials carry no graded evidence: pass rates stay, graded outcome is n/a.
     assert row.startswith("| fedstats-tabular | codex | 0/1 | 1/2 | +50 pts | n/a | n/a |")
     # No bench-engine records: commands and retries are n/a.
-    assert "| 300s | 210s | -90s | n/a | n/a | n/a | n/a | +600 |" in row
+    assert "| 300s | 210s | -90s | n/a | n/a | n/a | n/a | 1,000 | 1,600 | +60% |" in row
+    # More tokens with skills than without is flagged as a skill problem.
+    assert "**fedstats-tabular**: 1,600 tokens with skills vs 1,000 baseline (+60%)" in text.split("more tokens than baseline")[1]
     assert "8587f97b7abc" in text
     assert "**fedstats-tabular**:" in text and "1/2" in text.split("did not always pass")[1]
 

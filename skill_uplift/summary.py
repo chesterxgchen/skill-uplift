@@ -48,8 +48,19 @@ def _pass_rate(arm: dict, key: str) -> float | None:
     return arm.get(key, 0.0) if arm["trials"] else None
 
 
+def _tokens(arm: dict) -> float | None:
+    """Mean input plus output tokens per trial."""
+    if arm.get("input_tokens") is None and arm.get("output_tokens") is None:
+        return None
+    return (arm.get("input_tokens") or 0) + (arm.get("output_tokens") or 0)
+
+
+def _change_pct(base: float | None, skill: float | None) -> str:
+    return f"{(skill - base) / base * 100:+.0f}%" if base and skill is not None else ""
+
+
 def render(run_dirs: list[Path]) -> str:
-    rows, gaps, commits = [], [], set()
+    rows, gaps, commits, token_flags = [], [], set(), []
     for run_dir in run_dirs:
         trials = load_run(run_dir)
         if not trials:
@@ -61,6 +72,12 @@ def render(run_dirs: list[Path]) -> str:
         base, skill = s["baseline"], s["with_skills"]
         task = trials[0].task
         m = graded_means(score_run(trials, run_dir))
+        base_tokens, skill_tokens = _tokens(base), _tokens(skill)
+        if base_tokens and skill_tokens and skill_tokens > base_tokens:
+            token_flags.append(
+                f"- **{task}**: {_fmt(skill_tokens, 'int')} tokens with skills vs {_fmt(base_tokens, 'int')} "
+                f"baseline ({_change_pct(base_tokens, skill_tokens)})"
+            )
         failures = sum(arm[k] for arm in (base, skill) for k in ("agent_failures", "infrastructure_failures"))
         rows.append(
             f"| {task} | {trials[0].agent} "
@@ -72,7 +89,7 @@ def render(run_dirs: list[Path]) -> str:
             f"| {_delta(base['agent_seconds'], skill['agent_seconds'], 'sec')} "
             f"| {_fmt(m[('baseline', 'commands')], 'cnt')} | {_fmt(m[('with_skills', 'commands')], 'cnt')} "
             f"| {_fmt(m[('baseline', 'retries')], 'cnt')} | {_fmt(m[('with_skills', 'retries')], 'cnt')} "
-            f"| {_delta(base['input_tokens'], skill['input_tokens'], 'int')} "
+            f"| {_fmt(base_tokens, 'int')} | {_fmt(skill_tokens, 'int')} | {_change_pct(base_tokens, skill_tokens)} "
             f"| {_delta(base['cost_usd'], skill['cost_usd'], 'usd')} "
             f"| {m[('baseline', 'source_modified')]}/{base['trials']} | {m[('with_skills', 'source_modified')]}/{skill['trials']} "
             f"| {failures} | {run_dir.name} |"
@@ -95,7 +112,7 @@ def render(run_dirs: list[Path]) -> str:
         "- Effectiveness: trials that passed every check, baseline vs with skills.",
         "- Outcome (result accuracy), skill quality and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); n/a when a required part is unmeasured.",
         "- Skill quality: time, tokens, commands and retries against the best trial that passed every gate. A good result reached through many retries still means unclear skills.",
-        "- Efficiency: average agent time, commands and retries per trial (a retry is a failed command or a job run after the first), and the with-skills change in input tokens and cost.",
+        "- Efficiency: average agent time, commands, retries (a failed command or a job run after the first) and tokens (input plus output) per trial, and the with-skills change in tokens and cost. Skills that need more tokens than the baseline are flagged below.",
         "- Source modified: trials that edited the user's project (a note, not a score change).",
         "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
         "",
@@ -103,10 +120,12 @@ def render(run_dirs: list[Path]) -> str:
         "| Skill quality (baseline) | Skill quality (skills) "
         "| Overall (baseline) | Overall (skills) | Time (baseline) | Time (skills) "
         "| Time change | Commands (baseline) | Commands (skills) | Retries (baseline) | Retries (skills) "
-        "| Input tokens change | Cost change | Source modified (baseline) | Source modified (skills) | Failures | Run |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Tokens (baseline) | Tokens (skills) | Token change | Cost change | Source modified (baseline) | Source modified (skills) | Failures | Run |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         *rows,
     ]
+    if token_flags:
+        lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
     if gaps:
         lines += ["", "## With-skills checks that did not always pass", "", *gaps]
     return "\n".join(lines) + "\n"
