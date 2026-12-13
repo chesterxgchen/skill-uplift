@@ -175,6 +175,13 @@ h2 { font:650 17px/1.3 -apple-system, "Segoe UI", sans-serif; margin:0; letter-s
   border:1px solid var(--line); border-left:3px solid var(--warn); border-radius:8px; padding:9px 12px; font-size:13px; }
 .flag .k { font:700 10px/1.9 ui-monospace, Menlo, monospace; color:var(--warn); background:var(--warn-bg);
   padding:0 6px; border-radius:4px; text-transform:uppercase; letter-spacing:.06em; }
+.flag > span:last-child { display:grid; gap:4px; min-width:0; }
+.flag .fix { color:var(--fg); font-size:12.5px; }
+.flag .fix b { font:700 10px ui-monospace, Menlo, monospace; color:var(--good); text-transform:uppercase;
+  letter-spacing:.06em; margin-right:6px; }
+.flag .go { font-size:12px; } .flag .per { display:block; margin-top:4px; color:var(--muted); }
+.flag details summary { cursor:pointer; color:var(--skill); } .flag .go a { color:var(--skill); }
+.gate:target { outline:2px solid var(--skill); outline-offset:2px; }
 .ok { background:var(--good-bg); border-left:3px solid var(--good); border-radius:8px; padding:10px 14px; color:var(--good); }
 /* tables */
 details.more { margin-top:10px; }
@@ -531,7 +538,7 @@ def _gates(tasks: list[dict]) -> str:
                     extra = f'<span class="score">{q["score"]:.0f}<small>/100 {_e(q.get("grade") or "")}</small></span>'
                 rows.append(f'<div class="arow"><span>{label}</span>{extra}<span class="pill {tone}">{_e(state)}</span></div>')
             cards.append(
-                f'<div class="card gate {"" if kind == "pass" else kind}"><div class="top"><span class="n" title="{_e(skill["name"])}">'
+                f'<div class="card gate {"" if kind == "pass" else kind}" id="{_slug(skill["name"])}"><div class="top"><span class="n" title="{_e(skill["name"])}">'
                 f'{_e(skill["name"])}</span></div>{"".join(rows)}'
                 f'<div class="sev">{sev}</div>' + (f'<div class="why" title="{_e(full)}">{_e(why[:160])}</div>' if why and kind != "pass" else "") + "</div>"
             )
@@ -556,45 +563,98 @@ def _gates(tasks: list[dict]) -> str:
     return "".join(parts)
 
 
-def _attention(tasks: list[dict]) -> list[str]:
+def _item(text: str, fix: str = "", links: list[str] | None = None) -> str:
+    """One attention item: what is wrong, the suggested fix, and where the evidence is."""
+    out = f'<span class="what">{text}</span>'
+    if fix:
+        out += f'<span class="fix"><b>Fix</b> {fix}</span>'
+    links = [x for x in links or [] if x]
+    if links:
+        out += '<span class="go">' + " · ".join(links) + "</span>"
+    return out
+
+
+def _slug(name: str) -> str:
+    return "gate-" + "".join(c if c.isalnum() else "-" for c in name.lower())
+
+
+def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
+    from skill_uplift import skill_gates
+
     items = []
+    grouped: dict[tuple, list] = {}  # the same suggested fix in several tasks: one item
     for t in tasks:
         b, k, name = t["arms"]["baseline"], t["arms"]["with_skills"], _e(t["task"])
+        run_dir = Path(t["run_dir"]) if t.get("run_dir") else None
+        links = []
+        if out_dir is not None and run_dir is not None:
+            links = [_link(out_dir, run_dir / "report.md", "report.md (Why)"),
+                     _link(out_dir, run_dir / "bench" / "metrics_report.html", "full report")]
+        data = t.get("why") or {}
+        fixes = data.get("suggestions") or []
+        why_line = _e(skill_uplift_why_line(data))
         if b["tokens"] and k["tokens"] and k["tokens"] > b["tokens"]:
-            items.append(
+            items.append(_item(
                 f"<b>{name}</b>: skills used more tokens than baseline "
                 f"({_e(_fmt(k['tokens'], 'int'))} vs {_e(_fmt(b['tokens'], 'int'))})"
-            )
+                + (f"; {why_line}" if why_line else ""), "", links))
         if k["overall"] is not None and b["overall"] is not None and k["overall"] < b["overall"]:
-            items.append(f"<b>{name}</b>: skills scored below baseline overall ({k['overall']:.2f} vs {b['overall']:.2f})")
+            items.append(_item(f"<b>{name}</b>: skills scored below baseline overall ({k['overall']:.2f} vs {b['overall']:.2f})",
+                               "", links))
         if k["outcome"] is not None and b["outcome"] is not None and k["outcome"] < b["outcome"]:
-            items.append(f"<b>{name}</b>: skills outcome below baseline ({k['outcome']:.2f} vs {b['outcome']:.2f})")
+            items.append(_item(f"<b>{name}</b>: skills outcome below baseline ({k['outcome']:.2f} vs {b['outcome']:.2f})",
+                               "", links))
         for arm, label in (("baseline", "baseline"), ("with_skills", "skills")):
             if t["arms"][arm]["outcome"] is None and t["arms"][arm]["trials"]:
-                items.append(f"<b>{name}</b>: {label} outcome is n/a (a required part was not measured)")
+                items.append(_item(f"<b>{name}</b>: {label} outcome is n/a (a required part was not measured)",
+                                   "", links))
         if t["gaps"]:
-            items.append(f"<b>{name}</b>: with-skills checks that did not always pass: " + _e("; ".join(t["gaps"])))
+            items.append(_item(f"<b>{name}</b>: with-skills checks that did not always pass: " + _e("; ".join(t["gaps"])),
+                               "", links))
         failures = b["failures"] + k["failures"]
         if failures:
-            items.append(f"<b>{name}</b>: {failures} agent or infrastructure failure(s)")
-    from skill_uplift import skill_gates
-    from skill_uplift.summary import gate_sets
-
-    from skill_uplift.summary import ungated
+            items.append(_item(f"<b>{name}</b>: {failures} agent or infrastructure failure(s)", "", links))
+        for fix in fixes:
+            if fix["target"] == "skill" and "SkillEvaluator" in " ".join(fix.get("evidence") or []):
+                continue  # gate findings are listed once, under the skill below
+            grouped.setdefault((fix["target"], fix["title"]), []).append((name, fix, links))
+    for (target, title), hits in grouped.items():
+        if len(hits) == 1:
+            name, fix, links = hits[0]
+            items.append(_item(f"<b>{name}</b> [{_e(target)}]: {_e(title)}", _e(fix["text"]), links))
+            continue
+        names = ", ".join(n for n, _, _ in hits)
+        detail = "".join(f'<span class="per"><b>{n}</b>: {_e(f["text"])} {" · ".join(x for x in ln if x)}</span>'
+                         for n, f, ln in hits)
+        items.append(_item(f"<b>{len(hits)} tasks</b> [{_e(target)}]: {_e(title)} ({names})",
+                           _e(hits[0][1].get("action") or hits[0][1]["text"]),
+                           [f"<details><summary>each task</summary>{detail}</details>"]))
+    from skill_uplift.summary import gate_sets, ungated
 
     sets = gate_sets(tasks)
     if sets:  # with no result at all, the gates section says so; no item per run
-        items += [f"<b>{_e(r)}</b>: skill gates not run (see its skill_gates.log)" for r in ungated(tasks)]
+        items += [_item(f"<b>{_e(r)}</b>: skill gates not run (see its skill_gates.log)") for r in ungated(tasks)]
     for gates in sets:
         for skill in gates["skills"]:
+            top = next((f for f in skill.get("top_findings") or [] if f.get("severity") in ("critical", "high")), None)
+            fix = _e(skill_gates.short_suggestion(top["suggestion"])) if top and top.get("suggestion") else ""
             for area_name in ("security", "quality"):
                 state = skill_gates.area_status(skill, area_name)
                 if state != "passed":
                     checks = (skill.get(area_name) or {}).get("failed_checks") or []
                     detail = f" ({_e(', '.join(checks))})" if checks else ""
                     where = f" in {_e(', '.join(gates['tasks']))}" if len(sets) > 1 else ""
-                    items.append(f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)")
+                    area_fix = fix if top and top.get("area") == area_name else ""
+                    items.append(_item(
+                        f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)",
+                        area_fix, [f'<a href="#{_slug(skill["name"])}">gate card</a>']))
     return items
+
+
+def skill_uplift_why_line(data: dict) -> str:
+    from skill_uplift import why
+
+    return why.summary_line(data) if data else ""
 
 
 def _link(out_dir: Path, target: Path, text: str) -> str:
@@ -642,7 +702,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
             _tile("Retries per trial", *paired("retries"), "cnt", "cnt", True),
         ]
     )
-    attention = _attention(tasks)
+    attention = _attention(tasks, out_dir)
     attention_html = (
         '<div class="attn">' + "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in attention) + "</div>"
         if attention

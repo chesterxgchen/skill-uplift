@@ -233,6 +233,7 @@ jobs/20261206_153000-convert-pytorch-claude/
 ├── bench/             full report: benchmark_insights.md, metrics_report.md/.html, reports/scenario_report.md
 ├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
 ├── task_input.json    which task input or pair produced it
+├── why.json           phase breakdown per trial and suggested fixes (from report)
 ├── sdk.lock.json      SDK revision, wheel hashes, skill list
 ├── baseline/          one folder per trial: result, agent logs, verifier checks and evidence
 └── with_skills/
@@ -300,6 +301,22 @@ scanning. A standalone run scans before its trials (cached per skill content and
 day). Ctrl-C during a scan stops the run or sweep before any trial. To scan
 again (for example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
 [Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
+Each gate finding carries SkillEvaluator's suggested fix.
+
+**Why the arms differ.** `report` also puts every agent action of every trial
+in one phase (read skills, explore, install, write, run and validate, recover,
+other) and writes `jobs/<run>/why.json`. Commands and retries per phase add up
+to the summary's own counts. `report.md` gets a "Why the arms differ" section:
+which phases account for the difference in time, tokens, commands and retries,
+the recovery loops with their error class, and **suggested fixes**. Each fix
+names a target (skill, SDK, task or harness) and cites its evidence; gate
+findings join them. The fixes are rule-based, with no model. They are text only:
+skill-uplift never edits skills. In the sweep summary, the title is fixed
+("Skill uplift summary"), each arm's board shows its pass count, and every
+Needs attention item says what to do and links to the task's report and to the
+gate card. A fix seen in several tasks shows once, with the tasks under it.
+Reported, never scored. See
+[Why an arm differs](docs/design.md#why-an-arm-differs-a-phase-breakdown-of-every-trial).
 
 ## Repository layout
 

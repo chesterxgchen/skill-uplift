@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from skill_uplift import skill_gates
+from skill_uplift import skill_gates, why
 from skill_uplift.loaders.harbor import load_run
 from skill_uplift.plugins import load_plugin
 from skill_uplift.report import _delta, _fmt, graded_means, score_keys, summarize
@@ -107,6 +107,7 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "weights": graded["weights"],
                 # SkillEvaluator Tier-1 on the run's skills (None when not run).
                 "gates": skill_gates.load(run_dir),
+                "why": why.load(run_dir),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
                 "gaps": [
                     f"{plugin.label(k)} {_rate(skill, k)}"
@@ -202,6 +203,15 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
     if gaps:
         lines += ["", "## With-skills checks that did not always pass", "", *gaps]
+    why_rows = [(t["task"], why.summary_line(t.get("why")), t.get("why")) for t in tasks if t.get("why")]
+    if why_rows:
+        lines += ["", "## Why the arms differ", "",
+                  "The phases behind each difference, means per trial (each run's report.md has the details).", ""]
+        for task, line, data in why_rows:
+            if line:
+                lines.append(f"- **{task}**: {line}")
+            for fix in (data.get("suggestions") or [])[:3]:
+                lines.append(f"  - Suggested fix [{fix['target']}]: {fix['title']}. {fix['text']}")
     lines += ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
     sets = gate_sets(tasks)
     if not sets:

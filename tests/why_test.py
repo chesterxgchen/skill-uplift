@@ -1,0 +1,153 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+import json
+from pathlib import Path
+
+import pytest
+
+from skill_uplift import why
+
+
+@pytest.mark.parametrize(
+    "command, phase",
+    [
+        ("cat /root/.agents/skills/nvflare-convert-pytorch/SKILL.md", "read skills"),
+        ("python -m pip install torch==2.4", "install"),
+        ("PYTHONDONTWRITEBYTECODE=1 python -u federated_job.py --sites 3", "run and validate"),
+        ("tr '\\r' '\\n' < /tmp/run.log | tail -20", "run and validate"),
+        ("python -B - <<'PY'\nfrom pathlib import Path\nPath('job.py').write_text('x')\nPY", "write"),
+        ("python -B - <<'PY'\nfor f in ('job.py',):\n    compile(open(f).read(), f, 'exec')\nPY", "run and validate"),
+        ("python -B - <<'PY'\nimport inspect\nfrom nvflare.recipe import SimEnv\nprint(inspect.signature(SimEnv))\nPY",
+         "explore"),
+        ("rg -n 'def main' --glob '*.py'", "explore"),
+        ("nvflare agent inspect source /workspace/source --format json", "explore"),
+        ("mktemp -d /tmp/x.XXXX", "other"),
+    ],
+)
+def test_phase_rules(command, phase):
+    assert why.phase_of(command) == phase
+
+
+def test_tool_calls_and_polls_take_a_phase():
+    assert why.tool_phase("Read", {"file_path": "/root/.claude/skills/x/SKILL.md"}) == "read skills"
+    assert why.tool_phase("Edit", {"file_path": "job.py"}) == "write"
+    assert why.tool_phase("Grep", {"pattern": "main"}) == "explore"
+    assert why.tool_phase("write_stdin", {"chars": ""}) is None  # a poll keeps the running command's phase
+
+
+def _events(steps):
+    """Engine agent events: each step is (command, exit code, output)."""
+    lines = []
+    for i, (command, code, output) in enumerate(steps):
+        stamp = f"2026-12-13T10:00:{i * 5:02d}.000Z"
+        lines.append({"event_type": "assistant", "timestamp": stamp, "message": {
+            "role": "assistant", "usage": {"input_tokens": 1000, "cache_read_input_tokens": 9000, "output_tokens": 100},
+            "content": [{"type": "tool_use", "id": f"c{i}", "name": "Bash", "input": {"command": command}}]}})
+        lines.append({"event_type": "user", "timestamp": stamp, "tool_use_result": {"exit_code": code}, "message": {
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": f"c{i}", "content": output,
+                                         "is_error": code != 0}]}})
+    return "\n".join(json.dumps(x) for x in lines) + "\n"
+
+
+def _record(root: Path, arm: str, trial: str, steps) -> None:
+    rec = root / "bench" / "records" / f"repeat={trial}" / f"mode={arm}"
+    rec.mkdir(parents=True)
+    (rec / "agent_events.jsonl").write_text(_events(steps))
+    (rec / "harbor_source.json").write_text(json.dumps({"trial_dir": f"/x/{arm}/{trial}"}))
+
+
+SKILL_READ = ("cat /root/.agents/skills/nvflare-convert-pytorch/SKILL.md", 0, "# Convert\n" + "step " * 400)
+MISSING = ("cat /root/.agents/skills/nvflare-convert-pytorch/assets/job.py", 1,
+           "cat: /root/.agents/skills/nvflare-convert-pytorch/assets/job.py: No such file or directory")
+EXPLORE = ("rg -n 'def main' --glob '*.py'", 0, "train.py:10:def main():")
+RUN_FAIL = ("python -u federated_job.py", 1, "Traceback\nFileNotFoundError: [Errno 2] No such file: 'config.json'")
+RUN_OK = ("python -u federated_job.py", 0, "Finished FedAvg.\nsimulation completed")
+
+
+def test_a_run_explains_commands_and_retries_by_phase_and_suggests_fixes(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE] * 6 + [RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, MISSING, EXPLORE, RUN_FAIL, RUN_OK])
+    data = why.analyze(tmp_path)
+    b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
+    assert b["phases"]["explore"]["commands"] == 6 and s["phases"]["read skills"]["commands"] == 2
+    # Totals are the summary's counts: every Bash call; the rerun of the job is the retry.
+    assert b["totals"]["commands"] == 7 and s["totals"]["commands"] == 5
+    assert s["phases"]["recover"]["commands"] >= 1 and s["totals"]["retries"] >= 1
+    commands = next(x for x in data["why"] if x["measure"] == "commands")
+    assert commands["delta"] == -2 and commands["drivers"][0] == {"phase": "explore", "delta": -5.0}
+    loop = data["loops"]["with_skills"][0]
+    assert loop["trigger"] == "missing file" and loop["fixed"] and loop["after_skills"] and loop["phase"] == "run and validate"
+    titles = [x["title"] for x in data["suggestions"]]
+    assert titles[0] == "a skill points at a file it does not ship"  # the skill's own missing file comes first
+    assert "missing file after following the skills" in titles
+    assert all(x["target"] in why.TARGETS and x.get("action") for x in data["suggestions"])
+    text = "\n".join(why.markdown(data))
+    assert "## Why the arms differ" in text and "### Suggested fixes" in text and "**Fix:**" in text
+    assert why.summary_line(data).startswith("commands -2.0 (-5.0 explore")
+
+
+def test_an_error_the_baseline_also_hits_points_at_the_task(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_FAIL, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, RUN_FAIL, RUN_OK])
+    found = {x["title"]: x for x in why.analyze(tmp_path)["suggestions"]}
+    assert found["missing file: also in the baseline"]["target"] == "task"
+    assert "missing file after following the skills" not in found
+
+
+def test_write_and_load_round_trip_and_refuse_links(tmp_path):
+    _record(tmp_path, "without_skills", "a", [EXPLORE, RUN_OK])
+    _record(tmp_path, "with_skills", "a", [SKILL_READ, RUN_OK])
+    out = why.write(tmp_path)
+    assert why.load(tmp_path)["arms"]["with_skills"]["trials"] == 1
+    target = tmp_path / "planted.json"
+    target.write_text(out.read_text())
+    out.unlink()
+    out.symlink_to(target)
+    assert why.load(tmp_path) is None
+    with pytest.raises(SystemExit):
+        why.write(tmp_path)
+
+
+def test_no_records_for_an_arm_means_no_why(tmp_path):
+    _record(tmp_path, "without_skills", "a", [EXPLORE])
+    assert why.analyze(tmp_path) is None
+    assert "Not available" in "\n".join(why.markdown(None))
+
+
+def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_path):
+    from skill_uplift.summary_html import render_html
+
+    arm = {"trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
+           "code_quality": None, "layout": None, "failures": 0, "outcome": 1.0, "skill_quality": None,
+           "overall": None, "commands": None, "retries": None, "source_modified": 0}
+    fix = {"target": "skill", "title": "validation adds commands", "text": "Run and validate adds 9.0 commands.",
+           "action": "Consider one combined validation step.", "evidence": []}
+    lone = {"target": "skill", "title": "a skill points at a file it does not ship", "text": "x is missing.",
+            "action": "Add `x` to the skill.", "evidence": []}
+
+    def task(name, fixes):
+        run = tmp_path / name
+        run.mkdir()
+        (run / "report.md").write_text("# r\n")
+        return {"task": name, "agent": "codex", "run": name, "run_dir": run, "commit": "c",
+                "arms": {"baseline": arm, "with_skills": arm}, "weights": {}, "gaps": [],
+                "why": {"why": [], "suggestions": fixes}}
+
+    page = render_html([task("a", [fix, lone]), task("b", [fix])], tmp_path)
+    assert "<b>2 tasks</b> [skill]: validation adds commands (a, b)" in page  # one item for a repeated fix
+    assert '<span class="fix"><b>Fix</b> Consider one combined validation step.</span>' in page
+    assert '<b>a</b> [skill]: a skill points at a file it does not ship' in page
+    assert '<a href="a/report.md">report.md (Why)</a>' in page
