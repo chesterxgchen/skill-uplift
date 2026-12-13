@@ -66,7 +66,8 @@ body { background:var(--bg); color:var(--fg); margin:0;
 .board { background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:14px 16px;
   display:grid; gap:10px; backdrop-filter:blur(2px); }
 .board .cap { font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:#93a3bb; font-weight:700; }
-.brd { display:grid; grid-template-columns:86px 1fr 46px; gap:10px; align-items:center; font-size:12px; color:#c3cfe0; }
+.brd small { display:block; font:11px ui-monospace, Menlo, monospace; color:#93a3bb; }
+.brd { display:grid; grid-template-columns:96px 1fr 46px; gap:10px; align-items:center; font-size:12px; color:#c3cfe0; }
 .brd .bar { height:10px; border-radius:5px; background:rgba(255,255,255,.08); overflow:hidden; }
 .brd .bar i { display:block; height:100%; border-radius:5px; }
 .brd.b .bar i { background:#8494ab; } .brd.s .bar i { background:linear-gradient(90deg, #3f86ff, #35c48a); }
@@ -439,38 +440,38 @@ def _gate_chips(tasks: list[dict]) -> str:
     return chips
 
 
-def _board(pass_b, pass_s) -> str:
-    """Pass rate, without and with skills, as two bars beside the verdict."""
+def _pass_counts(tasks: list[dict]) -> dict:
+    """Passed and run trials per arm, over the tasks that ran both arms (as the pass rates)."""
+    tasks = [t for t in tasks if t["arms"]["baseline"]["trials"] and t["arms"]["with_skills"]["trials"]]
+    return {
+        arm: (sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks),
+              sum(t["arms"][arm]["trials"] for t in tasks))
+        for arm in ARMS
+    }
+
+
+def _board(pass_b, pass_s, counts: dict | None = None) -> str:
+    """Pass rate, without and with skills, as two bars with the trial counts."""
     if pass_b is None or pass_s is None:
         return ""
+    counts = counts or {}
+
+    def n(arm):
+        p, t = counts.get(arm, (None, None))
+        return f'<small>{p} of {t}</small>' if t else ""
+
     rows = "".join(
-        f'<div class="brd {c}"><span>{label}</span><div class="bar"><i style="width:{v * 100:.1f}%"></i></div>'
+        f'<div class="brd {c}"><span>{label}{n(arm)}</span><div class="bar"><i style="width:{v * 100:.1f}%"></i></div>'
         f"<b>{v * 100:.0f}%</b></div>"
-        for c, label, v in (("b", "Without skills", pass_b), ("s", "With skills", pass_s))
+        for c, arm, label, v in (("b", "baseline", "Without skills", pass_b), ("s", "with_skills", "With skills", pass_s))
     )
     return f'<div class="board" role="img" aria-label="Pass rate {pass_b * 100:.0f}% without skills, {pass_s * 100:.0f}% with"><div class="cap">Pass rate</div>{rows}</div>'
 
 
 def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[str, str]:
-    """A one-line answer from the numbers, and the supporting figures."""
-    # The same tasks as the pass-rate board: those that ran both arms.
-    tasks = [t for t in tasks if t["arms"]["baseline"]["trials"] and t["arms"]["with_skills"]["trials"]]
-    trials = {arm: sum(t["arms"][arm]["trials"] for t in tasks) for arm in ARMS}
-    passed = {
-        arm: sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks) for arm in ARMS
-    }
-    def count(arm):
-        return f'{passed[arm]} of {trials[arm]}'
-
-    if pass_b is None or pass_s is None:
-        head = "Skill uplift"
-    elif round(pass_s * 100) == round(pass_b * 100):
-        head = f'Same pass rate in both arms: {count("with_skills")} with skills, {count("baseline")} without.'
-    else:
-        # Rates, not counts: the arms can run different numbers of trials.
-        tone, verb = ("good", "rose") if pass_s > pass_b else ("bad", "fell")
-        head = (f'With skills, the pass rate {verb} to <em class="{tone}">{pass_s * 100:.0f}%</em> '
-                f'({count("with_skills")} trials), from {pass_b * 100:.0f}% ({count("baseline")}) without.')
+    """The page title and the supporting figures. The title is fixed: the
+    numbers are in the pass-rate board and the chips beside it."""
+    head = "Skill uplift summary"
     def chip(label, value, better):
         tone = "flat" if better is None else ("good" if better else "bad")
         return f'<span class="stat {tone}"><span>{label}</span><b>{value}</b></span>'
@@ -518,6 +519,8 @@ def _gates(tasks: list[dict]) -> str:
             else:
                 why = ", ".join(skill.get("failed_checks") or []) or skill_gates.short_reason(skill)
             full = skill.get("reason") or why
+            if top and top.get("suggestion"):
+                full += " | Suggested fix (SkillEvaluator): " + skill_gates.short_suggestion(top["suggestion"], 400)
             rows = []
             for area_name, label in (("security", "Security"), ("quality", "Quality")):
                 state = skill_gates.area_status(skill, area_name)
@@ -711,7 +714,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
 <div class="sub">{sub}</div>
 <div class="meta"><span>agent <b>{_e(agents)}</b></span><span>SDK commit <b class="mono">{_e(commits)}</b></span>
 <span>tasks <b>{len(tasks)}</b></span><span>trials per arm <b>{n_trials}</b></span></div>
-</div>{_board(*pass_rates())}</div></header>
+</div>{_board(*pass_rates(), _pass_counts(tasks))}</div></header>
 <main>
 <div class="tiles">{tiles}</div>
 <p class="note">Large numbers: with skills; the badge is the change from baseline (green better, red worse; for
