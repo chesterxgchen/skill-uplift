@@ -833,6 +833,9 @@ td:first-child code { white-space:nowrap; overflow-wrap:normal; }
 .tlegend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--muted); margin-top:10px; }
 .tlegend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
 .chart-wrap { margin-top:8px; }
+tr.why td { background:var(--card) !important; border-top:none; padding-top:0; color:var(--muted); font-size:12px; }
+tr.why ul { margin:0; padding-left:18px; }
+table.trials tbody tr:nth-child(even) td { background:transparent; }
 """
 
 _PHASE_COLORS = {
@@ -1006,6 +1009,7 @@ def html_report(
     summary: dict[str, Any],
     insight_runs: dict[str, RunEvidence] | None = None,
     ctx: ReportContext | None = None,
+    extra_html: str = "",
 ) -> str:
     root = Path(summary["result_root"])
     insight_runs = runs_by_mode_for_insights(root, summary["runs"]) if insight_runs is None else insight_runs
@@ -1056,6 +1060,8 @@ def html_report(
   </div></header>
   <main class="wrap">
   {report_state_html}
+  {extra_html}
+  <h2>Paired analysis (one trial per arm)</h2>
   <div class="cards">{''.join(cards)}</div>
   {_phase_timing_bars(summary)}
   {setup_warnings_html}
@@ -1066,6 +1072,20 @@ def html_report(
 </body>
 </html>
 """
+
+
+def _all_trials(root: Path) -> dict | None:
+    """skill-uplift: every trial of the run that owns this report (RUN/bench), or
+    None outside a skill-uplift run or if it cannot be read."""
+    run_dir = root.parent
+    if not (run_dir / "sdk.lock.json").is_file():
+        return None
+    try:
+        from skill_uplift.trial_report import collect
+
+        return collect(run_dir)
+    except Exception:  # noqa: BLE001 - the engine report must not depend on it
+        return None
 
 
 def write_reports(root: Path, title: str) -> dict[str, Any]:
@@ -1081,6 +1101,17 @@ def write_reports(root: Path, title: str) -> dict[str, Any]:
     write_json(root / "metrics_report.json", summary)
     from skill_uplift.runlock import write_report_file  # skill-uplift: regular files, lock-checked
 
-    write_report_file(root / "metrics_report.md", markdown_report(summary, insight_runs, ctx))
-    write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx))
+    trials = _all_trials(root)
+    markdown = markdown_report(summary, insight_runs, ctx)
+    if trials:
+        from skill_uplift.trial_report import markdown as trials_markdown
+
+        markdown = markdown.replace("\n## Runs\n", "\n" + trials_markdown(trials) + "\n\n## Runs\n", 1)
+    write_report_file(root / "metrics_report.md", markdown)
+    extra = ""
+    if trials:
+        from skill_uplift.trial_report import html_section
+
+        extra = html_section(trials)
+    write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx, extra))
     return summary
