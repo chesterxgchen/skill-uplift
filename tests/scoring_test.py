@@ -237,8 +237,10 @@ def test_commands_and_retries_make_skill_quality(tmp_path, monkeypatch):
     base, skill = run["trials"]
     # Same right result and speed; the baseline took twice the commands and four retries.
     assert base.outcome == skill.outcome == 1.0
-    assert base.overall_parts["commands"]["score"] == 0.5 and base.overall_parts["retries"]["score"] == 0.2
-    assert skill.skill_quality == 1.0 and base.skill_quality == round((1 + 1 + 0.5 + 0.2) / 4, 3)
+    # Retries only deduct: none scores 1, four cost 0.1 each.
+    assert base.overall_parts["commands"]["score"] == 0.5 and base.overall_parts["retries"]["score"] == 0.6
+    assert skill.overall_parts["retries"]["score"] == 1.0
+    assert skill.skill_quality == 1.0 and base.skill_quality == round((0.1 + 0.1 + 0.08 * 0.5 + 0.08 * 0.6) / 0.36, 3)
     assert base.process == counts["baseline"]
 
 

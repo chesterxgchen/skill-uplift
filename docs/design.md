@@ -327,26 +327,26 @@ saved no loadable global model scores 0 on the part, with the reason.
 
 | Part | Weight | Measured by |
 |---|---|---|
-| Outcome | 0.55 | The outcome score (result accuracy) |
-| Time | 0.09 | Agent time |
-| Tokens | 0.09 | Input plus output tokens |
-| Commands | 0.09 | Shell commands the agent ran (the bench engine's `command_count`) |
-| Retries | 0.09 | Failed commands plus job runs after the first (the engine's command-failure analysis) |
+| Outcome | 0.57 | The outcome score (result accuracy) |
+| Time | 0.10 | Agent time |
+| Tokens | 0.10 | Input plus output tokens |
+| Commands | 0.08 | Shell commands the agent ran (the bench engine's `command_count`) |
+| Retries | 0.08 | Failed commands plus job runs after the first (the engine's command-failure analysis); a deduction only |
 | Code quality | 0.06 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
-| Layout | 0.03 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
+| Layout | 0.01 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
 
 **Skill quality** is reported next to the outcome, from time, tokens,
-commands and retries with equal weights. The outcome measures whether the
+commands and retries in the same ratio as their overall weights. The outcome measures whether the
 result is right; skill quality measures how directly the agent got there.
 Poor skills show either way: a poor result, or a good result reached through
 many commands and random retries, which means the skills were not clear.
 
-Time, tokens, commands and retries have no fixed budget, since they depend on
-the dataset and the number of rounds. Each is scored against a benchmark from
-the same run: the best (lowest, positive) value among trials, in either arm,
-that passed every outcome gate. A qualifying trial scores benchmark ÷ its own
-value (retries are counted plus one, so a trial with none can set the
-benchmark); a trial that failed a gate scores 0 on all four, so a fast
+*Retries* only take away: a trial with no retries scores 1, and each retry
+costs 0.1 (down to 0). Time, tokens and commands have no fixed budget, since
+they depend on the dataset and the number of rounds. Each is scored against a
+benchmark from the same run: the best (lowest, positive) value among trials,
+in either arm, that passed every outcome gate. A qualifying trial scores
+benchmark ÷ its own value; a trial that failed a gate scores 0 on all four, so a fast
 failure earns nothing and never sets the benchmark. A measurement that is
 missing or not positive also scores 0, with the reason. A run with no
 qualifying trial, or no bench-engine records, drops these parts (rescaled as
