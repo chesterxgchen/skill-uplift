@@ -11,6 +11,10 @@
 #   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
 #                          nop = run nothing; oracle = run the task's solution/solve.sh
 #   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
+#   --judge claude|none    who grades the code quality of every trial (default: none = deterministic
+#                          metrics). A fixed judge, separate from --agent, so runs of different agents
+#                          are graded on the same scale; it gets the task prompt and the trials' code,
+#                          and runs with no tools or host file access (Codex cannot, so it is not offered)
 #   --attempts N           attempts per arm (default: 3; 1 for nop and oracle, which have no
 #                          agent variance). One attempt is too noisy to compare arms.
 #   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
@@ -50,6 +54,7 @@ PROMPT=""
 JOB_DIR=""
 AGENT="claude"
 MODEL=""
+JUDGE="none"
 ATTEMPTS=
 ENV_TYPE="docker"
 CONCURRENT=2
@@ -63,6 +68,7 @@ while [[ $# -gt 0 ]]; do
     --prompt) PROMPT="$2"; shift 2 ;;
     --agent) AGENT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
+    --judge) JUDGE="$2"; shift 2 ;;
     --attempts) ATTEMPTS="$2"; shift 2 ;;
     --env) ENV_TYPE="$2"; shift 2 ;;
     --concurrent) CONCURRENT="$2"; shift 2 ;;
@@ -127,6 +133,10 @@ case "$AGENT" in
     agent_args+=(-a oracle) ;;
   *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
+case "$JUDGE" in
+  none|claude) ;;
+  *) echo "unknown judge: $JUDGE (claude|none; Codex cannot run without tools, so it is not offered)" >&2; exit 2 ;;
+esac
 
 # mktemp -d creates the folder atomically with a unique suffix, so runs started
 # in the same second (same task or job-folder name and agent) never share one.
@@ -175,20 +185,11 @@ if [[ "$AGENT" != "nop" ]]; then
     || echo "Model evaluation failed; model quality shows n/a" >&2
 fi
 
-# Optional blind code review for the graded code-quality part (docs/design.md,
-# "Graded scores"). Off by default: the task prompt and every trial's code go to
-# the named provider. Turn it on with SKILL_UPLIFT_CODE_REVIEW=claude (the only
-# reviewer: it runs with no tools or host file access); without it, code quality
-# uses deterministic metrics.
-review="${SKILL_UPLIFT_CODE_REVIEW:-}"
-if [[ -n "$review" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
-  if [[ "$review" != "claude" ]]; then
-    echo "SKILL_UPLIFT_CODE_REVIEW must be claude, not '$review'; skipping the review" >&2
-  else
-    echo "Reviewing generated code with $review (blind, all trials together)..."
-    (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --reviewer "$review") \
-      || echo "Code review failed; code quality uses deterministic metrics" >&2
-  fi
+# Optional blind code review by the --judge (docs/design.md, "Graded scores").
+if [[ "$JUDGE" != "none" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
+  echo "Judging generated code with $JUDGE (blind, all trials together)..."
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --judge "$JUDGE") \
+    || echo "Code review failed; code quality uses deterministic metrics" >&2
 fi
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
 
