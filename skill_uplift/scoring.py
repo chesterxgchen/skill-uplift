@@ -146,6 +146,10 @@ def outcome(
     else:
         graded = _with_host_quality(graded, host_quality, quality_declared)
     score.graded = graded
+    edits = graded.get("source_edits") or {}
+    if edits.get("files"):
+        score.source_modified = True
+        score.reasons.append("note: source modified: " + ", ".join(edits["files"][:5]))
     # Verifiers before graded-2 gated on source_unmodified and skipped the graded
     # parts of a trial that edited the project: those trials cannot be re-scored.
     raw = (t.checks or {}).get("graded") or {}
@@ -161,10 +165,6 @@ def outcome(
         return score
     score.gates_passed = True
     value, score.dropped, missing = _combine(score.parts)
-    edits = graded.get("source_edits") or {}
-    if edits.get("files"):
-        score.source_modified = True
-        score.reasons.append("note: source modified: " + ", ".join(edits["files"][:5]))
     score.outcome = value
     score.reasons += [
         f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("applies", True) and p.get("reason") and p.get("score") != 1
@@ -285,7 +285,7 @@ def _process(record_dir: Path) -> dict | None:
         return None
     run = {"agent_events_text": events_path.read_text(errors="replace")}
     failed = len(_logic.command_failure_rows(run))
-    job_runs = sum(_logic.is_simulation_or_job_command(str(e.get("command") or "")) for e in agent_command_events(run))
+    job_runs = sum(_logic.is_job_run_command(str(e.get("command") or "")) for e in agent_command_events(run))
     # A retry is a failed command, or a job run after the first one.
     return {
         "commands": int(summary["command_count"]),

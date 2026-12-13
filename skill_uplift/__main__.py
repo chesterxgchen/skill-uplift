@@ -129,12 +129,13 @@ def main() -> None:
         managed = managed_run_dir(out)
         if managed is not None:
             raise SystemExit(f"--out must not be inside {managed / 'bench'}: that full report is managed by skill-uplift")
+        # The engine records come first: scoring reads commands and retries from them.
+        if not args.no_bench:
+            _write_bench_report(args.run_dir)
         text = render(args.run_dir)
         out.write_text(text)
         print(text)
         print(f"Summary: {out}")
-        if not args.no_bench:
-            _write_bench_report(args.run_dir)
     elif args.command == "summary":
         from skill_uplift import summary
 

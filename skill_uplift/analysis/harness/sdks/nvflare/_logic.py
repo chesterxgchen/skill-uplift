@@ -1781,12 +1781,19 @@ def recovered_by_later_successful_job(event: dict[str, Any], events: list[dict[s
     return False
 
 
+def _is_help_or_export(command: str) -> bool:
+    return "--help" in command or _is_job_export_command(command)
+
+
+def is_job_run_command(command: str) -> bool:
+    """A command that actually runs the job: a job or simulation entry point, not --help, not export-only."""
+    return is_simulation_or_job_command(command) and not _is_help_or_export(command)
+
+
 def last_successful_job_event(run: dict[str, Any]) -> dict[str, Any] | None:
     for event in reversed(agent_command_events(run)):
-        if job_command_succeeded(event):
-            command = str(event.get("command") or "")
-            if "--help" not in command and not _is_job_export_command(command):
-                return event
+        if job_command_succeeded(event) and not _is_help_or_export(str(event.get("command") or "")):
+            return event
     return None
 
 

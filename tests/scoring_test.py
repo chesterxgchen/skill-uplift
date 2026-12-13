@@ -273,3 +273,18 @@ def test_source_edits_cost_a_small_overall_part_not_the_outcome():
     assert base.overall_parts["source_unmodified"]["score"] == 0 and skill.overall_parts["source_unmodified"]["score"] == 1
     # Only the small part differs (rescaled here, as commands and retries are not recorded).
     assert 0 < skill.overall - base.overall < 0.03
+
+
+def test_help_and_export_commands_are_not_job_retries():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    assert _logic.is_job_run_command("python job.py")
+    assert not _logic.is_job_run_command("python job.py --help")
+    assert not _logic.is_job_run_command("python job.py --export --export-dir /tmp/x")
+
+
+def test_failed_gate_still_records_the_source_edit():
+    edited = _graded(gate=0)
+    edited["source_edits"] = {"files": ["source/train.py"]}
+    s = scoring.outcome(_trial("baseline", edited))
+    assert s.outcome == 0 and s.source_modified

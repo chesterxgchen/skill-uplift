@@ -728,3 +728,16 @@ def test_failure_kind(exception, kind):
     from skill_uplift.report import failure_kind
 
     assert failure_kind(exception) == kind
+
+
+def test_report_builds_engine_records_before_the_short_report(tmp_path, monkeypatch):
+    # Scoring reads commands and retries from the engine records, so the first
+    # report must see them, not only a later refresh.
+    from skill_uplift import __main__ as cli
+
+    order = []
+    monkeypatch.setattr(cli, "_write_bench_report", lambda run_dir: order.append("engine"))
+    monkeypatch.setattr(cli, "render", lambda run_dir: order.append("report") or "text")
+    monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path), "--out", str(tmp_path / "out.md")])
+    cli.main()
+    assert order == ["engine", "report"]
