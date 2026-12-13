@@ -258,6 +258,8 @@ def gates_section(run_dir: Path) -> list[str]:
             where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
             area = f" {f['area']}" if f.get("area") else ""
             lines.append(f"- **{name}** ({f['severity']}{area}) {f['check']}: {f['message']} (`{where}`)")
+            if f.get("suggestion"):
+                lines.append(f"  - Suggested fix (SkillEvaluator): {skill_gates.short_suggestion(f['suggestion'])}")
     return lines
 
 

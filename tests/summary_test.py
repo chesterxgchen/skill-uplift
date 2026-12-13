@@ -82,7 +82,8 @@ def test_html_summary_has_overview_and_category_sections(tmp_path, monkeypatch):
         assert f"<h2>{heading}</h2>" in page
     for folded in ("Result accuracy", "Skill quality", "Code quality and layout", "Cost, source edits and failures"):
         assert f"<summary>{folded}</summary>" in page
-    assert 'pass rate rose to <em class="good">100%</em> (1 of 1 trials), from 0% (0 of 1) without' in page
+    assert '<p class="verdict">Skill uplift summary</p>' in page  # a fixed title; the numbers are in the board
+    assert "Without skills<small>0 of 1</small>" in page and "With skills<small>1 of 1</small>" in page
     # Matrix: more tokens with skills (1500 vs 1000) is worse, less time (200s vs 300s) better.
     assert 'class="cell bad" style="--a:1.00" title="1.5K with skills, 1K baseline"' in page
     import re
@@ -147,13 +148,13 @@ def test_html_verdict_matches_board_and_zero_baseline_change_is_tinted(tmp_path)
     paired = task("a", arm(2, 0.5, 0.0), arm(2, 1.0, 0.03))
     baseline_only = task("oracle", arm(1, 1.0, None), arm(0, None, None))
     page = render_html([paired, baseline_only], tmp_path)
-    # Verdict and board count the same paired task: 1 of 2 baseline passes, 50%.
-    assert "from 50% (1 of 2) without" in page and "Pass rate 50% without skills" in page
+    # The board counts the paired task only: 1 of 2 baseline passes, 50%.
+    assert "Without skills<small>1 of 2</small>" in page and "Pass rate 50% without skills" in page
     # $0.00 -> $0.03 is a measured cost increase: tinted as worse, not neutral.
     assert 'class="cell bad" style="--a:1.00" title="$0.03 with skills, $0.00 baseline"' in page
 
 
-def test_html_verdict_compares_rates_when_trial_counts_differ(tmp_path):
+def test_html_board_counts_each_arm_when_trial_counts_differ(tmp_path):
     from skill_uplift.summary_html import render_html
 
     def arm(trials, rate):
@@ -161,12 +162,8 @@ def test_html_verdict_compares_rates_when_trial_counts_differ(tmp_path):
                 "code_quality": None, "layout": None, "failures": 0, "outcome": None, "skill_quality": None,
                 "overall": None, "commands": None, "retries": None, "source_modified": 0}
 
-    def page(base, skill):
-        task = {"task": "a", "agent": "codex", "run": "a", "run_dir": tmp_path / "a", "commit": "c",
-                "arms": {"baseline": base, "with_skills": skill}, "weights": {}, "gaps": []}
-        return render_html([task], tmp_path)
-
-    same = page(arm(2, 1.0), arm(3, 1.0))
-    assert "Same pass rate in both arms: 3 of 3 with skills, 2 of 2 without." in same
-    lower = page(arm(2, 1.0), arm(4, 0.75))
-    assert 'pass rate fell to <em class="bad">75%</em> (3 of 4 trials), from 100% (2 of 2) without' in lower
+    task = {"task": "a", "agent": "codex", "run": "a", "run_dir": tmp_path / "a", "commit": "c",
+            "arms": {"baseline": arm(2, 1.0), "with_skills": arm(4, 0.75)}, "weights": {}, "gaps": []}
+    page = render_html([task], tmp_path)
+    assert "Without skills<small>2 of 2</small>" in page and "With skills<small>3 of 4</small>" in page
+    assert "Pass rate 100% without skills, 75% with" in page
