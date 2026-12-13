@@ -412,16 +412,18 @@ def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[
     passed = {
         arm: sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks) for arm in ARMS
     }
+    def count(arm):
+        return f'{passed[arm]} of {trials[arm]}'
+
     if pass_b is None or pass_s is None:
         head = "Skill uplift"
-    elif pass_s > pass_b:
-        head = (f'With skills, <em class="good">{passed["with_skills"]} of {trials["with_skills"]}</em> trials passed, '
-                f'against {passed["baseline"]} of {trials["baseline"]} without.')
-    elif pass_s < pass_b:
-        head = (f'With skills, fewer trials passed: <em class="bad">{passed["with_skills"]} of {trials["with_skills"]}</em>, '
-                f'against {passed["baseline"]} of {trials["baseline"]} without.')
+    elif round(pass_s * 100) == round(pass_b * 100):
+        head = f'Same pass rate in both arms: {count("with_skills")} with skills, {count("baseline")} without.'
     else:
-        head = f'Both arms passed {passed["with_skills"]} of {trials["with_skills"]} trials.'
+        # Rates, not counts: the arms can run different numbers of trials.
+        tone, verb = ("good", "rose") if pass_s > pass_b else ("bad", "fell")
+        head = (f'With skills, the pass rate {verb} to <em class="{tone}">{pass_s * 100:.0f}%</em> '
+                f'({count("with_skills")} trials), from {pass_b * 100:.0f}% ({count("baseline")}) without.')
     def chip(label, value, better):
         tone = "flat" if better is None else ("good" if better else "bad")
         return f'<span class="stat {tone}"><span>{label}</span><b>{value}</b></span>'
