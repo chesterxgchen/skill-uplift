@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from skill_uplift.adapters.bench import _unlinked_path
 from skill_uplift.loaders.harbor import TrialEvidence
 
 SCORING_VERSION = "graded-3"
@@ -59,9 +62,9 @@ def outcome(t: TrialEvidence) -> TrialScore:
         score.outcome, score.outcome_reason = 0.0, t.exception or "no valid verifier score"
         return score
     if not graded:
-        score.outcome = float(t.valid_rewards.get("reward", 0) >= 1)
-        score.gates_passed = bool(score.outcome)
-        score.outcome_reason = "" if score.outcome else "pass/fail only: verifier wrote no graded parts"
+        # No graded evidence (a verifier from before graded scores): keep the
+        # pass/fail result in the check rows and show the graded outcome as n/a.
+        score.outcome_reason = "n/a: verifier wrote no graded parts (pass/fail only)"
         return score
     gates = dict(graded.get("gates", {}))
     # Verifiers before graded-2 gated on source_unmodified and skipped the
@@ -102,30 +105,47 @@ OUTPUT_PARTS = {
 MAX_CODE_FILE_BYTES = 100_000
 
 
-def created_files(t: TrialEvidence) -> list[Path]:
-    """Code and configuration the agent created or changed, as copied into the
-    verifier evidence: run output, data and duplicate copies are left out."""
+def _read_no_follow(path: Path, limit: int) -> bytes | None:
+    """Read a regular file without following a link at the leaf (ancestors are
+    checked by the caller); None if it is a link, not a file, or too large."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = None
+            return handle.read(limit + 1)[:limit]
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def created_files(t: TrialEvidence) -> list[tuple[str, str]]:
+    """(path, text) of the code and configuration the agent created or changed,
+    read from the verifier evidence. The verifier folder is writable from the
+    trial container, so paths come from the trial: each is checked for '..' and
+    links in every component (bench.py's _unlinked_path) and read once without
+    following links; callers use only this checked content. Run output, data and
+    duplicate copies are left out."""
     if not t.trial_dir:
         return []
-    root = t.trial_dir / "verifier" / "evidence" / "workspace"
     delta = (t.checks or {}).get("workspace_delta", {})
-    rels = list(delta.get("created", [])) + list(delta.get("modified", []))
+    rels = [r for r in list(delta.get("created", [])) + list(delta.get("modified", [])) if isinstance(r, str)]
     files, seen = [], set()
     for rel in sorted(rels, key=lambda r: (len(Path(r).parts), r)):
-        path = root / rel
         parts = {part.lower() for part in Path(rel).parts[:-1]}
-        if path.suffix not in CODE_SUFFIXES or parts & OUTPUT_PARTS or any(p.startswith("app_") for p in parts):
+        if Path(rel).suffix not in CODE_SUFFIXES or parts & OUTPUT_PARTS or any(p.startswith("app_") for p in parts):
             continue
-        try:
-            if not path.is_file() or path.stat().st_size > MAX_CODE_FILE_BYTES:
-                continue
-            content = path.read_bytes()
-        except OSError:
-            continue
-        if content in seen:
+        path = _unlinked_path(t.trial_dir, f"verifier/evidence/workspace/{rel}")
+        content = _read_no_follow(path, MAX_CODE_FILE_BYTES) if path else None
+        if content is None or content in seen:
             continue
         seen.add(content)
-        files.append(path)
+        files.append((rel, content.decode("utf-8", errors="replace")))
     return files
 
 
@@ -134,12 +154,18 @@ def _complexity(func: ast.AST) -> int:
     return 1 + sum(isinstance(node, branches) for node in ast.walk(func))
 
 
-def code_metrics(files: list[Path]) -> dict:
+def required_bases(t: TrialEvidence) -> frozenset:
+    expected = (t.checks or {}).get("expected", {})
+    return frozenset({"Aggregator", "ModelAggregator"}) if expected.get("custom_aggregator") else frozenset()
+
+
+def code_metrics(files: list[tuple[str, str]], required: frozenset = frozenset()) -> dict:
+    """`required`: framework bases the task asks the agent to subclass (e.g. an
+    Aggregator for a custom-aggregator task); those subclasses are not penalized."""
     lines, complexity, subclasses = 0, 0, []
-    for path in files:
-        if path.suffix != ".py":
+    for rel, text in files:
+        if not rel.endswith(".py"):
             continue
-        text = path.read_text(errors="replace")
         lines += sum(1 for line in text.splitlines() if line.strip() and not line.strip().startswith("#"))
         try:
             tree = ast.parse(text)
@@ -151,8 +177,8 @@ def code_metrics(files: list[Path]) -> dict:
             if isinstance(node, ast.ClassDef):
                 for base in node.bases:
                     name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
-                    if name in FRAMEWORK_BASES:
-                        subclasses.append(f"{path.name}:{node.lineno} {node.name}({name})")
+                    if name in FRAMEWORK_BASES and name not in required:
+                        subclasses.append(f"{Path(rel).name}:{node.lineno} {node.name}({name})")
     return {"python_lines": lines, "max_complexity": complexity, "framework_subclasses": subclasses}
 
 
@@ -196,7 +222,7 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     review = load_review(run_dir) if run_dir else {}
     reviewed = review.get("trials", {})
     qualified = [(t, s) for t, s in zip(trials, scores) if s.gates_passed]
-    metrics = {t.trial: code_metrics(created_files(t)) for t in trials}
+    metrics = {t.trial: code_metrics(created_files(t), required_bases(t)) for t in trials}
 
     def best(values):
         values = [v for v in values if v and v > 0]
@@ -219,7 +245,8 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
                 v, reason = _relative(value, bench, ok, name)
                 parts[name] = {"score": v, "weight": OVERALL_WEIGHTS[name], "reason": reason}
         m = metrics[t.trial]
-        if t.trial in reviewed:
+        # An incomplete review (a rubric item missing) has no score: use the metrics.
+        if t.trial in reviewed and reviewed[t.trial].get("score") is not None:
             r = reviewed[t.trial]
             parts["code_quality"] = {
                 "score": r.get("score"),

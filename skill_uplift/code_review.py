@@ -13,15 +13,24 @@ import json
 import random
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from skill_uplift.loaders.harbor import load_run
-from skill_uplift.scoring import CODE_REVIEW_FILE, code_metrics, created_files
+from skill_uplift.scoring import CODE_REVIEW_FILE, code_metrics, created_files, required_bases
 
 RUBRIC = ("framework_fit", "simplicity", "readability", "correctness_risks")
 REVIEWERS = {
-    # Fixed reviewer commands; the model is part of the scoring version.
-    "claude": ["claude", "-p", "--model", "claude-opus-5-5", "--disallowedTools", "Bash,Edit,Write,Read,Glob,Grep"],
+    # Fixed reviewer commands; the model is part of the scoring version. The
+    # prompt (task prompt plus the trials' code) goes only to the named provider,
+    # and the reviewer runs from an empty temporary folder.
+    # Claude: no tools, no MCP servers, no host settings, skills or commands, no saved session.
+    "claude": [
+        "claude", "-p", "--model", "claude-opus-5-5", "--tools", "", "--strict-mcp-config",
+        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
+    ],
+    # Codex has no switch that removes its tools: a read-only sandbox is the
+    # narrowest it offers (it can still read host files).
     "codex": ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
 }
 REVIEW_VERSION = "review-1"
@@ -53,17 +62,14 @@ SOLUTIONS:
 """
 
 
-def _solution(label: str, files: list[Path], root: Path, metrics: dict) -> str:
+def _solution(label: str, files: list[tuple[str, str]], metrics: dict) -> str:
+    """One solution's checked file contents (from created_files), never re-read from disk."""
     parts = [f"=== {label} ===", f"metrics: {json.dumps(metrics)}"]
     budget, omitted = MAX_SOLUTION_CHARS, []
-    for path in files:
-        rel = path.relative_to(root) if path.is_relative_to(root) else path.name
-        try:
-            text = path.read_text(errors="replace")[:MAX_FILE_CHARS]
-        except OSError:
-            continue
+    for rel, text in files:
+        text = text[:MAX_FILE_CHARS]
         if len(text) > budget:
-            omitted.append(str(rel))
+            omitted.append(rel)
             continue
         budget -= len(text)
         numbered = "\n".join(f"{i:4d} {line}" for i, line in enumerate(text.splitlines(), 1))
@@ -99,8 +105,9 @@ def score_solution(review: dict) -> float | None:
     return round(sum(values) / len(values), 3)
 
 
-def review_run(run_dir: Path, reviewer: str = "claude", seed: int | None = None) -> Path:
-    trials = [t for t in load_run(run_dir) if created_files(t)]
+def review_run(run_dir: Path, reviewer: str, seed: int | None = None) -> Path:
+    checked = {t.trial: (t, created_files(t)) for t in load_run(run_dir)}
+    trials = [t for t, files in checked.values() if files]
     if not trials:
         raise SystemExit(f"No trial in {run_dir} created code to review")
     seed = random.randrange(1 << 30) if seed is None else seed
@@ -109,19 +116,19 @@ def review_run(run_dir: Path, reviewer: str = "claude", seed: int | None = None)
     labels = {t.trial: f"S{i}" for i, t in enumerate(order, 1)}
     solutions = []
     for t in order:
-        files = created_files(t)
-        root = t.trial_dir / "verifier" / "evidence" / "workspace"
-        solutions.append(_solution(labels[t.trial], files, root, code_metrics(files)))
+        files = checked[t.trial][1]
+        solutions.append(_solution(labels[t.trial], files, code_metrics(files, required_bases(t))))
     prompt = PROMPT.replace("{task}", _task_prompt(run_dir)).replace("{solutions}", "\n\n".join(solutions))
     command = REVIEWERS[reviewer]
-    done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=1800)
+    with tempfile.TemporaryDirectory(prefix="skill-uplift-review-") as empty:
+        done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=1800, cwd=empty)
     if done.returncode != 0:
         detail = (done.stderr.strip() or done.stdout.strip())[-2000:]
         raise SystemExit(f"Reviewer {reviewer} failed ({done.returncode}): {detail}")
     reply = parse_reply(done.stdout)
     result = {
         "review_version": REVIEW_VERSION,
-        "reviewer": " ".join(command[:4]) if reviewer == "claude" else " ".join(command[:2]),
+        "reviewer": f"{reviewer} ({' '.join(command[:4]) if reviewer == 'claude' else ' '.join(command[:2])})",
         "rubric": list(RUBRIC),
         "seed": seed,
         "trials": {},

@@ -214,14 +214,16 @@ with the reason for every deduction (for example "privacy: no
 StatisticsPrivacyFilter on statistics results"). See
 [Graded scores](docs/design.md#graded-scores-outcome-first-then-cost-and-code).
 
-Code quality in the overall score comes from a blind agent review that
-`bin/run.sh` runs at the end of every Claude or Codex run (reviewer: Claude;
-set `SKILL_UPLIFT_CODE_REVIEW=0` to skip). Without it, deterministic metrics
-are used. To review an older run (it reads only the
-code each trial created, with arms hidden and order shuffled), run
+Code quality in the overall score comes from deterministic metrics (lines,
+branching complexity, custom framework subclasses) unless a blind agent review
+is recorded. The review is opt-in because it sends the task prompt and every
+trial's code to the provider you name: set `SKILL_UPLIFT_CODE_REVIEW=claude`
+(or `codex`) for `bin/run.sh` and `bin/sweep.sh`, or run it on a finished run.
+Claude runs it with no tools, MCP servers or host settings; Codex offers only
+a read-only sandbox, which can still read host files.
 
 ```bash
-uv run python -m skill_uplift review-code jobs/<run>      # writes jobs/<run>/code_review.json
+uv run python -m skill_uplift review-code jobs/<run> --reviewer claude  # writes jobs/<run>/code_review.json
 uv run python -m skill_uplift report jobs/<run> --no-bench # refresh report.md
 ```
 

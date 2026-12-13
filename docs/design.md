@@ -301,7 +301,10 @@ code reports: the agent's code may log a metric under the same name at a
 different stage (for example the incoming global model before local training,
 or a client's model after it). The task supplies an evaluation script
 (`tests/evaluate.py`) that loads a global model and evaluates it on a held-out
-split that only the verifier has: it ships with the verifier under `tests/`,
+split that only the verifier has. The script is verifier-owned: it carries its
+own copy of the project's model, tokenizer and metric code, imports nothing
+from the trial's project, and loads the checkpoint as data (`weights_only`).
+The held-out split ships with the verifier under `tests/`,
 never in the project the agent sees, so it cannot have influenced training or
 tuning. (Data the project already carries, such as a labelled validation set,
 may be used by the agent and is not a fair test.) The verifier runs it on the final global model
@@ -352,9 +355,14 @@ follows the model-judge rules above:
   swallowed exception or a hardcoded path). Each score cites a file and line.
 - **Bounded:** the review moves only the code-quality part (0.15 of the
   overall score); it never changes a gate or the outcome score. Its scores and
-  reasons are saved with the trial's evidence, and a run without the reviewer
-  (no credentials, or turned off) scores code quality from the deterministic
-  metrics alone, scored with the same benchmark rule as time and tokens, and says so.
+  reasons are saved with the run. The review is opt-in
+  (`SKILL_UPLIFT_CODE_REVIEW=claude` or `codex`), since it sends the task
+  prompt and every trial's code to the named provider; without it, or if it
+  fails or omits a rubric item for a trial, code quality comes from the
+  deterministic metrics alone, scored with the same benchmark rule as time and
+  tokens, and the report says so. Claude reviews with no tools, MCP servers or
+  host settings, from an empty folder; file contents come only from evidence
+  paths checked for links in every component.
 - **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
   in the scoring version.
 

@@ -168,17 +168,18 @@ fi
 echo "Run folder: $RUN_DIR"
 # Short summary (report.md) and, for Claude and Codex runs, the full
 # agent-skills-bench report under bench/ (insights, metrics, scenario report).
-# Blind code review for the graded code-quality part (docs/design.md, "Graded
-# scores"): a fixed reviewer (Claude) for every run, so scores stay comparable.
-# If it is unavailable or fails, the report falls back to deterministic metrics.
-# Set SKILL_UPLIFT_CODE_REVIEW=0 to skip it.
-if [[ ( "$AGENT" == "claude" || "$AGENT" == "codex" ) && "${SKILL_UPLIFT_CODE_REVIEW:-1}" != "0" ]]; then
-  if command -v claude >/dev/null 2>&1; then
-    echo "Reviewing generated code (blind, all trials together)..."
-    (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR") \
-      || echo "Code review failed; code quality uses deterministic metrics" >&2
+# Optional blind code review for the graded code-quality part (docs/design.md,
+# "Graded scores"). Off by default: the task prompt and every trial's code go to
+# the named provider. Turn it on with SKILL_UPLIFT_CODE_REVIEW=claude (or codex);
+# without it, code quality uses deterministic metrics.
+review="${SKILL_UPLIFT_CODE_REVIEW:-}"
+if [[ -n "$review" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
+  if [[ "$review" != "claude" && "$review" != "codex" ]]; then
+    echo "SKILL_UPLIFT_CODE_REVIEW must be claude or codex, not '$review'; skipping the review" >&2
   else
-    echo "claude CLI not found: code quality uses deterministic metrics" >&2
+    echo "Reviewing generated code with $review (blind, all trials together)..."
+    (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --reviewer "$review") \
+      || echo "Code review failed; code quality uses deterministic metrics" >&2
   fi
 fi
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
