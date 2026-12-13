@@ -289,7 +289,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
     attention_html = (
         '<div class="attn"><ul>' + "".join(f"<li>{i}</li>" for i in attention) + "</ul></div>"
         if attention
-        else '<div class="ok">Nothing flagged: skills matched or beat the baseline everywhere.</div>'
+        else '<div class="ok">Nothing flagged by the attention checks.</div>'
     )
 
     overview = _pair_table(
@@ -358,7 +358,6 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Skill Uplift Summary</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Space+Grotesk:wght@600;700&display=swap">
 <style>{CSS}</style></head><body>
 <header class="hero"><div class="in">
 <div class="kicker">Skill uplift</div>
