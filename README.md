@@ -307,7 +307,9 @@ Each gate finding carries SkillEvaluator's suggested fix.
 in one phase (read skills, explore, install, write, run and validate, recover,
 other) and writes `jobs/<run>/why.json`. Commands and retries per phase add up
 to the summary's own counts. `report.md` gets a "Why the arms differ" section:
-which phases account for the difference in time, tokens, commands and retries,
+which phases account for each measure that got worse with skills (time,
+tokens, commands, retries; time and tokens start from the measured difference
+and say how much the phases leave unattributed),
 the recovery loops with their error class, and **suggested fixes**. Each fix
 names a target (skill, SDK, task or harness) and cites its evidence; gate
 findings join them. The fixes are rule-based, with no model. They are text only:

@@ -562,8 +562,8 @@ on its tool calls (paths and commands), with per-SDK hints in the SDK profile:
 Per phase and trial: elapsed time, tokens (new input, cached input, output),
 commands, and failed commands.
 
-*Why, per measure.* For each measure the arms differ on (time, tokens,
-commands, retries, cost), the "Why" names the phases that account for the
+*Why, per measure.* For each measure that got worse with skills (more time,
+tokens, commands or retries; improvements need no explanation), the "Why" names the phases that account for the
 difference, from medians over all trials of each arm. For example: "With
 skills ran 14 more commands: +9 run and validate (3 extra simulator runs), +6
 recover (2 loops after a missing `federated_config.json`); 4 fewer explore."
@@ -586,7 +586,11 @@ more than paths and program names: agents check results with inline scripts
 logs are run and validate; inspecting the SDK or the environment is explore).
 Recover uses the summary's own retry definition (a failed command that is not a
 job run, and every job run after the first), so the phase totals add up to the
-summary's commands and retries.
+summary's commands and retries. Time and tokens per phase cover only the tool
+actions: the time before the first action and after the last, and the tokens of
+the final answer, belong to no phase. The "Why" therefore leads with the
+summary's measured difference, then says how much of it the phases account for
+and how much is outside the tool actions.
 
 *Suggested fixes.* The "Why" ends with fixes for the issues it found, in the
 manner of SkillEvaluator's Tier-3 suggestions, from evidence skill-uplift
@@ -598,7 +602,15 @@ already has:
   example: the same error after following a skill in two of three trials points
   at that skill's step; an error the baseline also hit points at the task or
   environment, not the skill; validation that adds many commands is noted as a
-  tradeoff, not a defect.
+  tradeoff, not a defect. Advice on skill size uses the estimated skill text
+  (characters/4 of what was read, plus its carry-over), never the whole
+  context of the turn that read it. A skill file the agent tried to read but
+  that does not exist is a skill fix only when that skill refers to the path;
+  otherwise it is listed as a failed lookup, the agent's guess.
+  Rules tied to a measure (validation commands, skill text, installs,
+  exploration) apply only when that measure got worse with skills; defects
+  (loops after following a skill, a referenced file that is missing, gate
+  findings) are reported either way.
 - **Skill gates.** Tier-1 gives a `suggestion` with almost every finding
   (security and quality, no model). `skill_gates.json` keeps it, the reports
   show a short form, and the gate findings join the suggested fixes with target
