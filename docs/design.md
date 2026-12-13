@@ -532,7 +532,8 @@ rather than from each agent's own output:
 
 ### Why an arm differs: a phase breakdown of every trial
 
-*Status: built (`skill_uplift/why.py`, `why_judge.py`, `trial_report.py`).*
+*Status: built (`skill_uplift/why.py`, `trial_report.py`), except model-written
+suggestions (see Roadmap).*
 
 The first question (do skills help) has a number; the second (why or why
 not) needs one too. Before this, the full report gave totals and their deltas
@@ -621,20 +622,11 @@ its environment, or `harness`), a short action, and its evidence.
   (security and quality, no model). `skill_gates.json` keeps it, the reports
   show a short form, and critical and high findings join the suggested fixes
   with target `skill`.
-- **Optional model suggestions** only with an explicit `report --judge claude`
-  (`bin/run.sh --judge` keeps to its blind code review, which sends only the
-  task prompt and code; this request also sends skill text and transcript
-  excerpts, so it is asked for separately). The judge gets why.json, the task prompt and the run's skill
-  files with line numbers, through the code review's sandboxed command (no
-  tools, no host settings), and follows SkillEvaluator's rules: each
-  suggestion cites evidence; one whose cause is not established starts with
-  "Hypothesis:" and says how to test it; environment problems are not skill
-  defects; a guessed skill path is not a missing skill file; a check is never
-  loosened so an agent passes; at most four. Suggestions without evidence or a
-  known target, or that repeat a rule, are dropped. The result,
-  `why_judge.json`, records the why.json it read and is shown only while that
-  breakdown is current, apart from the rule-based fixes. Judge tokens never
-  count.
+- **Model-written suggestions** (not built; see Roadmap). They would follow
+  SkillEvaluator's Tier-3 rules: each suggestion cites evidence; one whose
+  cause is not established starts with "Hypothesis:"; environment problems are
+  not skill defects; a check is never loosened so an agent passes; at most
+  four; shown apart from the rule-based fixes; judge tokens never count.
 
 Suggestions are text in the reports. skill-uplift never edits the skills and
 never opens pull requests to them: the suggestions are input for skill changes
@@ -642,16 +634,15 @@ made separately, in the SDK's own repository.
 
 *Where it shows.*
 - Each run's `report.md`: a "Why the arms differ" section with the phase
-  table, recovery loops, failed lookups and suggested fixes (and model
-  suggestions with `--judge`); `why.json` holds the data.
+  table, recovery loops, failed lookups and suggested fixes; `why.json` holds
+  the data.
 - The full report's All Trials table: a bar per trial of its commands by
   phase, scaled to the run's longest trial, with commands and time per phase.
 - The sweep summary: one line per task, and Needs attention items that say
   what to do and link to the task's report and gate card; a fix seen in
   several tasks shows once, with the tasks under it.
 
-Reported beside the scores, never in them. Everything except the optional
-model suggestions is deterministic. Built from the engine's agent events in
+Reported beside the scores, never in them, and deterministic. Built from the engine's agent events in
 skill-uplift's own modules, so the copied report engine stays unchanged.
 
 ## Roadmap
@@ -678,7 +669,8 @@ Open:
    [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
    a phase breakdown of every trial, and the phases behind each difference in
    time, tokens, commands, retries and cost, with suggested fixes. Built (see
-   Done).
+   Done), except model-written suggestions: how they are requested (which
+   command and option) and which judge models they may use are open.
 7. **Ship/keep rule** over repeated attempts (Problem, question 3).
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
@@ -693,8 +685,8 @@ Done:
 - **Why an arm differs:** every agent action of every trial in one phase
   (commands and retries match the summary); for each measure that got worse
   with skills, the phases behind it, with the measured difference and what the
-  phases leave unattributed; recovery loops; rule-based suggested fixes, Tier-1
-  gate suggestions and optional `--judge` model suggestions; a phase bar per
+  phases leave unattributed; recovery loops; rule-based suggested fixes and Tier-1
+  gate suggestions; a phase bar per
   trial in the full report; actionable Needs attention items in the summary.
 - **Paired runs** with Claude Code and Codex, from task folders or an ad hoc
   pair; repeats (pass@k, paired deltas) from `--attempts`.
