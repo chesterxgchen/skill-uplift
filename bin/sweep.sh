@@ -16,8 +16,10 @@
 #   --diagnose     also run the agent root-cause diagnostics for every task
 #                  (SKILL_UPLIFT_DIAGNOSTICS=1; off by default: an investigator
 #                  agent reads each trial, which takes minutes and API tokens)
-#   Any other option (--agent, --model, --ref, --attempts, --concurrent, ...)
-#   is passed to bin/run.sh for every task.
+#   Any other option (--agent, --model, --judge, --ref, --attempts,
+#   --concurrent, ...) is passed to bin/run.sh for every task; e.g.
+#   --judge claude grades code quality with a blind Claude review
+#   (default none: deterministic metrics).
 #
 # Each task still runs as before: bin/run.sh creates its run folder under jobs/
 # (two Harbor jobs, baseline/ and with_skills/, plus the report). The sweep's
