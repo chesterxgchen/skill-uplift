@@ -55,9 +55,8 @@ def test_part_that_does_not_apply_is_dropped_and_rescaled():
 
 
 def test_framework_subclass_is_counted(tmp_path):
-    code = tmp_path / "ctl.py"
-    code.write_text("from nvflare.apis.impl.controller import Controller\nclass Mine(Controller):\n    pass\n")
-    metrics = scoring.code_metrics([code])
+    code = "from nvflare.apis.impl.controller import Controller\nclass Mine(Controller):\n    pass\n"
+    metrics = scoring.code_metrics([("ctl.py", code)])
     assert metrics["framework_subclasses"] == ["ctl.py:2 Mine(Controller)"] and metrics["python_lines"] == 3
 
 
@@ -73,3 +72,37 @@ def test_legacy_source_gate_failure_needs_a_rerun():
     legacy["gates"]["source_unmodified"] = 0
     s = scoring.outcome(_trial("baseline", legacy))
     assert s.outcome is None and "re-run needed" in s.outcome_reason
+
+
+def test_without_graded_evidence_outcome_is_na():
+    from dataclasses import replace
+
+    s = scoring.outcome(replace(_trial("baseline", _graded()), checks={}))
+    assert s.outcome is None and "no graded parts" in s.outcome_reason
+
+
+def test_incomplete_review_falls_back_to_metrics(tmp_path, monkeypatch):
+    trial = _trial("baseline", _graded())
+    (tmp_path / scoring.CODE_REVIEW_FILE).write_text('{"trials": {"baseline": {"score": null}}}')
+    monkeypatch.setattr(scoring, "created_files", lambda t: [("x.py", "a = 1\n")])
+    run = scoring.score_run([trial], tmp_path)
+    part = run["trials"][0].overall_parts["code_quality"]
+    assert part["source"] == "metrics" and part["score"] is not None
+
+
+def test_evidence_links_are_never_followed(tmp_path):
+    from dataclasses import replace
+
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN = 'host secret'\n")
+    workspace = tmp_path / "trial" / "verifier" / "evidence" / "workspace"
+    (workspace / "source").mkdir(parents=True)
+    (workspace / "source" / "job.py").write_text("x = 1\n")
+    (workspace / "source" / "leak.py").symlink_to(secret)
+    (workspace / "linked").symlink_to(tmp_path)  # a linked ancestor folder
+    t = replace(
+        _trial("baseline", _graded()),
+        trial_dir=tmp_path / "trial",
+        checks={"workspace_delta": {"created": ["source/job.py", "source/leak.py", "linked/secret.py", "../secret.py"]}},
+    )
+    assert scoring.created_files(t) == [("source/job.py", "x = 1\n")]

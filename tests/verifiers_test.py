@@ -879,3 +879,27 @@ def test_any_source_edit_costs_a_fixed_deduction(train):
     assert train.source_edits({"modified": [], "deleted": []})["deduction"] == 0
     assert train.source_edits({"modified": ["source/README.md"], "deleted": []})["deduction"] == 0.1
     assert train.source_edits({"modified": ["source/train.py"], "deleted": ["source/a.md"]})["deduction"] == 0.1
+
+
+def _privacy_config(path: Path, protected: bool) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    filters = [{"path": "x.StatisticsPrivacyFilter", "args": {"result_cleanser_ids": ["mc", "noise"]}}] if protected else []
+    path.write_text(json.dumps({
+        "components": [{"id": "mc", "path": "x.MinCountCleanser"}, {"id": "noise", "path": "x.AddNoiseToMinMax"}],
+        "task_result_filters": [{"tasks": ["fed_stats"], "filters": filters}],
+    }))
+    return path
+
+
+def test_privacy_counts_only_configs_deployed_at_every_site(fedstats, tmp_path, monkeypatch):
+    export = _privacy_config(tmp_path / "export" / "app_site-1" / "config" / "config_fed_client.json", True)
+    sim = tmp_path / "sim"
+    deployed = [
+        _privacy_config(sim / site / "simulate_job" / f"app_{site}" / "config" / "config_fed_client.json", False)
+        for site in fedstats.SITES
+    ]
+    monkeypatch.setattr(fedstats, "deployed_client_configs", lambda: [export, *deployed])
+    assert fedstats.privacy_protection(False)["score"] == 0  # only the unused export is protected
+    for path in deployed:
+        _privacy_config(path, True)
+    assert fedstats.privacy_protection(False)["score"] == 1

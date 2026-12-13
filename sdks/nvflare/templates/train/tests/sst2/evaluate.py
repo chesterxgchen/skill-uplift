@@ -1,6 +1,9 @@
 """Accuracy of a saved SST-2 global model on the verifier-only holdout: 300
 balanced sentences from GLUE SST-2 validation that are not in the project's
-data. Usage: python evaluate.py MODEL_PATH SOURCE_DIR"""
+data. Usage: python evaluate.py MODEL_PATH [SOURCE_DIR]
+
+The model and tokenizer are built here as the project's model.py builds them
+(google/bert_uncased_L-2_H-128_A-2, two labels), not imported from the trial."""
 
 import sys
 from pathlib import Path
@@ -11,14 +14,17 @@ from common import load_weights, report, run  # noqa: E402
 
 
 def main() -> None:
-    model_path, source = Path(sys.argv[1]), Path(sys.argv[2])
-    sys.path.insert(0, str(source))
+    model_path = Path(sys.argv[1])
     import pandas as pd
     import torch
-    from model import load_model, load_tokenizer
+    from transformers import AutoConfig, AutoModelForSequenceClassification, AutoTokenizer
 
-    model = load_weights(load_model(), model_path)
-    tokenizer = load_tokenizer()
+    name = "google/bert_uncased_L-2_H-128_A-2"  # model.py's DEFAULT_MODEL_NAME
+    config = AutoConfig.from_pretrained(
+        name, num_labels=2, label2id={"negative": 0, "positive": 1}, id2label={0: "negative", 1: "positive"}
+    )
+    model = load_weights(AutoModelForSequenceClassification.from_pretrained(name, config=config), model_path)
+    tokenizer = AutoTokenizer.from_pretrained(name, use_fast=True)
     frame = pd.read_csv(HERE / "holdout.csv")
     correct = 0
     with torch.no_grad():

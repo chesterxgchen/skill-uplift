@@ -1,15 +1,17 @@
 """Evaluate a saved AMES global model on the verifier-only holdout.
 
-Usage: python evaluate.py MODEL_PATH SOURCE_DIR [HOLDOUT_CSV]
+Usage: python evaluate.py MODEL_PATH [SOURCE_DIR]
 
-MODEL_PATH is the final global model a simulation's persistor saved (a
-state_dict, or a checkpoint holding one); SOURCE_DIR is
-the task's starting project, whose model.py and train.py define the network
-and the tokenizer (the vocabulary is rebuilt from its train.csv, as training
-did). The network's sizes are read from the saved weights, so a job that
-changed them still loads. Prints one JSON line: {"metric", "direction",
-"value", "examples"}. Exits nonzero, with the reason on stderr, when the model
-cannot be loaded or evaluated.
+Verifier-owned: the network, tokenizer and vocabulary are copies of the AMES
+projects' originals (model.py SmilesCNN, train.py build_vocab/encode_smiles,
+the vocabulary of the original train.csv in vocab.json), so nothing the trial
+changed in its project runs here. The checkpoint is loaded as data
+(weights_only). The network's sizes come from the saved weights. A job that
+built its own vocabulary is accepted only through a vocab.json data file the
+run saved whose size matches the model.
+
+Prints one JSON line: {"metric", "direction", "value", "examples"}; exits
+nonzero, with the reason on stderr, when the model cannot be evaluated.
 """
 
 from __future__ import annotations
@@ -19,6 +21,34 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+MAX_LEN = 160  # train.py's default --max-len; the saved weights do not record it
+
+
+def smiles_cnn(vocab_size: int, embed_dim: int, num_filters: int):
+    """model.py's SmilesCNN (dropout is inactive in evaluation)."""
+    import torch
+    from torch import nn
+
+    class SmilesCNN(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.embedding = nn.Embedding(vocab_size, embed_dim, padding_idx=0)
+            self.convs = nn.ModuleList([nn.Conv1d(embed_dim, num_filters, kernel_size=k) for k in (3, 5, 7)])
+            self.dropout = nn.Dropout(0.0)
+            self.classifier = nn.Linear(num_filters * 3, 1)
+
+        def forward(self, token_ids):
+            embedded = self.embedding(token_ids).transpose(1, 2)
+            pooled = [torch.amax(torch.relu(conv(embedded)), dim=2) for conv in self.convs]
+            return self.classifier(self.dropout(torch.cat(pooled, dim=1))).squeeze(1)
+
+    return SmilesCNN()
+
+
+def encode(smiles: str, vocab: dict) -> list[int]:
+    """train.py's encode_smiles: truncate, map unknown characters to <unk>, pad with 0."""
+    ids = [vocab.get(char, vocab["<unk>"]) for char in smiles[:MAX_LEN]]
+    return ids + [0] * (MAX_LEN - len(ids))
 
 
 def _state_dict(path: Path) -> dict:
@@ -26,15 +56,13 @@ def _state_dict(path: Path) -> dict:
 
     def find(obj, depth=0):
         """The first (nested) mapping holding the network's embedding weights."""
-        if hasattr(obj, "state_dict") and not isinstance(obj, dict):
-            obj = obj.state_dict()
         if not isinstance(obj, dict) or depth > 3:
             return None
         if any(str(k).endswith("embedding.weight") for k in obj):
             return obj
         return next((found for v in obj.values() if (found := find(v, depth + 1)) is not None), None)
 
-    obj = find(torch.load(path, map_location="cpu", weights_only=False))
+    obj = find(torch.load(path, map_location="cpu", weights_only=True))
     if not obj:
         raise ValueError(f"{path.name} holds no SMILES CNN weights")
     tensors = {k: torch.as_tensor(v) for k, v in obj.items()}
@@ -45,14 +73,20 @@ def _state_dict(path: Path) -> dict:
 
 
 def saved_vocab(size: int, roots) -> dict | None:
-    """A vocab.json under any of `roots` whose size matches the model's embedding."""
+    """A vocab.json data file under `roots` whose size matches the model's embedding."""
     for root in roots:
         for path in sorted(Path(root).rglob("vocab*.json")):
             try:
                 vocab = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            if isinstance(vocab, dict) and len(vocab) == size and all(isinstance(v, int) for v in vocab.values()):
+            if (
+                isinstance(vocab, dict)
+                and len(vocab) == size
+                and vocab.get("<pad>") == 0
+                and "<unk>" in vocab
+                and all(isinstance(v, int) for v in vocab.values())
+            ):
                 return vocab
     return None
 
@@ -69,32 +103,26 @@ def auroc(labels, scores) -> float:
 
 
 def main() -> None:
-    model_path, source = Path(sys.argv[1]), Path(sys.argv[2])
-    holdout = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE / "holdout.csv"
-    sys.path.insert(0, str(source))
-    import numpy as np
+    model_path = Path(sys.argv[1])
+    source = Path(sys.argv[2]) if len(sys.argv) > 2 else None
     import pandas as pd
     import torch
-    from model import SmilesCNN
-    from train import build_vocab, encode_smiles
 
     weights = _state_dict(model_path)
     vocab_size, embed_dim = weights["embedding.weight"].shape
     num_filters = weights["convs.0.weight"].shape[0]
-    vocab = build_vocab(pd.read_csv(source / "data" / "train.csv")["smiles"].astype(str))
+    vocab = json.loads((HERE / "vocab.json").read_text())
     if len(vocab) != vocab_size:
-        # The job built its own vocabulary (e.g. over every split it read): use the
-        # vocab.json the run saved, if one matches the model.
-        vocab = saved_vocab(vocab_size, [source, *model_path.parents[:6]])
+        # The job built its own vocabulary (e.g. over every split it read).
+        vocab = saved_vocab(vocab_size, [p for p in (source, *model_path.parents[:6]) if p])
         if vocab is None:
             raise ValueError(f"model vocabulary has {vocab_size} entries; the project's does not match and no saved vocab.json does")
-    model = SmilesCNN(vocab_size=vocab_size, embed_dim=embed_dim, num_filters=num_filters, dropout=0.0)
+    model = smiles_cnn(vocab_size, embed_dim, num_filters)
     model.load_state_dict(weights)
     model.eval()
 
-    frame = pd.read_csv(holdout)
-    max_len = 160  # train.py's default --max-len; the saved weights do not record it
-    tokens = torch.as_tensor(np.stack([encode_smiles(s, vocab, max_len) for s in frame["smiles"].astype(str)]))
+    frame = pd.read_csv(HERE / "holdout.csv")
+    tokens = torch.tensor([encode(s, vocab) for s in frame["smiles"].astype(str)], dtype=torch.long)
     with torch.no_grad():
         probs = torch.sigmoid(model(tokens)).numpy()
     value = auroc(frame["label"].to_numpy(), probs)

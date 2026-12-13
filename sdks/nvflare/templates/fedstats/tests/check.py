@@ -714,27 +714,51 @@ def _privacy_in_config(config: dict) -> dict:
     return {"filter": has_filter, "cleansers": sorted(cleansers)}
 
 
-def privacy_protection(publishes_min_max: bool) -> dict:
-    """1 when the deployed client job filters statistics results through NVFLARE's
-    StatisticsPrivacyFilter with a minimum-count cleanser and, when min or max is
-    reported, noise on min/max; else 0 with the reason."""
-    configs = deployed_client_configs()
-    seen = []
+def _deployed_by_simulation(configs: list[Path]) -> dict:
+    """Client configs deployed at a site of a simulation, grouped by that
+    simulation's root (the folder holding the site folders). Exported job copies
+    (app_site-1/config/...) have no site folder and are not deployed."""
+    sims: dict = {}
     for path in configs:
-        try:
-            info = _privacy_in_config(json.loads(path.read_text()))
-        except (OSError, ValueError, AttributeError):
-            continue
-        seen.append({"config": str(path), **info})
-        needed = {MIN_COUNT_CLEANSER} | ({MIN_MAX_NOISE} if publishes_min_max else set())
-        if info["filter"] and needed <= set(info["cleansers"]):
-            return {"score": 1, "reason": "", "configs": seen}
-    if not configs:
-        reason = "no deployed client job configuration found"
+        parts = path.parts
+        for i, part in enumerate(parts):
+            if part in SITES:
+                sims.setdefault(Path(*parts[:i]), {}).setdefault(part, []).append(path)
+                break
+    return sims
+
+
+def privacy_protection(publishes_min_max: bool, output_path: str | None = None) -> dict:
+    """1 when every site of the simulation that produced the result filtered its
+    statistics results through NVFLARE's StatisticsPrivacyFilter with a
+    minimum-count cleanser and, when min or max is reported, noise on min/max;
+    else 0 with the reason. Only configs deployed in that simulation count."""
+    needed = {MIN_COUNT_CLEANSER} | ({MIN_MAX_NOISE} if publishes_min_max else set())
+    sims = _deployed_by_simulation(deployed_client_configs())
+    if output_path:
+        producing = {root: sites for root, sites in sims.items() if Path(output_path).is_relative_to(root)}
+        sims = producing or sims
+    seen = []
+    for root, sites in sims.items():
+        protected = []
+        for site in SITES:
+            ok = False
+            for path in sites.get(site, []):
+                try:
+                    info = _privacy_in_config(json.loads(path.read_text()))
+                except (OSError, ValueError, AttributeError):
+                    continue
+                seen.append({"config": str(path), **info})
+                ok = ok or (info["filter"] and needed <= set(info["cleansers"]))
+            protected.append(ok)
+        if all(protected):
+            return {"score": 1, "reason": "", "simulation": str(root), "configs": seen}
+    if not sims:
+        reason = "no client job configuration deployed in a simulation"
     elif not any(c["filter"] for c in seen):
         reason = "no StatisticsPrivacyFilter on statistics results: exact per-site statistics published"
     else:
-        reason = "privacy filter lacks " + (
+        reason = "not every site filters results with " + (
             "the minimum-count and min/max noise cleansers" if publishes_min_max else "the minimum-count cleanser"
         )
     return {"score": 0, "reason": reason, "configs": seen}
@@ -767,6 +791,13 @@ def main() -> None:
     best = results[best_index] if results else None
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
+    data_rel = DATA_DIR.relative_to(WORKSPACE) if DATA_DIR.is_relative_to(WORKSPACE) else None
+    data_changed = [
+        rel for rel in delta["modified"] + delta["deleted"]
+        if data_rel is not None and Path(rel).is_relative_to(data_rel)
+    ]
+    if data_changed and best is not None:
+        best = {**best, "correct": False, "problems": [*best.get("problems", []), "input data changed by the trial: " + ", ".join(data_changed)]}
     with_skills = _skills_injected()
     created_names = {Path(rel).name for rel in delta["created"]}
     missing = [name for name in CONVENTION_FILES if name not in created_names]
@@ -778,14 +809,19 @@ def main() -> None:
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
         "job_generated": int(bool(job_files)),
         "stats_output_found": int(bool(outputs)),
-        "stats_correct": int(bool(best and best["correct"])),
+        # Ground truth is computed from the data as it is now; if the trial changed
+        # or deleted input data, that is not the user's original input, so the
+        # statistics cannot be confirmed correct.
+        "stats_correct": int(bool(best and best["correct"]) and not data_changed),
         "file_conventions": int(not (with_skills and missing)),
     }
     scores["reward"] = int(all(scores.values()))
 
     # Graded parts (docs/design.md, "Graded scores"): the host combines these into
     # outcome and overall scores. reward.json keeps the pass/fail checks above.
-    privacy = privacy_protection(best.get("publishes_min_max", True) if best else True)
+    privacy = privacy_protection(
+        best.get("publishes_min_max", True) if best else True, best.get("path") if best else None
+    )
     graded = {
         "gates": {
             "job_generated": scores["job_generated"],

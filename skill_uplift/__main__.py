@@ -81,7 +81,10 @@ def main() -> None:
     s.add_argument("--out", type=Path, help="Also write the table to this file")
     cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
     cr.add_argument("run_dir", type=Path)
-    cr.add_argument("--reviewer", default="claude", choices=["claude", "codex"])
+    cr.add_argument(
+        "--reviewer", required=True, choices=["claude", "codex"],
+        help="Provider that receives the task prompt and every trial's code",
+    )
     cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
     d = sub.add_parser(
         "diagnose",

@@ -1,5 +1,6 @@
-"""Shared by the Hugging Face evaluators: load a saved global model into the
-project's own model class and print the result line the verifier reads."""
+"""Shared by the Hugging Face evaluators: load a saved global model, as data
+(weights_only), into a verifier-owned copy of the project's model, and print
+the result line the verifier reads. No code from the trial's project runs."""
 
 from __future__ import annotations
 
@@ -17,8 +18,6 @@ def load_weights(model, path: Path):
     anchor = next(k for k in expected if k.endswith("classifier.weight"))
 
     def find(obj, depth=0):
-        if hasattr(obj, "state_dict") and not isinstance(obj, dict):
-            obj = obj.state_dict()
         if not isinstance(obj, dict) or depth > 3:
             return None
         if any(str(k).endswith(anchor) for k in obj):
@@ -35,7 +34,7 @@ def load_weights(model, path: Path):
 
         saved = load_file(str(path))
     else:
-        saved = find(torch.load(path, map_location="cpu", weights_only=False))
+        saved = find(torch.load(path, map_location="cpu", weights_only=True))  # data only
     if not saved:
         raise ValueError(f"{path.name} holds no weights for this model")
     key = next(k for k in saved if str(k).endswith(anchor))

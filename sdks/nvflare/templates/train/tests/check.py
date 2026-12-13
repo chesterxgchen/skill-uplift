@@ -814,6 +814,10 @@ def main() -> None:
         gates["custom_aggregator"] = scores["custom_aggregator"]
     if MODEL_QUALITY == "none":
         parts = {"training_completed": {"score": scores["simulation_completed"], "weight": 1.0}}
+        if EXPECTED_KEY_METRIC is not None:
+            # No graded part measures selection here, so the task's explicit
+            # selection requirement (e.g. key_metric = "": selection disabled) is a gate.
+            gates["key_metric"] = scores["key_metric"]
         quality = None
     else:
         quality = model_quality(Path(sim_path) if sim_path and all(gates.values()) else None)

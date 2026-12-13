@@ -37,7 +37,8 @@ def test_table_reports_pass_rates_time_and_with_skills_gaps(tmp_path, monkeypatc
     monkeypatch.setattr(summary, "load_run", lambda _: trials)
     text = summary.render([run])
     row = next(line for line in text.splitlines() if line.startswith("| fedstats-tabular"))
-    assert row.startswith("| fedstats-tabular | codex | 0/1 | 1/2 | +50 pts | 0.00 | 0.50 |")
+    # The trials carry no graded evidence: pass rates stay, graded outcome is n/a.
+    assert row.startswith("| fedstats-tabular | codex | 0/1 | 1/2 | +50 pts | n/a | n/a |")
     assert "| 300s | 210s | -90s | +600 |" in row
     assert "8587f97b7abc" in text
     assert "**fedstats-tabular**:" in text and "1/2" in text.split("did not always pass")[1]
