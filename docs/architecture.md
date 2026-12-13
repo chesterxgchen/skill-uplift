@@ -98,7 +98,7 @@ flowchart TB
 | Graded scores | `skill_uplift/scoring.py`, `code_review.py` | Outcome score from the verifier's gates and parts; overall score with code quality, time, tokens, layout (scoring version recorded); optional blind agent code review | `checks.json` `graded`, verifier evidence, `code_review.json` |
 | Harbor adapter | `skill_uplift/adapters/` | Write a Harbor run as an agent-skills-bench result root: events from the trajectory, deltas, records, acceptance checks | Harbor layout, agent event formats |
 | Full report engine | `skill_uplift/analysis/` | agent-skills-bench's analysis: insights, metrics, scenario report, "Why", NVFLARE report plugin | The result-root format |
-| Skill gates | `skill_uplift/skill_gates.py`, `docker/skill-gates/` | SkillEvaluator Tier-1 (static, no LLM) on the run's skills, in a pinned container, cached per skills content and day; reported, never scored | Run's `skills/`, `skill_gates.json` |
+| Skill gates | `skill_uplift/skill_gates.py`, `docker/skill-gates/` | SkillEvaluator Tier-1 (static, no LLM) on the run's skills, in a pinned container, before the trials (a sweep scans once, after prepare), cached per skill content and day; reported, never scored | Run's `skills/`, `skill_gates.json` |
 | Diagnostics | `skill_uplift/diagnostics.py`, `bin/diagnose.sh`, `docker/investigator/` | Opt-in investigator agent for root-cause analysis and code quality, in a sandbox container | Result root, investigator image |
 | Run lock | `skill_uplift/runlock.py` | One writer per `RUN/bench/` | Run folder layout |
 

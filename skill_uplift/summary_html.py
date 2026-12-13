@@ -425,12 +425,18 @@ def _gate_chips(tasks: list[dict]) -> str:
         return '<span class="stat flat"><span>skill gates</span><b>not run</b></span>'
     if len(sets) > 1:
         return '<span class="stat bad"><span>skill gates</span><b>differ between runs</b></span>'
+    from skill_uplift.summary import ungated
+
+    missing = len(ungated(tasks))
     c = skill_gates.counts(sets[0])
-    return "".join(
-        f'<span class="stat {"good" if passed == c["skills"] else "bad"}"><span>{label} gates</span>'
+    chips = "".join(
+        f'<span class="stat {"good" if passed == c["skills"] and not missing else "bad"}"><span>{label} gates</span>'
         f'<b>{passed}/{c["skills"]} skills</b></span>'
         for label, passed in (("security", c["security_passed"]), ("quality", c["quality_passed"]))
     )
+    if missing:
+        chips += f'<span class="stat bad"><span>gates not run</span><b>{missing} of {len(tasks)} runs</b></span>'
+    return chips
 
 
 def _board(pass_b, pass_s) -> str:
@@ -488,10 +494,16 @@ def _gates(tasks: list[dict]) -> str:
     from skill_uplift import skill_gates
     from skill_uplift.summary import gate_sets
 
+    from skill_uplift.summary import ungated
+
     sets = gate_sets(tasks)
     if not sets:
         return '<p class="note">Not run for these runs.</p>'
     parts = []
+    missing = ungated(tasks)
+    if missing:
+        parts.append(f'<p class="note"><b>Not run for {len(missing)} of {len(tasks)} runs:</b> {_e(", ".join(missing))}. '
+                     "The results below cover only the scanned runs.</p>")
     for gates in sets:
         cards = []
         for skill in gates["skills"]:
@@ -529,7 +541,7 @@ def _gates(tasks: list[dict]) -> str:
                     f'style="width:{width:.1f}%"></div></div><b class="{tone}">{passed} of {c["skills"]} passed</b></div>')
 
         if len(sets) > 1:
-            parts.append(f'<p class="note"><b>Results differ between runs.</b> Tasks: {_e(", ".join(gates["tasks"]))}</p>')
+            parts.append(f'<p class="note"><b>Results differ between runs.</b> Runs: {_e(", ".join(gates["tasks"]))}</p>')
         parts.append(
             f'<div class="card gmeters">{meter("Security", c["security_passed"])}{meter("Quality", c["quality_passed"])}</div>'
             f'<p class="note">SkillEvaluator {_e(gates.get("version"))} Tier-1, static checks with no LLM. Security: the '
@@ -565,7 +577,11 @@ def _attention(tasks: list[dict]) -> list[str]:
     from skill_uplift import skill_gates
     from skill_uplift.summary import gate_sets
 
+    from skill_uplift.summary import ungated
+
     sets = gate_sets(tasks)
+    if sets:  # with no result at all, the gates section says so; no item per run
+        items += [f"<b>{_e(r)}</b>: skill gates not run (see its skill_gates.log)" for r in ungated(tasks)]
     for gates in sets:
         for skill in gates["skills"]:
             for area_name in ("security", "quality"):

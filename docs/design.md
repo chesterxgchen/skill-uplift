@@ -179,32 +179,42 @@ skill-uplift measures by execution).
 *How* (`skill_uplift/skill_gates.py`, `docker/skill-gates/`):
 
 ```text
-bin/run.sh   materialize -> skill-gates in the background -> trials -> wait -> report
+bin/sweep.sh prepare -> skill-gates --skills (once per skills build) -> tasks
+bin/run.sh   materialize -> skill-gates (cached: a copy) -> trials -> report
 skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
-             pinned image: SkillEvaluator 1.4.0, SkillSpector 2.13.7 (installed,
-             used directly), Semgrep; Gitleaks provisioned at build time
+             pinned image: base by digest, SkillEvaluator 1.4.0 and SkillSpector
+             2.13.7 by commit, Semgrep by version, every Python dependency by a
+             constraints file; Gitleaks provisioned at build time
              one container per skill, 4 at a time, as the host user
-             cache: .cache/skill-gates/<skills digest>-<image>-<date>.json
+             cache: .cache/skill-gates/<skill digest>-<image>-<date>.json, per skill
 output       RUN/skill_gates.json
 ```
 
-- **Once per skills content.** The cache key is the skills' content digest, so
-  the tasks of a sweep (which share one skills build) scan once; the others
-  wait on a lock and reuse it (`--reuse`, as `bin/run.sh` passes it). A manual
-  `skill-gates RUN` scans again, and a result with a scanner error is never
-  cached, so a retry recovers at once. A cold scan of nine skills takes about a minute,
-  in parallel with the trials. The key includes the date, because
-  vulnerability data changes even when the skills do not.
-- **Docker, not a host install.** Sweeps already need Docker, and pinning every
-  scanner in one image makes a gate result comparable across machines.
+- **Once per skills build, before the trials.** A sweep scans the prepared
+  skills once, right after `prepare` and before any task; each `bin/run.sh`
+  then scans its own `skills/` with `--reuse`, which copies the cached results
+  into the run (a standalone run scans there, before its trials). The scan
+  never overlaps a trial, so it cannot slow one arm. The cache is per skill
+  content, so a task that excludes some skills still reuses the sweep's scan,
+  and only a changed skill is scanned again. A manual `skill-gates RUN` scans
+  again, and a result with a scanner error is never cached, so a retry
+  recovers at once. There is no lock: two cold scans of the same skills only
+  repeat work, and each cache write is atomic. A cold scan of nine skills takes
+  about a minute. The key includes the date, because vulnerability data
+  changes even when the skills do not.
+- **Docker, not a host install.** Sweeps already need Docker. The base image
+  is pinned by digest, the tools by commit, and their Python dependencies by
+  constraints files frozen from a working image, so two builds get the same
+  scanners. The image tag hashes these files: changing a pin builds a new image
+  and starts a new cache. To upgrade, change the pins, build, and refreeze the
+  constraints from the new image.
 - **Network.** SkillEvaluator reads the skill files and never runs them. Every
   scanner is installed at build time, so the network is used only for
   SkillSpector's vulnerability lookups (OSV.dev), never for packages; without
   it, skills that declare dependencies come back incomplete.
-- **Bounded and stoppable.** The image check (1 minute), the image build (20 minutes), the wait for another
-  run's scan (30 minutes) and each skill's scan (10 minutes) have deadlines.
-  When a run exits early (a Harbor failure, Ctrl-C), `bin/run.sh` stops the
-  worker, which kills its containers and starts no queued scan.
+- **Bounded and stoppable.** The image check (1 minute), the image build (20
+  minutes) and each skill's scan (10 minutes) have deadlines. On Ctrl-C or
+  SIGTERM the scan kills its containers and starts no queued scan.
 - **Security and quality.** Each skill gets two verdicts. Security: the
   security scan, secrets, code risk, PII, Unicode smuggling, dependency audit
   and code integrity. Quality: schema, the quality score (0-100 and grade),
@@ -212,9 +222,10 @@ output       RUN/skill_gates.json
 - **Reported, never scored.** A failed gate warns: the summary's Needs
   attention and Skill gates sections, and a Skill gates section in each run's
   `report.md`. Scores, pass rates and exit codes do not change. The summary
-  merges identical results; when runs with the same skills disagree (a scan
-  error, then a pass on retry), it shows each result with its tasks and drops
-  the headline counts.
+  merges identical results; when runs disagree (a scan error, then a pass on
+  retry), it shows each result with its runs (task and run ID) and drops the
+  headline counts. Runs with no result are listed as not run, and the headline
+  says how many.
 - **Status per skill:** `passed`, `failed` (with the failed checks and the
   critical and high findings, file and line), `incomplete` (a scanner could not
   finish; the reason is kept, for example references the scanner could not

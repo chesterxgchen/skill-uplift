@@ -88,10 +88,15 @@ def main() -> None:
         "skill-gates",
         help="SkillEvaluator Tier-1 static checks on the run's skills, in a pinned container (RUN_DIR/skill_gates.json)",
     )
-    sg.add_argument("run_dir", type=Path)
+    sg_target = sg.add_mutually_exclusive_group(required=True)
+    sg_target.add_argument("run_dir", type=Path, nargs="?")
+    sg_target.add_argument(
+        "--skills", type=Path,
+        help="Scan a prepared skills folder into the cache only (bin/sweep.sh, once before its tasks)",
+    )
     sg.add_argument(
         "--reuse", action="store_true",
-        help="Use today's cached result for the same skills (bin/run.sh; a sweep scans once). Default: scan again",
+        help="Use today's cached result for the same skills (bin/run.sh and bin/sweep.sh). Default: scan again",
     )
     cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
     cr.add_argument("run_dir", type=Path)
@@ -174,10 +179,14 @@ def main() -> None:
 
         print(f"Model quality: {evaluate_run(args.run_dir)}")
     elif args.command == "skill-gates":
-        from skill_uplift.skill_gates import failed, gate_run, load
+        from skill_uplift.skill_gates import failed, gate_run, load, scan_stoppable
 
-        out = gate_run(args.run_dir, reuse=args.reuse)
-        bad = failed(load(args.run_dir))
+        if args.skills:
+            data, out = scan_stoppable(args.skills, reuse=args.reuse), args.skills
+        else:
+            out = gate_run(args.run_dir, reuse=args.reuse)
+            data = load(args.run_dir)
+        bad = failed(data)
         print(f"Skill gates: {out} ({len(bad)} skill(s) did not pass)" if bad else f"Skill gates: {out} (all passed)")
     elif args.command == "review-code":
         from skill_uplift.code_review import review_run

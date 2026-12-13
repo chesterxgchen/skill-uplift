@@ -65,7 +65,11 @@ def test_scan_reuses_the_cache_for_the_same_skills(tmp_path, monkeypatch):
     assert sorted(calls) == ["a", "b"] and first == second and first["passed"]
     (skills / "a" / "SKILL.md").write_text("# a changed\n")
     skill_gates.scan(skills)
-    assert len(calls) == 4  # changed skills: scanned again
+    assert sorted(calls) == ["a", "a", "b"]  # only the changed skill is scanned again
+    subset = tmp_path / "subset"
+    (subset / "b").mkdir(parents=True)
+    (subset / "b" / "SKILL.md").write_text((skills / "b" / "SKILL.md").read_text())
+    assert skill_gates.scan(subset)["skills"][0]["name"] == "b" and len(calls) == 3  # a task excluding a: cached
 
 
 def test_report_and_summary_show_gates_without_changing_scores(tmp_path):
@@ -187,3 +191,31 @@ def test_image_check_has_a_deadline(monkeypatch):
     with pytest.raises(subprocess.TimeoutExpired):
         skill_gates.ensure_image()
     assert seen == {"image": skill_gates.INSPECT_TIMEOUT_SECONDS}
+
+
+def test_unscanned_runs_and_repeated_tasks_are_named(tmp_path):
+    from skill_uplift.summary import gate_sets, render
+    from skill_uplift.summary_html import render_html
+
+    arm = {"trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
+           "code_quality": None, "layout": None, "failures": 0, "outcome": None, "skill_quality": None,
+           "overall": None, "commands": None, "retries": None, "source_modified": 0}
+    ok = {**REPORT, "overall_status": "passed", "finding_groups": [],
+          "results": [{"validator": "Security Scan", "status": "passed"}, {"validator": "QUALITY", "status": "passed"}]}
+
+    def run(run_id, skill):
+        gates = {"version": "1.4.0", "skills_digest": "k", "skills": [skill]} if skill else None
+        return {"task": "fedstats", "agent": "codex", "run": run_id, "run_dir": Path(tmp_path / run_id), "commit": "c",
+                "arms": {"baseline": arm, "with_skills": arm}, "weights": {}, "gaps": [], "gates": gates}
+
+    # A passing scan and a run with no scan: the headline must not look green.
+    partial = [run("r1", skill_gates.summarize("diag", ok)), run("r2", None)]
+    page = render_html(partial, tmp_path)
+    assert '<span class="stat good"><span>security gates' not in page
+    assert "<span>gates not run</span><b>1 of 2 runs</b>" in page
+    assert "<b>fedstats (r2)</b>: skill gates not run" in page
+    assert "Not run for 1 of 2 runs: fedstats (r2)" in render([], partial)
+    # The same task twice, one error and one pass: each result names its run.
+    twice = [run("r1", skill_gates.summarize("diag", None, "boom")), run("r2", skill_gates.summarize("diag", ok))]
+    assert sorted(s["tasks"][0] for s in gate_sets(twice)) == ["fedstats (r1)", "fedstats (r2)"]
+    assert "security gate error in fedstats (r1)" in render_html(twice, tmp_path)
