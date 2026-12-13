@@ -359,8 +359,36 @@ def _steps_events(
 
 
 _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
-_JS_STRING = r'"((?:[^"\\]|\\.)*)"'
-_CODE_MODE_CMD = re.compile(r"""["']?cmd["']?\s*:\s*""" + _JS_STRING)
+# A JavaScript string literal in any of its three forms: "...", '...' or a
+# `...` template literal (Codex writes multi-line commands as templates).
+_JS_STRING = r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
+_CODE_MODE_CMD = re.compile(r"""["']?cmd["']?\s*:\s*""" + _JS_STRING, re.DOTALL)
+_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+
+
+def _js_string_value(literal: str) -> str:
+    """The value of a JavaScript string literal, quotes included. A template's
+    ${...} placeholders stay as written: the command text is what matters."""
+    body, out, i = literal[1:-1], [], 0
+    while i < len(body):
+        char = body[i]
+        if char != "\\" or i + 1 == len(body):
+            out.append(char)
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", body[i + 2: i + 6]):
+            out.append(chr(int(body[i + 2: i + 6], 16)))
+            i += 6
+        elif nxt == "x" and re.fullmatch(r"[0-9a-fA-F]{2}", body[i + 2: i + 4]):
+            out.append(chr(int(body[i + 2: i + 4], 16)))
+            i += 4
+        elif nxt == "\n":  # a line continuation adds nothing
+            i += 2
+        else:
+            out.append(_JS_ESCAPES.get(nxt, nxt))
+            i += 2
+    return "".join(out)
 _CODE_MODE_SESSION = re.compile(r"""["']?session_id["']?\s*:\s*(\d+)""")
 _CODE_MODE_RESULT_KEYS = ("chunk_id", "exit_code", "session_id", "output")
 
@@ -374,10 +402,7 @@ def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
         arguments: dict = {}
         cmd = _CODE_MODE_CMD.search(body)
         if cmd:
-            try:
-                arguments["cmd"] = json.loads(f'"{cmd.group(1)}"')
-            except ValueError:
-                arguments["cmd"] = cmd.group(1)
+            arguments["cmd"] = _js_string_value(cmd.group(1))
         session = _CODE_MODE_SESSION.search(body)
         if session:
             arguments["session_id"] = int(session.group(1))
