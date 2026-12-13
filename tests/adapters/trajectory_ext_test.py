@@ -734,3 +734,26 @@ def test_codex_code_mode_running_command_takes_the_exit_of_its_poll(tmp_path: Pa
 
     spans = _spans(trajectory_events(path, {}))
     assert ("python job.py > run.log 2>&1", 0, "completed") in spans
+
+
+def test_codex_code_mode_reads_template_and_single_quoted_commands(tmp_path: Path):
+    # Codex writes multi-line commands as `...` template literals; a background
+    # job launched that way must not vanish from the run's commands.
+    launch = (
+        "text(await tools.exec_command({cmd:`mkdir -p /tmp/fs\nlog=\"$(mktemp /tmp/fs/sim.XXXXXX.log)\"\n"
+        "printf 'Simulation log %s\\\\n' \"$log\"\npython job.py >\"$log\" 2>&1`,workdir:\"/w\",yield_time_ms:1000}))\n"
+    )
+    listing = "text(await tools.exec_command({cmd:'ls -la',workdir:'/w'}))\n"
+    poll = 'const r=await Promise.allSettled([tools.write_stdin({session_id:31160,chars:""})]);for(const x of r)text(x);\n'
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "c1", launch, [{"chunk_id": "a", "session_id": 31160, "output": "Simulation log /tmp/fs/sim.ab.log\n"}]),
+        _code_mode_step(2, "c2", listing, [{"chunk_id": "b", "exit_code": 0, "output": "total 0\n"}]),
+        _code_mode_step(3, "c3", poll, [{"status": "fulfilled", "value": {"chunk_id": "c", "exit_code": 0, "output": "done\n"}}]),
+        {"step_id": 4, "timestamp": _ts(6), "source": "agent", "message": "Done."},
+    ]}))
+
+    spans = _spans(trajectory_events(path, {}))
+    command = 'mkdir -p /tmp/fs\nlog="$(mktemp /tmp/fs/sim.XXXXXX.log)"\nprintf \'Simulation log %s\\n\' "$log"\npython job.py >"$log" 2>&1'
+    assert (command, 0, "completed") in spans
+    assert ("ls -la", 0, "completed") in spans
