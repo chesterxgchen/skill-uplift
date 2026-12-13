@@ -120,6 +120,7 @@ checks that did not always pass):
 ```bash
 bin/sweep.sh --agent codex --ref 8587f97            # default task set; or name tasks
 bin/sweep.sh --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
+bin/sweep.sh --agent codex --ref 8587f97 --diagnose  # also run root-cause diagnostics (optional)
 ```
 
 The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
@@ -236,7 +237,20 @@ the agent inspected and used, validation metrics found in the run's output
 status, quality gate (including this tool's checks), output changes and
 structure, generated-code quality signals, activity (file reads, searches,
 compile checks, skill calls), cost and token comparison, and a "why" analysis
-of time and token differences. `bench/metrics_report.html` has the charts.
+of time and token differences. `bench/metrics_report.html` opens with All
+Trials: every trial of both arms, with arm averages and, per trial, its checks,
+graded scores, cost and why it failed or lost points (the engine's own analysis
+covers one trial per arm). Charts follow.
+
+Root-cause diagnostics are optional: `bin/diagnose.sh jobs/<run>` for one run,
+or `bin/sweep.sh --diagnose` for every task in a sweep. Each run uses an
+investigator agent for several minutes, plus its API tokens.
+
+A trained model the evaluator cannot measure shows model quality as
+n/a, with the reason, not 0. An example is a vocabulary built in code but never
+saved as `vocab.json`. Runs keep the evaluator they were created with; to
+re-score an older run, copy the new `model_eval/` into its `task/` folder and
+run `evaluate-models`, then `report`.
 Use `harbor view jobs/` to browse trials and agent conversations.
 
 ## Repository layout

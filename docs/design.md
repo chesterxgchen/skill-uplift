@@ -324,6 +324,17 @@ tolerance of the reference (2% of its value, at least 0.01) the part scores 1;
 it falls linearly to 0 at four tolerances short. A trial whose simulation
 saved no loadable global model scores 0 on the part, with the reason.
 
+An evaluator separates a rejected model from one it cannot measure, by exit
+code: 1 means it assessed the checkpoint and rejected it (the part scores 0);
+4 means the checkpoint is fine but cannot be scored here (for example, the
+AMES evaluator cannot encode the holdout when the job built its vocabulary
+in code and saved no `vocab.json`; a saved one is used). A model that cannot
+be measured is not a bad model, so it never scores 0. Model quality is still
+required, so the outcome and overall scores are n/a, with the cause as the
+reason; the passed gates alone never make a perfect score. Any other exit
+code (Docker, a Hub outage, a crash) is also n/a. Each run keeps the
+evaluators it was created with in its `task/` folder.
+
 **Overall score.** The same parts for every task:
 
 | Part | Weight | Measured by |
