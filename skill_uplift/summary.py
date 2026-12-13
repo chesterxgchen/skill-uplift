@@ -1,0 +1,98 @@
+"""One table across runs: effectiveness and efficiency of the skills per task.
+
+Each run folder already has its own two-arm comparison (report.py). This puts
+several runs side by side, typically every task run against one SDK commit, so
+a skill change can be judged across tasks at once.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from skill_uplift.loaders.harbor import load_run
+from skill_uplift.plugins import load_plugin
+from skill_uplift.report import _delta, _fmt, score_keys, summarize
+
+
+def _lock(run_dir: Path) -> dict:
+    path = run_dir / "sdk.lock.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def find_runs(jobs_dir: Path, commit: str | None = None, agent: str | None = None) -> list[Path]:
+    """Run folders under jobs_dir, optionally only those built from `commit`
+    (a prefix of the SDK commit in sdk.lock.json) and run by `agent`."""
+    runs = []
+    for run_dir in sorted(p for p in jobs_dir.iterdir() if p.is_dir()):
+        lock = _lock(run_dir)
+        if not lock:
+            continue
+        if commit and not str(lock.get("source", {}).get("commit", "")).startswith(commit):
+            continue
+        if agent and not run_dir.name.split("-")[-2:-1] == [agent]:
+            continue
+        runs.append(run_dir)
+    return runs
+
+
+def _rate(arm: dict, key: str) -> str:
+    if not arm["trials"]:
+        return "n/a"
+    # An arm whose trials all failed before scoring has no score keys: 0 passes.
+    return f"{arm.get(f'{key}_passes', 0)}/{arm['trials']}"
+
+
+def _pass_rate(arm: dict, key: str) -> float | None:
+    return arm.get(key, 0.0) if arm["trials"] else None
+
+
+def render(run_dirs: list[Path]) -> str:
+    rows, gaps, commits = [], [], set()
+    for run_dir in run_dirs:
+        trials = load_run(run_dir)
+        if not trials:
+            continue
+        lock = _lock(run_dir)
+        commits.add(str(lock.get("source", {}).get("commit", ""))[:12] or "unknown")
+        plugin = load_plugin(lock.get("sdk"))
+        s = summarize(trials)
+        base, skill = s["baseline"], s["with_skills"]
+        task = trials[0].task
+        failures = sum(arm[k] for arm in (base, skill) for k in ("agent_failures", "infrastructure_failures"))
+        rows.append(
+            f"| {task} | {trials[0].agent} "
+            f"| {_rate(base, 'reward')} | {_rate(skill, 'reward')} | {_delta(_pass_rate(base, 'reward'), _pass_rate(skill, 'reward'), 'pct')} "
+            f"| {_fmt(base['agent_seconds'], 'sec')} | {_fmt(skill['agent_seconds'], 'sec')} "
+            f"| {_delta(base['agent_seconds'], skill['agent_seconds'], 'sec')} "
+            f"| {_delta(base['input_tokens'], skill['input_tokens'], 'int')} "
+            f"| {_delta(base['cost_usd'], skill['cost_usd'], 'usd')} "
+            f"| {failures} | {run_dir.name} |"
+        )
+        # Effectiveness gaps: with-skills checks that did not pass in every trial.
+        missed = [
+            f"{plugin.label(k)} {_rate(skill, k)}"
+            for k in score_keys(trials)
+            if k != "reward" and skill["trials"] and skill.get(f"{k}_passes", 0) < skill["trials"]
+        ]
+        if missed:
+            gaps.append(f"- **{task}**: " + "; ".join(missed))
+
+    if not rows:
+        return "No runs with trials found.\n"
+    lines = [
+        "# Skill uplift summary",
+        "",
+        f"- SDK commit(s): {', '.join(sorted(commits))}",
+        "- Effectiveness: trials that passed every check, baseline vs with skills.",
+        "- Efficiency: average agent time per trial, and the with-skills change in input tokens and cost.",
+        "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
+        "",
+        "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Time (baseline) | Time (skills) "
+        "| Time change | Input tokens change | Cost change | Failures | Run |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        *rows,
+    ]
+    if gaps:
+        lines += ["", "## With-skills checks that did not always pass", "", *gaps]
+    return "\n".join(lines) + "\n"
