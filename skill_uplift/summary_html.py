@@ -29,21 +29,18 @@ WEIGHT_LABELS = {
 CSS = """
 :root { --bg:#f3f1ec; --card:#fffdf9; --fg:#1b1d22; --muted:#5f6470; --faint:#9096a0; --line:#e3ded4;
   --head:#efebe3; --zebra:#faf8f3; --hover:#f1ede4;
-  --ink:#14161b; --ink-fg:#f5f2ea; --ink-muted:#a9adb6;
   --base:#a39e94; --skill:#1f6feb; --skill-soft:#e3ecfb;
   --good:#127a46; --good-bg:#dff2e6; --bad:#b4321f; --bad-bg:#fae3de; --warn:#a15c00; --warn-bg:#fdf1dc;
   --na:#e9e5dc; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
   --head:#1b1f27; --zebra:#181c23; --hover:#1f2430;
-  --ink:#07080a; --ink-fg:#f2efe8; --ink-muted:#8e939d;
   --base:#757a84; --skill:#5b9bff; --skill-soft:#18253b;
   --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410;
   --na:#20242c; color-scheme: dark } }
 :root[data-theme="dark"] {
   --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
   --head:#1b1f27; --zebra:#181c23; --hover:#1f2430;
-  --ink:#07080a; --ink-fg:#f2efe8; --ink-muted:#8e939d;
   --base:#757a84; --skill:#5b9bff; --skill-soft:#18253b;
   --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410;
   --na:#20242c; color-scheme: dark }
@@ -51,18 +48,47 @@ CSS = """
 body { background:var(--bg); color:var(--fg); margin:0;
   font:14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
 .mono, .num { font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric:tabular-nums; }
-.hero { background:var(--ink); color:var(--ink-fg); border-bottom:3px solid var(--skill); }
+.hero { color:#eef3fb; position:relative; overflow:hidden;
+  background:
+    radial-gradient(900px 340px at 88% -30%, rgba(88,150,255,.38), transparent 70%),
+    radial-gradient(700px 320px at -5% 130%, rgba(64,200,140,.20), transparent 70%),
+    linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px) 0 0 / 100% 28px,
+    linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px) 0 0 / 28px 100%,
+    linear-gradient(160deg, #0b1626 0%, #10223d 55%, #0c1a2e 100%); }
+.hero::after { content:""; position:absolute; left:0; right:0; bottom:0; height:3px;
+  background:linear-gradient(90deg, #3f86ff, #35c48a 60%, #f2c14e); }
 .hero .in, main { max-width:1240px; margin:0 auto;
   padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); }
-.hero .in { padding-block:26px 30px; display:grid; gap:14px; }
-.meta { display:flex; flex-wrap:wrap; gap:6px 18px; font-size:12px; color:var(--ink-muted); letter-spacing:.04em; }
-.meta b { color:var(--ink-fg); font-weight:600; }
-.kicker { font-size:11px; letter-spacing:.18em; text-transform:uppercase; color:var(--skill); font-weight:700; }
-.verdict { font:650 clamp(22px, 3.2vw, 34px)/1.2 -apple-system, "Segoe UI", sans-serif; margin:0; max-width:34ch;
-  text-wrap:balance; letter-spacing:-.01em; }
-.verdict em { font-style:normal; color:var(--skill); }
-.sub { color:var(--ink-muted); font-size:14px; margin:0; }
-.sub b { color:var(--ink-fg); }
+.hero .in { padding-block:28px 32px; display:grid; gap:18px 40px; position:relative;
+  grid-template-columns:minmax(0, 1fr) minmax(240px, 320px); align-items:center; }
+.hero .lead { display:grid; gap:14px; min-width:0; }
+@media (max-width:820px) { .hero .in { grid-template-columns:1fr; } }
+.board { background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:14px 16px;
+  display:grid; gap:10px; backdrop-filter:blur(2px); }
+.board .cap { font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:#93a3bb; font-weight:700; }
+.brd { display:grid; grid-template-columns:86px 1fr 46px; gap:10px; align-items:center; font-size:12px; color:#c3cfe0; }
+.brd .bar { height:10px; border-radius:5px; background:rgba(255,255,255,.08); overflow:hidden; }
+.brd .bar i { display:block; height:100%; border-radius:5px; }
+.brd.b .bar i { background:#8494ab; } .brd.s .bar i { background:linear-gradient(90deg, #3f86ff, #35c48a); }
+.brd b { font:650 14px ui-monospace, Menlo, monospace; color:#f4f7fc; text-align:right; }
+.meta { display:flex; flex-wrap:wrap; gap:6px 18px; font-size:12px; color:#93a3bb; letter-spacing:.04em; }
+.meta b { color:#eef3fb; font-weight:600; }
+.kicker { font-size:11px; letter-spacing:.2em; text-transform:uppercase; color:#9fb6d8; font-weight:700;
+  display:flex; align-items:center; gap:8px; }
+.kicker::before { content:""; width:8px; height:8px; border-radius:50%; background:#35c48a;
+  box-shadow:0 0 0 4px rgba(53,196,138,.18); }
+.verdict { font:680 clamp(22px, 3.3vw, 36px)/1.18 -apple-system, "Segoe UI", sans-serif; margin:0; max-width:32ch;
+  text-wrap:balance; letter-spacing:-.015em; color:#f4f7fc; }
+.verdict em { font-style:normal; padding:0 .12em; border-radius:6px; }
+.verdict em.good { color:#7ef0b2; background:rgba(53,196,138,.14); }
+.verdict em.bad { color:#ffb1a3; background:rgba(255,120,100,.14); }
+.sub { display:flex; flex-wrap:wrap; gap:8px; margin:0; }
+.stat { display:inline-flex; align-items:baseline; gap:8px; padding:5px 11px; border-radius:8px; font-size:12px;
+  background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.10); color:#a9b8cf; }
+.stat b { font:650 13px ui-monospace, Menlo, monospace; color:#eef3fb; }
+.stat > span { color:#a9b8cf; }
+.stat.good b { color:#7ef0b2; } .stat.bad b { color:#ffb1a3; }
+.stat.good { border-color:rgba(53,196,138,.35); } .stat.bad { border-color:rgba(255,120,100,.38); }
 main { padding-block:24px 56px; }
 .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:1px; background:var(--line);
   border:1px solid var(--line); border-radius:10px; overflow:hidden; }
@@ -365,6 +391,18 @@ def _weights(weights: dict) -> str:
     return f'<div class="wbar">{bar}</div><div class="wkey">{key}</div>'
 
 
+def _board(pass_b, pass_s) -> str:
+    """Pass rate, without and with skills, as two bars beside the verdict."""
+    if pass_b is None or pass_s is None:
+        return ""
+    rows = "".join(
+        f'<div class="brd {c}"><span>{label}</span><div class="bar"><i style="width:{v * 100:.1f}%"></i></div>'
+        f"<b>{v * 100:.0f}%</b></div>"
+        for c, label, v in (("b", "Without skills", pass_b), ("s", "With skills", pass_s))
+    )
+    return f'<div class="board" role="img" aria-label="Pass rate {pass_b * 100:.0f}% without skills, {pass_s * 100:.0f}% with"><div class="cap">Pass rate</div>{rows}</div>'
+
+
 def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[str, str]:
     """A one-line answer from the numbers, and the supporting figures."""
     trials = {arm: sum(t["arms"][arm]["trials"] for t in tasks) for arm in ARMS}
@@ -374,21 +412,28 @@ def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[
     if pass_b is None or pass_s is None:
         head = "Skill uplift"
     elif pass_s > pass_b:
-        head = (f'With skills, <em>{passed["with_skills"]} of {trials["with_skills"]}</em> trials passed, '
+        head = (f'With skills, <em class="good">{passed["with_skills"]} of {trials["with_skills"]}</em> trials passed, '
                 f'against {passed["baseline"]} of {trials["baseline"]} without.')
     elif pass_s < pass_b:
-        head = (f'With skills, fewer trials passed: {passed["with_skills"]} of {trials["with_skills"]}, '
+        head = (f'With skills, fewer trials passed: <em class="bad">{passed["with_skills"]} of {trials["with_skills"]}</em>, '
                 f'against {passed["baseline"]} of {trials["baseline"]} without.')
     else:
         head = f'Both arms passed {passed["with_skills"]} of {trials["with_skills"]} trials.'
-    bits = []
+    def chip(label, value, better):
+        tone = "flat" if better is None else ("good" if better else "bad")
+        return f'<span class="stat {tone}"><span>{label}</span><b>{value}</b></span>'
+
+    bits = []  # pass rate is in the board beside the verdict
     if None not in overall:
-        bits.append(f"overall <b>{overall[0]:.2f} → {overall[1]:.2f}</b>")
+        d = overall[1] - overall[0]
+        bits.append(chip("overall", f"{overall[0]:.2f} → {overall[1]:.2f}", None if abs(d) < 0.005 else d > 0))
     if None not in tokens and tokens[0]:
-        bits.append(f"tokens <b>{(tokens[1] - tokens[0]) / tokens[0] * 100:+.0f}%</b>")
+        d = (tokens[1] - tokens[0]) / tokens[0]
+        bits.append(chip("tokens", f"{d * 100:+.0f}%", None if abs(d) < 0.005 else d < 0))
     if None not in cost:
-        bits.append(f"cost <b>{cost[1] - cost[0]:+.2f} USD</b> per trial")
-    return head, " · ".join(bits)
+        d = cost[1] - cost[0]
+        bits.append(chip("cost per trial", f"{d:+.2f} USD", None if abs(d) < 0.005 else d < 0))
+    return head, "".join(bits)
 
 
 def _attention(tasks: list[dict]) -> list[str]:
@@ -525,13 +570,13 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Skill Uplift Summary</title>
 <style>{CSS}</style></head><body>
-<header class="hero"><div class="in">
+<header class="hero"><div class="in"><div class="lead">
 <div class="kicker">Skill uplift · baseline vs with skills</div>
 <p class="verdict">{head}</p>
-<p class="sub">{sub}</p>
+<div class="sub">{sub}</div>
 <div class="meta"><span>agent <b>{_e(agents)}</b></span><span>SDK commit <b class="mono">{_e(commits)}</b></span>
 <span>tasks <b>{len(tasks)}</b></span><span>trials per arm <b>{n_trials}</b></span></div>
-</div></header>
+</div>{_board(*pass_rates())}</div></header>
 <main>
 <div class="tiles">{tiles}</div>
 <p class="note">Large numbers: with skills; the badge is the change from baseline (green better, red worse; for
