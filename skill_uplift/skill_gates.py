@@ -235,7 +235,9 @@ def scan(skills: Path, reuse: bool = True) -> dict:
             tmp_path = paths[n].with_suffix(f".{os.getpid()}.tmp")
             tmp_path.write_text(json.dumps(result, indent=2) + "\n")
             tmp_path.replace(paths[n])
-    ordered = [results[n] for n in names]
+    # Each result names the content it describes, so a run can take it from a
+    # sweep's preflight only when its copy of the skill is the same.
+    ordered = [{**results[n], "digest": skill_digest(skills, n)} for n in names]
     return {
         "tool": "skillevaluator",
         "schema": SCHEMA,
@@ -270,6 +272,35 @@ def gate_run(run_dir: Path, reuse: bool = False) -> Path:
     out = run_dir / RESULT_FILE
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(out)
+    return out
+
+
+def adopt(run_dir: Path, preflight: Path) -> Path | None:
+    """Take this run's gate results from its sweep's preflight scan instead of
+    scanning, so no scan runs while another task's trials do; scan errors are
+    taken as they are (a manual `skill-gates RUN` rescans). A skill missing from
+    the preflight, or changed since, is an error result. With no preflight
+    result at all, the run has no gates (shown as not run)."""
+    try:
+        data = json.loads(preflight.read_text()) if not preflight.is_symlink() else None
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return None
+    skills = run_dir / "skills"
+    by_name = {s.get("name"): s for s in data.get("skills") or []}
+    results = []
+    for d in skill_dirs(skills):
+        found = by_name.get(d.name)
+        if found and found.get("digest") == skill_digest(skills, d.name):
+            results.append(found)
+        else:
+            results.append(summarize(d.name, None, "not in the sweep's preflight scan (or changed since)"))
+    out = run_dir / RESULT_FILE
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**data, "skills_digest": skills_digest(skills), "skills": results,
+                               "passed": all(r["status"] == "passed" for r in results)}, indent=2) + "\n")
     tmp.replace(out)
     return out
 

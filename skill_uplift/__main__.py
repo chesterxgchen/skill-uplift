@@ -94,6 +94,11 @@ def main() -> None:
         "--skills", type=Path,
         help="Scan a prepared skills folder into the cache only (bin/sweep.sh, once before its tasks)",
     )
+    sg.add_argument("--out", type=Path, help="With --skills: write the result here (bin/sweep.sh's preflight)")
+    sg.add_argument(
+        "--from", dest="preflight", type=Path,
+        help="With RUN_DIR: take the results from this preflight file instead of scanning (bin/run.sh in a sweep)",
+    )
     sg.add_argument(
         "--reuse", action="store_true",
         help="Use today's cached result for the same skills (bin/run.sh and bin/sweep.sh). Default: scan again",
@@ -179,10 +184,18 @@ def main() -> None:
 
         print(f"Model quality: {evaluate_run(args.run_dir)}")
     elif args.command == "skill-gates":
-        from skill_uplift.skill_gates import failed, gate_run, load, scan_stoppable
+        from skill_uplift.skill_gates import adopt, failed, gate_run, load, scan_stoppable
 
         if args.skills:
             data, out = scan_stoppable(args.skills, reuse=args.reuse), args.skills
+            if args.out:
+                args.out.write_text(json.dumps(data, indent=2) + "\n")
+                out = args.out
+        elif args.preflight:
+            out = adopt(args.run_dir, args.preflight)
+            if out is None:
+                raise SystemExit(f"Skill gates: no preflight result in {args.preflight}; not run for this run")
+            data = load(args.run_dir)
         else:
             out = gate_run(args.run_dir, reuse=args.reuse)
             data = load(args.run_dir)

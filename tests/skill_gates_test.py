@@ -219,3 +219,32 @@ def test_unscanned_runs_and_repeated_tasks_are_named(tmp_path):
     twice = [run("r1", skill_gates.summarize("diag", None, "boom")), run("r2", skill_gates.summarize("diag", ok))]
     assert sorted(s["tasks"][0] for s in gate_sets(twice)) == ["fedstats (r1)", "fedstats (r2)"]
     assert "security gate error in fedstats (r1)" in render_html(twice, tmp_path)
+
+
+def test_a_sweep_run_takes_the_preflight_result_without_scanning(tmp_path, monkeypatch):
+    monkeypatch.setattr(skill_gates, "ensure_image", lambda: (_ for _ in ()).throw(AssertionError("no scan")))
+    prepared, run = tmp_path / "prepared", tmp_path / "run"
+    for root in (prepared, run):
+        for name in ("a", "b"):
+            (root / "skills" / name).mkdir(parents=True)
+            (root / "skills" / name / "SKILL.md").write_text(f"# {name}\n")
+    errored = {**skill_gates.summarize("a", None, "boom"), "digest": skill_gates.skill_digest(prepared / "skills", "a")}
+    passed = {**skill_gates.summarize("b", {**REPORT, "overall_status": "passed", "finding_groups": [], "results": []}),
+              "digest": skill_gates.skill_digest(prepared / "skills", "b")}
+    preflight = tmp_path / "skill_gates.json"
+    assert skill_gates.adopt(run, preflight) is None  # no preflight result: not run, and no scan
+    preflight.write_text(json.dumps({"version": "1.4.0", "skills": [errored, passed]}))
+    skill_gates.adopt(run, preflight)
+    got = {s["name"]: s for s in skill_gates.load(run)["skills"]}
+    assert got["a"]["reason"] == "boom" and got["b"]["status"] == "passed"  # errors are taken as they are
+    (run / "skills" / "b" / "SKILL.md").write_text("# b changed\n")
+    skill_gates.adopt(run, preflight)
+    assert "not in the sweep's preflight" in {s["name"]: s for s in skill_gates.load(run)["skills"]}["b"]["reason"]
+
+
+def test_a_stop_signal_exits_with_the_signal_code(monkeypatch):
+    monkeypatch.setattr(skill_gates, "_RUNNING", set())
+    monkeypatch.setattr(skill_gates, "_STOPPING", False)
+    with pytest.raises(SystemExit) as stop:
+        skill_gates._stop_containers(2)
+    assert stop.value.code == 130  # bin/run.sh and bin/sweep.sh stop on >= 128 instead of starting trials
