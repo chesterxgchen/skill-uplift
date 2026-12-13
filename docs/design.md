@@ -265,21 +265,37 @@ scores, from 0 to 1, and the report keeps them apart so a cheap trial never
 hides a wrong one.
 
 **Outcome score.** Task-specific. Gates come first: if one fails, the outcome
-score is 0. The graded parts follow, weighted toward correctness.
+score is 0. The graded parts follow, weighted toward correctness. Each task
+inherits its type's gates and parts from the SDK template and declares any
+difference in its `[checks]` settings, so a task never meets a gate or part
+that contradicts its own contract:
 
-| Task type | Gates | Graded parts (weight) |
+| Task | Gates | Graded parts (weight) |
 |---|---|---|
-| Federated statistics | Job generated; statistics found in any layout; count and mean correct per site; source unmodified | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
-| ML conversion | Job generated; simulation completed; source unmodified | Model quality (0.7); best-model selection as the task expects (0.3) |
+| Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site; source unmodified | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
+| Federated statistics, image | Job generated; statistics found in any layout; count, failure count and pixel-intensity histogram correct per site; source unmodified | Correct statistics (0.6); privacy protection (0.4) |
+| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed; source unmodified | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
+| ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
+| ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
-*Model quality* compares the final aggregated validation metric (from the
-server's `metrics_summary.json`) with the task's reference: the same metric
-from the task's oracle run (`solution/solve.sh`), stored in the task folder.
-Within a tolerance of the reference (2% of its value, at least 0.01) the part
-scores 1; it falls linearly to 0 at four tolerances short. Direction follows
-the metric: higher accuracy, lower loss. A task without a reference skips the
-part and says so in the report; a trial whose run records no final metric
-scores 0 on it, with the reason.
+*When a part does not apply* (the task has no validation metric, or no
+reference yet), it is dropped and the remaining parts' weights are rescaled to
+sum to 1, keeping their ratio; the report names the dropped part. The same rule
+applies to the overall score's parts.
+
+*Model quality* is measured by the verifier, not read from what the agent's
+code reports: the agent's code may log a metric under the same name at a
+different stage (for example the incoming global model before local training,
+or a client's model after it). The task supplies an evaluation script
+(`tests/evaluate.py`) that loads a global model and evaluates it on the task's
+held-out validation split. The verifier runs it on the final global model
+saved by the same completed simulation the other checks used (the persistor's
+output in that simulation's server workspace). The reference is the same
+evaluation of the oracle run's final global model (`solution/solve.sh`),
+stored in the task folder with its metric name and direction. Within a
+tolerance of the reference (2% of its value, at least 0.01) the part scores 1;
+it falls linearly to 0 at four tolerances short. A trial whose simulation
+saved no loadable global model scores 0 on the part, with the reason.
 
 **Overall score.** The same parts for every task:
 
@@ -292,10 +308,14 @@ scores 0 on it, with the reason.
 | Layout | 0.05 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
 
 Time and tokens have no fixed budget, since they depend on the dataset and the
-number of rounds. Each is scored against the best trial of the same run,
-across both arms: the best gets 1, any other gets best ÷ its own. Scores are
-therefore comparable within a run, and across runs only through their outcome
-parts.
+number of rounds. Each is scored against a benchmark from the same run: the
+best (lowest, positive) value among trials, in either arm, that passed every
+outcome gate. A qualifying trial scores benchmark ÷ its own value; a trial
+that failed a gate scores 0 on time and tokens, so a fast failure earns
+nothing and never sets the benchmark. A measurement that is missing or not
+positive also scores 0, with the reason. A run with no qualifying trial drops
+both parts (rescaled as above). Scores are therefore comparable within a run,
+and across runs only through their outcome parts.
 
 *Code quality* is judged by an agent, because no person reviews every trial's
 code and line counts alone cannot tell necessary code from clutter. It
@@ -317,7 +337,7 @@ follows the model-judge rules above:
   overall score); it never changes a gate or the outcome score. Its scores and
   reasons are saved with the trial's evidence, and a run without the reviewer
   (no credentials, or turned off) scores code quality from the deterministic
-  metrics alone, scored against the run's best trial, and says so.
+  metrics alone, scored with the same benchmark rule as time and tokens, and says so.
 - **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
   in the scoring version.
 
