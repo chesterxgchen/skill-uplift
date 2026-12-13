@@ -296,3 +296,22 @@ def test_judge_text_is_cut_at_a_sentence_end():
     text = "First point is here. " * 100
     out = why_judge._clip(text, 1500)
     assert len(out) <= 1500 and out.endswith("here.")
+
+
+@pytest.mark.parametrize("text", ["See ./assets/job.py.", "Copy ../assets/job.py here.", "Use assets/job.py"])
+def test_a_relative_reference_from_the_citing_file_counts(tmp_path, text):
+    path = "/root/.agents/skills/nvflare-convert-pytorch/assets/job.py"
+    skill = tmp_path / "skills" / "nvflare-convert-pytorch"
+    where = skill / "references" if text.startswith("Copy ../") else skill
+    where.mkdir(parents=True)
+    (where / "guide.md").write_text(text + "\n")
+    assert why._skill_reference(tmp_path, path).endswith("guide.md:1")
+
+
+def test_mixed_reads_count_toward_neither_skill_text_nor_carry_over(tmp_path):
+    mixed = ("cat /root/.agents/skills/x/SKILL.md train.py", 0, "# one line\n" + "code " * 4000)
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [mixed, EXPLORE, RUN_OK])
+    s = why.analyze(tmp_path)["arms"]["with_skills"]
+    assert s["skill_text_tokens"] == 0 and s["carry_tokens"] == 0

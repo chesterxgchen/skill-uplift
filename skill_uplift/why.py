@@ -30,6 +30,7 @@ Reported beside the scores, never in them.
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -348,7 +349,7 @@ def _carry(actions: list[dict]) -> int:
         turn_input = a["tokens"]["new"] + a["tokens"]["cached"]
         if loaded and turn_input:
             carried += min(loaded, turn_input)
-        if a["phase"] == "read skills" and a["is_command"]:
+        if a["phase"] == "read skills" and a["is_command"] and _only_skill_read(a["command"]):
             loaded += len(a["output"]) // CHARS_PER_TOKEN
     return carried
 
@@ -611,7 +612,7 @@ def _skill_reference(run_dir: Path | None, path: str) -> str | None:
         return None
     if (skill / rel).exists():
         return None  # the skill ships it: the agent read it from the wrong place
-    cited = re.compile(r"(?<![\w./-])" + re.escape(rel) + r"(?![\w/-]|\.\w)")
+    want = os.path.normpath(rel)
     for f in sorted(skill.rglob("*")):
         if f.is_symlink() or not f.is_file() or f.stat().st_size > 1_000_000:
             continue
@@ -620,9 +621,22 @@ def _skill_reference(run_dir: Path | None, path: str) -> str | None:
         except OSError:
             continue
         for n, line in enumerate(text.splitlines(), 1):
-            if cited.search(line):
+            if _cites(line, want, skill, f.parent):
                 return f"{f.relative_to(root)}:{n}"
     return None
+
+
+def _cites(line: str, want: str, skill: Path, here: Path) -> bool:
+    """Whether a line cites the exact path, written from the skill folder or
+    relative to the citing file (./assets/job.py, ../assets/job.py)."""
+    for token in re.findall(r"[\w./-]+", line):
+        token = token.rstrip(".")  # a sentence end, not part of the path
+        if not token or os.path.basename(token) != os.path.basename(want):
+            continue
+        for base in (skill, here):
+            if os.path.relpath(os.path.normpath(base / token), skill) == want:
+                return True
+    return False
 
 
 def _gate_suggestions(run_dir: Path) -> list[dict]:
