@@ -39,3 +39,24 @@ def test_table_reports_pass_rates_time_and_with_skills_gaps(tmp_path, monkeypatc
     assert "| fedstats-tabular | codex | 0/1 | 1/2 | +50 pts | 300s | 210s | -90s | +600 |" in text
     assert "8587f97b7abc" in text
     assert "**fedstats-tabular**:" in text and "1/2" in text.split("did not always pass")[1]
+
+
+def test_an_arm_with_no_scored_trials_shows_zero_and_keeps_other_rows(tmp_path, monkeypatch):
+    failed = _run(tmp_path, "20261212_1-fedstats-image-codex-aaaa", "8587f97b7abc")
+    good = _run(tmp_path, "20261212_2-fedstats-tabular-codex-bbbb", "8587f97b7abc")
+
+    def network_failure(arm):
+        t = _trial(arm, 0, 10, 100)
+        return TrialEvidence(**{**t.__dict__, "rewards": {}, "reward_valid": False, "exception": "NetworkConnectionError"})
+
+    runs = {
+        failed: [network_failure("baseline"), network_failure("with_skills")],
+        good: [_trial("baseline", 0, 300, 1000), _trial("with_skills", 1, 200, 1500)],
+    }
+    monkeypatch.setattr(summary, "load_run", lambda run: runs[run])
+    text = summary.render([failed, good])
+    rows = [line for line in text.splitlines() if line.startswith("| fedstats")]
+    assert len(rows) == 2
+    assert rows[0].startswith("| fedstats-tabular | codex | 0/1 | 0/1 | +0 pts |")  # the failed run, not a crash
+    assert rows[0].endswith("| 2 | 20261212_1-fedstats-image-codex-aaaa |")  # both failures counted
+    assert "| 0/1 | 1/1 | +100 pts |" in rows[1]

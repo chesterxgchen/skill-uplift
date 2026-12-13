@@ -39,7 +39,12 @@ def find_runs(jobs_dir: Path, commit: str | None = None, agent: str | None = Non
 def _rate(arm: dict, key: str) -> str:
     if not arm["trials"]:
         return "n/a"
-    return f"{arm[f'{key}_passes']}/{arm['trials']}"
+    # An arm whose trials all failed before scoring has no score keys: 0 passes.
+    return f"{arm.get(f'{key}_passes', 0)}/{arm['trials']}"
+
+
+def _pass_rate(arm: dict, key: str) -> float | None:
+    return arm.get(key, 0.0) if arm["trials"] else None
 
 
 def render(run_dirs: list[Path]) -> str:
@@ -57,7 +62,7 @@ def render(run_dirs: list[Path]) -> str:
         failures = sum(arm[k] for arm in (base, skill) for k in ("agent_failures", "infrastructure_failures"))
         rows.append(
             f"| {task} | {trials[0].agent} "
-            f"| {_rate(base, 'reward')} | {_rate(skill, 'reward')} | {_delta(base.get('reward'), skill.get('reward'), 'pct')} "
+            f"| {_rate(base, 'reward')} | {_rate(skill, 'reward')} | {_delta(_pass_rate(base, 'reward'), _pass_rate(skill, 'reward'), 'pct')} "
             f"| {_fmt(base['agent_seconds'], 'sec')} | {_fmt(skill['agent_seconds'], 'sec')} "
             f"| {_delta(base['agent_seconds'], skill['agent_seconds'], 'sec')} "
             f"| {_delta(base['input_tokens'], skill['input_tokens'], 'int')} "
@@ -68,7 +73,7 @@ def render(run_dirs: list[Path]) -> str:
         missed = [
             f"{plugin.label(k)} {_rate(skill, k)}"
             for k in score_keys(trials)
-            if k != "reward" and skill["trials"] and skill[f"{k}_passes"] < skill["trials"]
+            if k != "reward" and skill["trials"] and skill.get(f"{k}_passes", 0) < skill["trials"]
         ]
         if missed:
             gaps.append(f"- **{task}**: " + "; ".join(missed))

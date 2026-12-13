@@ -16,7 +16,8 @@
 #   is passed to bin/run.sh for every task.
 #
 # Each task's log goes to jobs/sweep-<stamp>-logs/<task>.log. A failed task
-# does not stop the others; the summary covers every run that produced trials.
+# does not stop the others; the summary covers every run that produced trials,
+# and the sweep exits nonzero if any task failed or no run produced trials.
 #
 # Ctrl-C stops every task and removes the run folders this sweep created that
 # did not finish (no report.md), plus the sweep's log folder; finished runs are
@@ -95,19 +96,15 @@ wait "$ticker" 2>/dev/null || true
 [[ $prep_ok -eq 1 ]] || { echo "SDK build failed; see $LOGS/prepare.log" >&2; exit 1; }
 echo "SDK ready: $(grep -o '"commit": "[0-9a-f]*"' "$LOGS/prepare.log" | head -1 | cut -d'"' -f4 | cut -c1-12)"
 
-before="$LOGS/runs-before.txt"
-ls -1 "$JOBS" | sort >"$before"
+# Each run.sh records the exact run folder it creates here, so the sweep never
+# mistakes another run (started elsewhere, for the same task) for its own.
+REGISTRY="$LOGS/runs.txt"
+: >"$REGISTRY"
 
 echo "Running ${#task_dirs[@]} task(s), $PARALLEL at a time; logs in $LOGS"
 
-# Run folders this sweep created: new since it started, named for one of its tasks.
-sweep_runs() {
-  ls -1 "$JOBS" | sort | comm -13 "$before" - | while IFS= read -r run; do
-    for d in "${task_dirs[@]}"; do
-      case "$run" in *-"$(basename "$d")"-*-????) echo "$run"; break ;; esac
-    done
-  done
-}
+# Run folders this sweep created, as its run.sh invocations recorded them.
+sweep_runs() { [[ -f "$REGISTRY" ]] && sort -u "$REGISTRY" || true; }
 
 # Progress at the start and every PROGRESS_SECONDS (default 60): per task, its arm
 # and trials finished; per trial, elapsed time and phase (skill_uplift/progress.py).
@@ -155,6 +152,7 @@ on_interrupt() {
 trap on_interrupt INT TERM
 
 export ROOT LOGS
+export SKILL_UPLIFT_RUN_REGISTRY="$REGISTRY"
 # In the foreground: Ctrl-C reaches xargs, run.sh and Harbor together (a
 # background job would ignore it), then the trap runs once xargs exits.
 printf '%s\n' "${task_dirs[@]}" | xargs -P "$PARALLEL" -I{} bash -c '
@@ -162,8 +160,8 @@ printf '%s\n' "${task_dirs[@]}" | xargs -P "$PARALLEL" -I{} bash -c '
   name="$(basename "$dir")"
   echo "  start  $name"
   if "$ROOT/bin/run.sh" "$dir" "$@" >"$LOGS/$name.log" 2>&1; then echo "  done   $name"
-  else echo "  FAILED $name (see $LOGS/$name.log)"; fi
-' _ {} ${run_args[@]+"${run_args[@]}"} || true
+  else echo "  FAILED $name (see $LOGS/$name.log)"; exit 1; fi
+' _ {} ${run_args[@]+"${run_args[@]}"} && tasks_ok=1 || tasks_ok=0
 
 new_runs=()
 while IFS= read -r name; do
@@ -174,5 +172,12 @@ if [[ ${#new_runs[@]} -eq 0 ]]; then
   echo "No run folders were created; see the logs in $LOGS" >&2
   exit 1
 fi
-(cd "$ROOT" && uv run --quiet python -m skill_uplift summary "${new_runs[@]}" --out "$OUT")
+summary_ok=1
+(cd "$ROOT" && uv run --quiet python -m skill_uplift summary "${new_runs[@]}" --out "$OUT") || summary_ok=0
 echo "Summary: $OUT"
+# Results that exist are always written; the exit status still says whether
+# every task finished (xargs ran the rest after any failure).
+if [[ $tasks_ok -eq 0 || $summary_ok -eq 0 ]]; then
+  echo "Some tasks failed; see the logs in $LOGS" >&2
+  exit 1
+fi

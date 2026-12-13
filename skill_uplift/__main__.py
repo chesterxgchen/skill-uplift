@@ -131,6 +131,8 @@ def main() -> None:
         if args.out:
             args.out.write_text(text)
         print(text)
+        if text.startswith("No runs"):
+            raise SystemExit(1)
     elif args.command == "diagnose":
         from skill_uplift.diagnostics import diagnose
 
