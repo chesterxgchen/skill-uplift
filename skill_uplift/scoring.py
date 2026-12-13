@@ -77,6 +77,8 @@ def _with_host_quality(graded: dict, host: dict | None, declared: bool) -> dict:
     }
     part = {**parts.get("model_quality", {}), "weight": 0.7, "score": result.get("score"), "reason": result.get("reason", "")}
     part.pop("applies", None)
+    if result.get("applies") is False:  # model not measurable: drop the part
+        part["applies"] = False
     return {**graded, "parts": {**parts, "model_quality": part}}
 
 
@@ -107,6 +109,8 @@ def apply_spec(graded: dict, spec: dict, host_quality: dict | None, rewards: dic
         if rule.get("host"):
             result = host_quality or {"score": None, "reason": "host model evaluation not run (skill_uplift evaluate-models)"}
             parts[name] = {**part, "score": _clamp(result.get("score")), "reason": str(result.get("reason", ""))}
+            if result.get("applies") is False:  # model not measurable: drop the part
+                parts[name]["applies"] = False
             continue
         if "host" in rule:  # model quality with no evaluation declared: unmeasured
             parts[name] = {**part, "score": None, "reason": "no evaluation for this task yet"}
@@ -165,6 +169,12 @@ def outcome(
         return score
     score.gates_passed = True
     value, score.dropped, missing = _combine(score.parts)
+    if value is None and not missing and score.parts:
+        # Every part is n/a (e.g. model quality not measurable on a train task):
+        # the passed gates are the whole outcome.
+        value = 1.0
+        score.reasons.append("outcome from gates only: " + "; ".join(
+            f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("reason")) or "no graded part applies")
     score.outcome = value
     score.reasons += [
         f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("applies", True) and p.get("reason") and p.get("score") != 1

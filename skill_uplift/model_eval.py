@@ -31,9 +31,12 @@ MAX_MODEL_BYTES = 500_000_000
 # tokenizer from the Hugging Face Hub); all others run with no network.
 NEEDS_NETWORK = {"sst2"}
 TIMEOUT_SECONDS = 900
-# evaluate.py exit codes: 1 = model assessed and rejected (score 0); anything
-# else (3 = evaluation unavailable, Docker's 125-127, a crash) = n/a with the cause.
+# evaluate.py exit codes: 1 = model assessed and rejected (score 0); 4 = model
+# not measurable (e.g. an unsaved custom vocabulary): the part does not apply and
+# the other parts are rescaled; anything else (3 = evaluation unavailable,
+# Docker's 125-127, a crash) = n/a with the cause.
 REJECTED = 1
+NOT_MEASURABLE = 4
 
 
 def score_against(measured: dict, reference: dict | None) -> dict:
@@ -151,6 +154,9 @@ def evaluate_run(run_dir: Path) -> Path:
         if done.returncode == REJECTED:
             # The evaluator assessed the checkpoint and rejected it.
             results[t.trial] = {"score": 0, "reason": f"global model rejected: {why}"}
+            continue
+        if done.returncode == NOT_MEASURABLE:
+            results[t.trial] = {"score": None, "applies": False, "reason": f"n/a, model not measurable: {why}"}
             continue
         if done.returncode != 0:
             # Docker (125-127), a Hub outage (3), a crash: says nothing about the model.
