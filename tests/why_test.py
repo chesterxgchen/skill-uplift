@@ -338,7 +338,7 @@ def test_a_breakdown_that_cannot_be_rebuilt_is_removed_and_never_judged(tmp_path
     shutil.rmtree(run / "bench" / "records" / "repeat=b" / "mode=with_skills")
     asked = []
     monkeypatch.setattr(why_judge, "judge", lambda *a: asked.append(a))
-    monkeypatch.setattr(cli, "render", lambda run_dir: "report\n", raising=False)
+    monkeypatch.setattr(cli, "render", lambda run_dir, **_: "report\n", raising=False)
     monkeypatch.setattr(sys, "argv", ["skill_uplift", "report", str(run), "--no-bench", "--judge", "claude"])
     try:
         cli.main()
