@@ -651,8 +651,8 @@ its environment, or `harness`), a short action, and its evidence.
   (security and quality, no model). `skill_gates.json` keeps it, the reports
   show a short form, and critical and high findings join the suggested fixes
   with target `skill`.
-- **Optional model suggestions** only with an explicit `report --judge claude`
-  (`bin/run.sh --judge` keeps to its blind code review, which sends only the
+- **Optional model suggestions** only with an explicit `uplift report RUN --judge claude`
+  (`uplift run --judge` keeps to its blind code review, which sends only the
   task prompt and code; this request also sends skill text and transcript
   excerpts, so it is asked for separately). The judge gets why.json, the task prompt and the run's skill
   files with line numbers, through the code review's sandboxed command (no
