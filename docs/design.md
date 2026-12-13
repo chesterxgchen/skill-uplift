@@ -532,7 +532,7 @@ rather than from each agent's own output:
 
 ### Why an arm differs: a phase breakdown of every trial
 
-*Status: designed, not built (roadmap).*
+*Status: being built.*
 
 The first question (do skills help) has a number; the second (why or why
 not) needs one too. Today the full report gives totals and their deltas for
@@ -578,11 +578,45 @@ recover (2 loops after a missing `federated_config.json`); 4 fewer explore."
 - **Failures.** The failed checks, the last unrecovered error, and whether the
   arm read the relevant skill before it failed.
 
-*Where it shows.* A "Why" section in each run's `report.md`, a phase bar per
-trial in the full report, and one line per task in the sweep summary next to
-the time and token flags. Deterministic and reported beside the scores, never
-in them; built from Harbor's trajectories in skill-uplift's own module, so the
-copied report engine stays unchanged.
+*Phase rules as built.* Measured on a five-task Codex sweep, the rules need
+more than paths and program names: agents check results with inline scripts
+(`python - <<'PY'`), so an inline script is classified by its content
+(writing files is write; compile checks, asserts and reading run outputs or
+logs are run and validate; inspecting the SDK or the environment is explore).
+Recover uses the summary's own retry definition (a failed command that is not a
+job run, and every job run after the first), so the phase totals add up to the
+summary's commands and retries.
+
+*Suggested fixes.* The "Why" ends with fixes for the issues it found, in the
+manner of SkillEvaluator's Tier-3 suggestions, from evidence skill-uplift
+already has:
+
+- **Rules, every run (no model).** Each suggestion comes from a finding, cites
+  its evidence (trials, command, skill file and line) and names a target:
+  `skill`, `sdk`, `task` (the task or its environment) or `harness`. For
+  example: the same error after following a skill in two of three trials points
+  at that skill's step; an error the baseline also hit points at the task or
+  environment, not the skill; validation that adds many commands is noted as a
+  tradeoff, not a defect.
+- **Skill gates.** Tier-1 gives a `suggestion` with almost every finding
+  (security and quality, no model). `skill_gates.json` keeps it, the reports
+  show a short form, and the gate findings join the suggested fixes with target
+  `skill`.
+- **Optional model suggestions** through `--judge`, in its own context, under
+  SkillEvaluator's rules: each suggestion cites evidence; one whose cause is
+  not established starts with "Hypothesis:" and says how to test it;
+  environment problems are not skill defects; a check is never loosened so an
+  agent passes; at most four, without repeats. Shown apart from the rule-based
+  fixes; judge tokens never count.
+
+Suggestions are text in the reports. skill-uplift never edits the skills; a fix
+to an SDK's skills is that SDK's change.
+
+*Where it shows.* A "Why" section with the suggested fixes in each run's
+`report.md`, a phase bar per trial in the full report, and one line per task in
+the sweep summary next to the time and token flags. Deterministic and reported
+beside the scores, never in them; built from the engine's agent events in
+skill-uplift's own module, so the copied report engine stays unchanged.
 
 ## Roadmap
 
@@ -607,7 +641,8 @@ Open:
 6. **Why an arm differs**, as designed in
    [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
    a phase breakdown of every trial, and the phases behind each difference in
-   time, tokens, commands, retries and cost.
+   time, tokens, commands, retries and cost, with suggested fixes (rule-based,
+   Tier-1 gate suggestions, and optional `--judge` suggestions).
 7. **Ship/keep rule** over repeated attempts (Problem, question 3).
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
