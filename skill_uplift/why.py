@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 
 RESULT_FILE = "why.json"
-SCHEMA = 1
+SCHEMA = 2
 ARMS = ("without_skills", "with_skills")
 PHASES = ("read skills", "explore", "install", "write", "run and validate", "recover", "other")
 TARGETS = ("skill", "sdk", "task", "harness")
@@ -209,6 +209,7 @@ def trial_breakdown(record: Path) -> dict | None:
     _mark_retries(actions)
     loops = _loops(actions)
     return {"phases": _phase_totals(actions), "loops": loops, "carry_tokens": _carry(actions),
+            "skill_text_tokens": _skill_text(actions),
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions)}
@@ -315,6 +316,12 @@ def _phase_totals(actions: list[dict]) -> dict:
     return out
 
 
+def _skill_text(actions: list[dict]) -> int:
+    """Estimated tokens of the skill text the agent read (chars/4 of read outputs)."""
+    return sum(len(a["output"]) // CHARS_PER_TOKEN for a in actions
+               if a["phase"] == "read skills" and a["is_command"])
+
+
 def _carry(actions: list[dict]) -> int:
     """Estimated tokens of skill text sent again with later turns: each turn
     after a skill read re-sends what was read so far (as cached input at best),
@@ -345,6 +352,28 @@ def _records(run_dir: Path) -> dict[str, list[tuple[str, Path]]]:
     return found
 
 
+def _measured(run_dir: Path) -> dict:
+    """The summary's own time and tokens per arm (mean per trial), so the
+    breakdown can say how much of a difference its phases account for."""
+    try:
+        from skill_uplift.loaders.harbor import load_run
+        from skill_uplift.report import summarize
+
+        s = summarize(load_run(run_dir))
+    except Exception:  # noqa: BLE001 - the breakdown still stands without it
+        return {}
+    out = {}
+    for arm, key in (("without_skills", "baseline"), ("with_skills", "with_skills")):
+        a = s.get(key) or {}
+        if not a.get("trials"):
+            continue
+        tokens = None
+        if a.get("input_tokens") is not None or a.get("output_tokens") is not None:
+            tokens = (a.get("input_tokens") or 0) + (a.get("output_tokens") or 0)
+        out[arm] = {"seconds": a.get("agent_seconds"), "tokens": tokens}
+    return out
+
+
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values) if values else 0.0
 
@@ -366,15 +395,22 @@ def analyze(run_dir: Path) -> dict | None:
             "phases": {p: {k: round(_mean([t["phases"][p][k] for t in ts]), 2) for k in ts[0]["phases"][p]}
                        for p in PHASES},
             "carry_tokens": round(_mean([t["carry_tokens"] for t in ts])),
+            "skill_text_tokens": round(_mean([t["skill_text_tokens"] for t in ts])),
             "retry_classes": {c: round(_mean([t["retry_classes"].get(c, 0) for t in ts]), 2)
                               for c in sorted({c for t in ts for c in t["retry_classes"]})},
         }
         totals = {k: round(sum(arms[arm]["phases"][p][k] for p in PHASES), 2)
                   for k in ("seconds", "tokens", "commands", "retries")}
         arms[arm]["totals"] = totals
+    measured = _measured(run_dir)
+    for arm in ARMS:
+        arms[arm]["measured"] = measured.get(arm)
     data = {"schema": SCHEMA, "phases": list(PHASES), "arms": arms,
             "loops": {arm: [{"trial": t["trial"], **lp} for t in ts for lp in t["loops"]] for arm, ts in trials.items()},
-            "missing_skill_files": {f: sorted(t["trial"] for t in trials["with_skills"] if f in t["missing_skill_files"])
+            # Failed lookups of skill files; "reference" is where a skill names the path (None: the agent guessed).
+            "missing_skill_files": {f: {"trials": sorted(t["trial"] for t in trials["with_skills"]
+                                                         if f in t["missing_skill_files"]),
+                                        "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
             "trials": {arm: [{"trial": t["trial"], "phases": t["phases"]} for t in ts] for arm, ts in trials.items()}}
     data["why"] = explain(data)
@@ -391,8 +427,14 @@ def explain(data: dict) -> list[dict]:
     b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
     out = []
     for key, label, fmt in _MEASURES:
-        delta = s["totals"][key] - b["totals"][key]
-        if not delta or (key == "seconds" and abs(delta) < 1):
+        phase_delta = s["totals"][key] - b["totals"][key]
+        mb, ms = (b.get("measured") or {}).get(key), (s.get("measured") or {}).get(key)
+        # Time and tokens: the summary's measured difference is the headline; the
+        # phases cover only the tool actions, so say what they leave out.
+        measured = mb is not None and ms is not None and key in ("seconds", "tokens")
+        delta = ms - mb if measured else phase_delta
+        # Only what got worse with skills is explained: more time, tokens, commands or retries.
+        if delta <= 0 or (key == "seconds" and delta < 1):
             continue
         parts = sorted(((s["phases"][p][key] - b["phases"][p][key], p) for p in PHASES),
                        key=lambda x: -abs(x[0]))
@@ -402,9 +444,14 @@ def explain(data: dict) -> list[dict]:
             diffs = sorted(((s["retry_classes"].get(c, 0) - b["retry_classes"].get(c, 0), c) for c in names),
                            key=lambda x: -abs(x[0]))
             drivers = [{"phase": c, "delta": round(d, 2)} for d, c in diffs if abs(d) >= 0.3][:4]
-        out.append({"measure": label, "baseline": b["totals"][key], "with_skills": s["totals"][key],
-                    "delta": round(delta, 2), "text": fmt.format(delta), "drivers": drivers})
-    if s["carry_tokens"]:
+        item = {"measure": label, "baseline": mb if measured else b["totals"][key],
+                "with_skills": ms if measured else s["totals"][key],
+                "delta": round(delta, 2), "text": fmt.format(delta), "drivers": drivers}
+        if measured:
+            item["phases_delta"] = round(phase_delta, 2)
+            item["unattributed"] = round(delta - phase_delta, 2)
+        out.append(item)
+    if s["carry_tokens"] and any(x["measure"] == "tokens" for x in out):
         out.append({"measure": "skill text carried", "baseline": 0, "with_skills": s["carry_tokens"],
                     "delta": s["carry_tokens"], "text": f"~{s['carry_tokens']:,.0f} tokens", "drivers": []})
     return out
@@ -433,8 +480,16 @@ def why_lines(data: dict) -> list[str]:
                          "again with later turns (estimated).")
             continue
         drivers = ", ".join(f"{_fmt_delta(key, d['delta'])} {d['phase']}" for d in item["drivers"])
-        lines.append(f"{item['measure'].capitalize()} {_fmt_delta(key, item['delta'])} per trial with skills"
-                     + (f": {drivers}" if drivers else ""))
+        if "unattributed" in item:
+            line = (f"{item['measure'].capitalize()} {_fmt_delta(key, item['delta'])} per trial with skills "
+                    f"(measured); the phases account for {_fmt_delta(key, item['phases_delta'])}"
+                    + (f" ({drivers})" if drivers else "")
+                    + f", and {_fmt_delta(key, item['unattributed'])} is outside the tool actions "
+                    "(before the first, after the last) and not broken down")
+        else:
+            line = (f"{item['measure'].capitalize()} {_fmt_delta(key, item['delta'])} per trial with skills"
+                    + (f": {drivers}" if drivers else ""))
+        lines.append(line)
     return lines
 
 
@@ -469,14 +524,19 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
                         "text": f"{len(trials_s)}/{n_s} with-skills trials hit '{trig}' after reading the skills "
                                 f"({cost}); check the step they followed (e.g. `{example['command'][:60]}`).",
                         "evidence": evidence})
-    for path, names in (data.get("missing_skill_files") or {}).items():
+    for path, found in (data.get("missing_skill_files") or {}).items():
+        names, ref = found["trials"], found["reference"]
+        if ref is None:
+            continue  # the agent guessed the path; markdown lists it as a failed lookup
         out.insert(0, {"target": "skill", "title": "a skill points at a file it does not ship",
-                       "action": f"Add `{path.rsplit('/skills/', 1)[-1]}` to the skill or fix the reference.",
-                       "text": f"`{path}` does not exist, but {len(names)}/{n_s} with-skills trials tried to read it; "
-                               "add the file to the skill or fix the reference.",
-                       "evidence": [f"{n}: No such file or directory" for n in names[:3]]})
+                       "action": f"Add `{_skill_relative(path)[1]}` to the skill or fix the reference at {ref}.",
+                       "text": f"`{path}` does not exist, but {ref} refers to it and {len(names)}/{n_s} with-skills "
+                               "trials tried to read it; add the file to the skill or fix the reference.",
+                       "evidence": [f"{ref} refers to `{_skill_relative(path)[1]}`"]
+                                   + [f"{n}: No such file or directory" for n in names[:3]]})
     d_run = s["phases"]["run and validate"]["commands"] - b["phases"]["run and validate"]["commands"]
-    if d_run >= 5:
+    worse = {x["measure"] for x in data.get("why") or []}
+    if d_run >= 5 and "commands" in worse:
         out.append({"target": "skill", "title": "validation adds commands",
                     "action": "Consider one combined validation step in the skill (a tradeoff, not a defect).",
                     "text": f"Run and validate adds {d_run:.1f} commands per trial with skills; if the skill asks "
@@ -484,23 +544,26 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
                             "a defect).",
                     "evidence": [f"run and validate: {b['phases']['run and validate']['commands']:.1f} -> "
                                  f"{s['phases']['run and validate']['commands']:.1f} commands"]})
-    total_s = s["totals"]["tokens"] or 1
-    skill_share = (s["phases"]["read skills"]["tokens"] + s["carry_tokens"]) / total_s
-    if skill_share >= 0.25:
+    total_s = (s.get("measured") or {}).get("tokens") or s["totals"]["tokens"] or 1
+    skill_tokens = s.get("skill_text_tokens", 0) + s["carry_tokens"]
+    skill_share = skill_tokens / total_s
+    if skill_share >= 0.25 and "tokens" in worse:
         out.append({"target": "skill", "title": "skill text is a large share of tokens",
                     "action": "Shorten SKILL.md and move details to references read on demand.",
-                    "text": f"Reading the skills and carrying their text is about {skill_share:.0%} of with-skills "
-                            "tokens; shorter SKILL.md files, with details in references read on demand, would cut it.",
-                    "evidence": [f"read skills {s['phases']['read skills']['tokens']:,.0f} tokens, carried "
-                                 f"~{s['carry_tokens']:,.0f} (estimated), of {total_s:,.0f}"]})
-    if s["phases"]["explore"]["commands"] >= b["phases"]["explore"]["commands"] and s["phases"]["read skills"]["commands"]:
+                    "text": f"The skill text read, and sent again with later turns, is about {skill_share:.0%} of "
+                            "with-skills tokens (estimated); shorter SKILL.md files, with details in references "
+                            "read on demand, would cut it.",
+                    "evidence": [f"skill text read ~{s.get('skill_text_tokens', 0):,.0f} tokens, carried "
+                                 f"~{s['carry_tokens']:,.0f} (estimated, chars/4), of {total_s:,.0f}"]})
+    if (s["phases"]["explore"]["commands"] >= b["phases"]["explore"]["commands"] and s["phases"]["read skills"]["commands"]
+            and "commands" in worse):
         out.append({"target": "skill", "title": "skills did not shorten exploration",
                     "action": "Say in the skill where the entry points, APIs and data are.",
                     "text": "With skills the agent explored as much as without; the skills may not say where to "
                             "find what the task needs (entry points, APIs, data).",
                     "evidence": [f"explore: {b['phases']['explore']['commands']:.1f} -> "
                                  f"{s['phases']['explore']['commands']:.1f} commands"]})
-    if s["phases"]["install"]["commands"] > b["phases"]["install"]["commands"] + 0.5:
+    if s["phases"]["install"]["commands"] > b["phases"]["install"]["commands"] + 0.5 and "commands" in worse:
         out.append({"target": "skill", "title": "skills lead to installs",
                     "action": "Check the skills' dependency steps against what the task image already has.",
                     "text": "The with-skills arm installs packages the baseline did not; check the skills' "
@@ -510,6 +573,36 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
     if run_dir is not None:
         out += _gate_suggestions(run_dir)
     return out
+
+
+def _skill_relative(path: str) -> tuple[str, str]:
+    """(skill name, path inside the skill) of a path under a skills folder."""
+    tail = path.rsplit("/skills/", 1)[-1]
+    name, _, rel = tail.partition("/")
+    return name, rel
+
+
+def _skill_reference(run_dir: Path | None, path: str) -> str | None:
+    """Where the run's own copy of the skills refers to a missing path (file:line),
+    or None: then the agent guessed the path and no skill change follows."""
+    name, rel = _skill_relative(path)
+    if run_dir is None or not rel:
+        return None
+    root = run_dir / "skills"
+    skill = root / name  # only the skill whose folder the agent read: another skill's file does not count
+    if not name or root.is_symlink() or skill.is_symlink() or not skill.is_dir():
+        return None
+    for f in sorted(skill.rglob("*")):
+        if f.is_symlink() or not f.is_file() or f.stat().st_size > 1_000_000:
+            continue
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if rel in line:
+                return f"{f.relative_to(root)}:{n}"
+    return None
 
 
 def _gate_suggestions(run_dir: Path) -> list[dict]:
@@ -564,11 +657,13 @@ def markdown(data: dict | None) -> list[str]:
     lines += [
         "Every agent action of every trial is put in one phase; means per trial, "
         f"{b['trials']} baseline and {s['trials']} with-skills trials. Commands and retries are the summary's own "
-        "counts; time is until the next action; tokens are the turn that issued the action. "
-        "Reported, never scored (docs/design.md, \"Why an arm differs\").",
+        "counts; time is until the next action; tokens are the turn that issued the action, so the phases "
+        "cover only the tool actions (the measured totals also include the time and tokens before the first "
+        "and after the last). "
+        "Only measures that got worse with skills are explained. Reported, never scored (docs/design.md, \"Why an arm differs\").",
         "",
     ]
-    lines += [f"- {x}" for x in why_lines(data)] or ["- The arms do not differ on these measures."]
+    lines += [f"- {x}" for x in why_lines(data)] or ["- With skills, time, tokens, commands and retries were no worse than the baseline: nothing to explain."]
     lines += ["", "| Phase | Commands (baseline) | Commands (skills) | Time (baseline) | Time (skills) | "
                   "Tokens (baseline) | Tokens (skills) |", "|---|---:|---:|---:|---:|---:|---:|"]
     for p in PHASES:
@@ -589,6 +684,11 @@ def markdown(data: dict | None) -> list[str]:
                 lines.append(f"- {label}, {lp['trial']}: {lp['trigger']} in {lp['phase']} ({fixed}{skills}; "
                              f"{lp['commands']} commands, {lp['seconds']:.0f}s): `{cmd}`"
                              + (f" -> {lp['error'][:100]}" if lp.get("error") else ""))
+    guessed = {p: f for p, f in (data.get("missing_skill_files") or {}).items() if f["reference"] is None}
+    if guessed:
+        lines += ["", "Failed skill-file lookups (no skill refers to these paths, so they are the agent's guesses, "
+                  "not skill defects):", ""]
+        lines += [f"- `{p}` ({len(f['trials'])}/{s['trials']} with-skills trials)" for p, f in guessed.items()]
     lines += ["", "### Suggested fixes", ""]
     if not data.get("suggestions"):
         lines.append("None from the rules.")

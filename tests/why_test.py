@@ -75,27 +75,76 @@ RUN_FAIL = ("python -u federated_job.py", 1, "Traceback\nFileNotFoundError: [Err
 RUN_OK = ("python -u federated_job.py", 0, "Finished FedAvg.\nsimulation completed")
 
 
-def test_a_run_explains_commands_and_retries_by_phase_and_suggests_fixes(tmp_path):
+def test_a_run_explains_what_got_worse_by_phase_and_suggests_fixes(tmp_path):
     for t in ("a", "b"):
-        _record(tmp_path, "without_skills", t, [EXPLORE] * 6 + [RUN_OK])
+        _record(tmp_path, "without_skills", t, [EXPLORE] * 2 + [RUN_OK])
         _record(tmp_path, "with_skills", t, [SKILL_READ, MISSING, EXPLORE, RUN_FAIL, RUN_OK])
     data = why.analyze(tmp_path)
     b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
-    assert b["phases"]["explore"]["commands"] == 6 and s["phases"]["read skills"]["commands"] == 2
+    assert b["phases"]["explore"]["commands"] == 2 and s["phases"]["read skills"]["commands"] == 2
     # Totals are the summary's counts: every Bash call; the rerun of the job is the retry.
-    assert b["totals"]["commands"] == 7 and s["totals"]["commands"] == 5
+    assert b["totals"]["commands"] == 3 and s["totals"]["commands"] == 5
     assert s["phases"]["recover"]["commands"] >= 1 and s["totals"]["retries"] >= 1
     commands = next(x for x in data["why"] if x["measure"] == "commands")
-    assert commands["delta"] == -2 and commands["drivers"][0] == {"phase": "explore", "delta": -5.0}
+    assert commands["delta"] == 2 and commands["drivers"][0] == {"phase": "read skills", "delta": 2.0}
     loop = data["loops"]["with_skills"][0]
     assert loop["trigger"] == "missing file" and loop["fixed"] and loop["after_skills"] and loop["phase"] == "run and validate"
     titles = [x["title"] for x in data["suggestions"]]
-    assert titles[0] == "a skill points at a file it does not ship"  # the skill's own missing file comes first
     assert "missing file after following the skills" in titles
     assert all(x["target"] in why.TARGETS and x.get("action") for x in data["suggestions"])
     text = "\n".join(why.markdown(data))
     assert "## Why the arms differ" in text and "### Suggested fixes" in text and "**Fix:**" in text
-    assert why.summary_line(data).startswith("commands -2.0 (-5.0 explore")
+    assert why.summary_line(data).startswith("commands +2.0 (+2.0 read skills")
+
+
+def test_only_what_got_worse_with_skills_is_explained(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE] * 6 + [RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, RUN_OK])
+    data = why.analyze(tmp_path)
+    assert not any(x["measure"] == "commands" for x in data["why"])  # fewer commands with skills
+
+
+def test_a_guessed_skill_path_is_a_failed_lookup_not_a_skill_fix(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, MISSING, RUN_OK])
+    skill = tmp_path / "skills" / "nvflare-convert-pytorch"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Convert\nGenerate `job.py` next to client.py.\n")
+    other = tmp_path / "skills" / "nvflare-convert-huggingface"
+    other.mkdir()
+    (other / "SKILL.md").write_text("Copy assets/job.py.\n")  # another skill's file is not this skill's reference
+    data = why.analyze(tmp_path)
+    assert "a skill points at a file it does not ship" not in [x["title"] for x in data["suggestions"]]
+    assert "Failed skill-file lookups" in "\n".join(why.markdown(data))
+    # The same lookup, when the skill does refer to the path, is a skill fix with the reference as evidence.
+    (skill / "SKILL.md").write_text("# Convert\nCopy assets/job.py next to client.py.\n")
+    fix = why.analyze(tmp_path)["suggestions"][0]
+    assert fix["title"] == "a skill points at a file it does not ship"
+    assert fix["evidence"][0].startswith("nvflare-convert-pytorch/SKILL.md:2")
+
+
+def test_measured_difference_shows_what_the_phases_leave_out(tmp_path, monkeypatch):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, EXPLORE, RUN_OK])
+    monkeypatch.setattr(why, "_measured", lambda run_dir: {"without_skills": {"seconds": 100.0, "tokens": 1000},
+                                                           "with_skills": {"seconds": 300.0, "tokens": 5000}})
+    data = why.analyze(tmp_path)
+    time = next(x for x in data["why"] if x["measure"] == "time")
+    assert time["delta"] == 200 and time["delta"] == time["phases_delta"] + time["unattributed"]
+    assert "outside the tool actions" in "\n".join(why.why_lines(data))
+
+
+def test_skill_text_advice_uses_the_text_estimate_not_the_turn_context(tmp_path):
+    big_turn = 200_000  # the whole context of the turn that read a one-line skill
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [("cat /root/.agents/skills/x/SKILL.md", 0, "# one line"), EXPLORE, RUN_OK])
+    data = why.analyze(tmp_path)
+    data["arms"]["with_skills"]["phases"]["read skills"]["tokens"] = big_turn
+    assert "skill text is a large share of tokens" not in [x["title"] for x in why.suggest(data)]
 
 
 def test_an_error_the_baseline_also_hits_points_at_the_task(tmp_path):
