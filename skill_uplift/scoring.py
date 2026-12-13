@@ -288,10 +288,13 @@ def _process(record_dir: Path) -> dict | None:
     # The same failures the engine report lists (command_failure_rows uses this selection).
     failed_events = _logic.command_failure_events(run)
     failed = len(failed_events)
-    job_runs = sum(_logic.is_job_run_command(str(e.get("command") or "")) for e in events)
+    def job_run(e: dict) -> bool:
+        return _logic.is_job_run_command(str(e.get("command") or ""), str(e.get("output") or ""))
+
+    job_runs = sum(job_run(e) for e in events)
     # A retry is a failed command that is not a job run, or a job run after the
     # first. A failed job run is already counted by the rerun that follows it.
-    failed_other = sum(not _logic.is_job_run_command(str(e.get("command") or "")) for e in failed_events)
+    failed_other = sum(not job_run(e) for e in failed_events)
     return {
         "commands": int(summary["command_count"]),
         "failed_commands": failed,

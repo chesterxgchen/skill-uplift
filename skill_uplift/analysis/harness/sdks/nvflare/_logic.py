@@ -71,6 +71,7 @@ from ...reports._events import (
     inline_code_text,
     is_dependency_install_command,
     job_output_has_failure_marker,
+    job_output_has_failure_status,
     job_output_succeeded,
     missing_python_module_name,
     parse_event_timestamp,
@@ -1786,13 +1787,35 @@ def recovered_by_later_successful_job(event: dict[str, Any], events: list[dict[s
     return False
 
 
+# Lines NVFLARE's simulator prints in every run, whatever the job.
+_SIMULATOR_RAN = re.compile(r"\bEnd the Simulator run\b|/simulate_job\b")
+
+
 def _is_help_or_export(command: str) -> bool:
     return "--help" in command or _is_job_export_command(command)
 
 
-def is_job_run_command(command: str) -> bool:
-    """A command that actually runs the job: a job or simulation entry point, not --help, not export-only."""
-    return is_simulation_or_job_command(command) and not _is_help_or_export(command)
+def is_job_run_command(command: str, output: str = "") -> bool:
+    """A command that actually runs the job, as the engine recognizes one (a job or
+    simulation entry point, an `nvflare simulator` call, a simulator wrapper, or a
+    Python script whose output shows a job run), and is not --help or export-only."""
+    runs = (
+        is_simulation_or_job_command(command)
+        or invokes_nvflare_simulator(command, output)
+        or is_nvflare_simulator_wrapper_command(command)
+        # A Python script with any other name that ran an NVFLARE job, as its
+        # output shows (finished, or a terminal job failure).
+        or (
+            bool(python_script_name(command))
+            and (
+                job_output_succeeded(output)
+                or job_output_has_failure_status(output)
+                or job_output_has_failure_marker(output)
+                or bool(_SIMULATOR_RAN.search(output))
+            )
+        )
+    )
+    return runs and not _is_help_or_export(command)
 
 
 def last_successful_job_event(run: dict[str, Any]) -> dict[str, Any] | None:
