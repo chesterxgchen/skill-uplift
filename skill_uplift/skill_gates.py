@@ -33,8 +33,8 @@ RESULT_FILE = "skill_gates.json"
 SKILLEVALUATOR_VERSION = "1.4.0"
 PARALLEL = 4
 TIMEOUT_SECONDS = 600  # one skill's scan
-BUILD_TIMEOUT_SECONDS = 1200
-INSPECT_TIMEOUT_SECONDS = 60  # the image build
+BUILD_TIMEOUT_SECONDS = 1200  # the image build
+INSPECT_TIMEOUT_SECONDS = 60  # checking whether the image exists
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
 SCHEMA = 3
