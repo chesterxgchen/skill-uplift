@@ -2,9 +2,18 @@
 # Harbor injects into the agent's skills folder differ.
 FROM python:3.12-slim
 
+# nodejs, npm and ripgrep are what Harbor's agent setup (e.g. Codex) would
+# otherwise apt-get install in every trial container; Harbor skips packages that
+# are already present, so they are installed once here, in the cached image.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates procps git \
+    && apt-get install -y --no-install-recommends curl ca-certificates procps git nodejs npm ripgrep \
     && rm -rf /var/lib/apt/lists/*
+
+# The Codex CLI, so Codex trials skip Harbor's per-trial install (nvm, Node,
+# npm; about two minutes each). Harbor accepts any installed version when none
+# is pinned and records it as the agent version. The version is whatever npm
+# had when this layer was built; it changes only when the image is rebuilt.
+RUN npm install -g @openai/codex && codex --version
 
 # Placed here when the run's task is generated: sdk/ holds the SDK wheels and
 # lock.json; source/ is the task's starting project (the user's job folder).

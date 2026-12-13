@@ -22,9 +22,18 @@ POLICY_CACHE_FILES = ("cloud-config-bundle-cache.json", "cloud-requirements-cach
 
 
 class Codex(HarborCodex):
-    # Setup installs nodejs, npm and the Codex CLI in every trial container.
-    # Harbor's 360s default is too tight when several trials install at once.
+    # The task images ship the Codex CLI, so setup is normally skipped. When an
+    # image lacks it, setup installs nodejs, npm and Codex in every trial
+    # container, and Harbor's 360s default is too tight for several at once.
     DEFAULT_SETUP_TIMEOUT_SEC = 900.0
+
+    def parse_version(self, stdout: str) -> str:
+        # `codex --version` can print a warning line first (e.g. "failed to clean
+        # up stale arg0 temp dirs" in a container); take the codex-cli line.
+        for line in stdout.splitlines():
+            if line.strip().startswith("codex-cli"):
+                return line.strip().removeprefix("codex-cli").strip()
+        return super().parse_version(stdout)
 
     async def run(self, instruction, environment, context):
         host_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
