@@ -906,3 +906,10 @@ def test_privacy_counts_only_configs_deployed_at_every_site(fedstats, tmp_path, 
     assert fedstats.privacy_protection(False, [result])["score"] == 1
     # A result outside that simulation cannot borrow its filters.
     assert fedstats.privacy_protection(False, [str(tmp_path / "results" / "stats.json")])["score"] == 0
+
+
+def test_only_site_inputs_count_as_data_changes(fedstats, monkeypatch):
+    monkeypatch.setattr(fedstats, "DATA_DIR", fedstats.WORKSPACE / "source")  # data folder = project root
+    delta = {"created": ["source/summary.csv", "source/client.py", "source/site-1/extra.csv"], "modified": [], "deleted": []}
+    assert fedstats.input_changes(delta, "tabular") == ["source/site-1/extra.csv"]
+    assert fedstats.input_changes(delta, "image") == []
