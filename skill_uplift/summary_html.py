@@ -157,32 +157,38 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
     agents = ", ".join(sorted({t["agent"] for t in tasks}))
     weights = tasks[0]["weights"] if tasks else {}
 
-    def overall_mean(arm, key):
-        return _mean(t["arms"][arm][key] for t in tasks)
+    def paired(key: str) -> tuple:
+        """Baseline and skills means over the same tasks: those measured in both
+        arms, so a task with n/a in one arm never shifts only the other average.
+        A zero token count is a missing measurement, not a value."""
+        def ok(value):
+            return value is not None and (key != "tokens" or value > 0)
 
-    def pass_all(arm):
-        trials = sum(t["arms"][arm]["trials"] for t in tasks)
-        passed = sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks)
-        return passed / trials if trials else None
+        both = [t for t in tasks if ok(t["arms"]["baseline"][key]) and ok(t["arms"]["with_skills"][key])]
+        return (
+            _mean(t["arms"]["baseline"][key] for t in both),
+            _mean(t["arms"]["with_skills"][key] for t in both),
+        )
 
-    # Tokens: only tasks measured in both arms, so a missing measurement is n/a, never 0.
-    measured = [t for t in tasks if t["arms"]["baseline"]["tokens"] and t["arms"]["with_skills"]["tokens"]]
-    tb = _mean(t["arms"]["baseline"]["tokens"] for t in measured)
-    tk = _mean(t["arms"]["with_skills"]["tokens"] for t in measured)
+    def pass_rates() -> tuple:
+        """Pass rate over all trials of the tasks that ran both arms."""
+        both = [t for t in tasks if t["arms"]["baseline"]["trials"] and t["arms"]["with_skills"]["trials"]]
+
+        def rate(arm):
+            trials = sum(t["arms"][arm]["trials"] for t in both)
+            passed = sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in both)
+            return passed / trials if trials else None
+
+        return rate("baseline"), rate("with_skills")
+
     tiles = "".join(
         [
-            _tile("Pass rate", pass_all("baseline"), pass_all("with_skills"), "pct", "pct"),
-            _tile("Outcome", overall_mean("baseline", "outcome"), overall_mean("with_skills", "outcome"), "num", "score"),
-            _tile(
-                "Skill quality",
-                overall_mean("baseline", "skill_quality"),
-                overall_mean("with_skills", "skill_quality"),
-                "num",
-                "score",
-            ),
-            _tile("Overall", overall_mean("baseline", "overall"), overall_mean("with_skills", "overall"), "num", "score"),
-            _tile("Tokens per task", tb, tk, "int", "rel", True),
-            _tile("Retries per trial", overall_mean("baseline", "retries"), overall_mean("with_skills", "retries"), "cnt", "cnt", True),
+            _tile("Pass rate", *pass_rates(), "pct", "pct"),
+            _tile("Outcome", *paired("outcome"), "num", "score"),
+            _tile("Skill quality", *paired("skill_quality"), "num", "score"),
+            _tile("Overall", *paired("overall"), "num", "score"),
+            _tile("Tokens per task", *paired("tokens"), "int", "rel", True),
+            _tile("Retries per trial", *paired("retries"), "cnt", "cnt", True),
         ]
     )
     attention = _attention(tasks)
@@ -263,7 +269,8 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
 
 <div class="tiles">{tiles}</div>
 <p class="note">Large numbers show the with-skills arm; the badge is the change from baseline
-(green better, red worse; for time, tokens, commands and retries lower is better).</p>
+(green better, red worse; for time, tokens, commands and retries lower is better). Each headline compares
+the same tasks in both arms: those measured in both.</p>
 
 <h2>Needs attention</h2>
 {attention_html}
