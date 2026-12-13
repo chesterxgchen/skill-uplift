@@ -11,8 +11,9 @@
 #   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
 #                          nop = run nothing; oracle = run the task's solution/solve.sh
 #   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
-#   --judge claude|none    who grades the code quality of every trial (default: none = deterministic
-#                          metrics). A fixed judge, separate from --agent, so runs of different agents
+#   --judge claude|none    who grades the code quality of every trial of a claude or codex run
+#                          (default: none = deterministic metrics; nop and oracle runs, which have
+#                          no agent-written code to compare, always use the metrics). A fixed judge, separate from --agent, so runs of different agents
 #                          are graded on the same scale; it gets the task prompt and the trials' code,
 #                          and runs with no tools or host file access (Codex cannot, so it is not offered)
 #   --attempts N           attempts per arm (default: 3; 1 for nop and oracle, which have no
@@ -186,7 +187,9 @@ if [[ "$AGENT" != "nop" ]]; then
 fi
 
 # Optional blind code review by the --judge (docs/design.md, "Graded scores").
-if [[ "$JUDGE" != "none" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
+if [[ "$JUDGE" != "none" && ( "$AGENT" == "nop" || "$AGENT" == "oracle" ) ]]; then
+  echo "--judge $JUDGE ignored for --agent $AGENT (no agent-written code); code quality uses deterministic metrics" >&2
+elif [[ "$JUDGE" != "none" ]]; then
   echo "Judging generated code with $JUDGE (blind, all trials together)..."
   (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --judge "$JUDGE") \
     || echo "Code review failed; code quality uses deterministic metrics" >&2
