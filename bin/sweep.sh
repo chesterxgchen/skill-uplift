@@ -180,7 +180,7 @@ if [[ ${#new_runs[@]} -eq 0 ]]; then
 fi
 summary_ok=1
 (cd "$ROOT" && uv run --quiet python -m skill_uplift summary "${new_runs[@]}" --out "$OUT") || summary_ok=0
-echo "Summary: $OUT (total elapsed $(elapsed))"
+echo "Summary: $OUT and ${OUT%.*}.html (total elapsed $(elapsed))"
 # Results that exist are always written; the exit status still says whether
 # every task finished (xargs ran the rest after any failure).
 if [[ $tasks_ok -eq 0 || $summary_ok -eq 0 ]]; then

@@ -139,9 +139,16 @@ def main() -> None:
         from skill_uplift import summary
 
         runs = args.run_dirs or summary.find_runs(args.jobs_dir, commit=args.commit, agent=args.agent)
-        text = summary.render(runs)
+        tasks = summary.collect(runs)
+        text = summary.render(runs, tasks)
         if args.out:
             args.out.write_text(text)
+            if tasks:
+                from skill_uplift.summary_html import render_html
+
+                page = args.out.with_suffix(".html")
+                page.write_text(render_html(tasks, page.parent.resolve()))
+                print(f"HTML summary: {page}")
         print(text)
         if text.startswith("No runs"):
             raise SystemExit(1)
