@@ -72,17 +72,39 @@ repeat on every SDK revision, agent, and model.
 
 ## How it works
 
+**One task** (`bin/run.sh`):
+
 ```mermaid
 flowchart LR
   IN["<b>Your input</b><br/>prompt + starting project<br/>(task folder or pair)"] --> GEN
   SDK["<b>SDK plugin</b><br/>build recipe · task template<br/>report labels"] --> GEN
-  GEN["Generate this run's task<br/>jobs/{run}/task/"] --> B
-  GEN --> W
+  GEN["Generate this run's task<br/>jobs/{run}/task/ + skills/"] --> G
+  G["Skill gates<br/>SkillEvaluator Tier-1<br/>(before the trials; reported, not scored)"] --> B
+  G --> W
   B["baseline<br/>agent alone"] --> VB["verifier checks<br/>the real result"]
   W["with_skills<br/>agent + SDK skills"] --> VW["verifier checks<br/>the real result"]
   VB --> R["jobs/{run}/report.md<br/>side-by-side comparison"]
   VW --> R
+  G --> R
 ```
+
+**Several tasks against one SDK build** (`bin/sweep.sh`):
+
+```mermaid
+flowchart LR
+  P["Prepare the SDK once<br/>wheel + skills, cached"] --> SG["Skill gates once<br/>sweeps/{sweep}/skill_gates.json"]
+  SG --> T1["bin/run.sh task 1<br/>(one-task flow above)"]
+  SG --> T2["bin/run.sh task 2"]
+  SG --> TN["bin/run.sh task N"]
+  T1 --> J["jobs/{run}/report.md<br/>one per task"]
+  T2 --> J
+  TN --> J
+  J --> S["sweeps/{sweep}/summary<br/>.md · .html · .json"]
+```
+
+Tasks run `--parallel` at a time (default 2), each exactly as in the one-task
+flow, except that a task takes its skill gates from the sweep's single scan
+instead of scanning. The summary combines every run into one table and HTML page.
 
 Both arms use the same image, SDK build, prompt, project, agent, and model.
 Web search follows the SDK source the run prepared (`source.type` in

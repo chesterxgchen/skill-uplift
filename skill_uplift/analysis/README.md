@@ -51,6 +51,10 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
   only as name characters, and skips dot folders (Codex's built-in
   `skills/.system`), so a web URL's query or citation markup is not read as
   part of the name.
+- `reports/metrics_report.html_report` uses the sweep summary's look (palette,
+  type, dark hero, numbered sections, light and dark themes) and recolors the
+  embedded comparison chart with CSS; wide tables scroll inside their panel at
+  phone width. The markup and the report's content are unchanged.
 - `config/agents/harbor.yaml` and `agents.registry.get_agent_adapter`: any agent
   without its own supported profile (opencode, pi, and the pending hermes and
   openclaw entries) gets this generic profile under its own name, in every
