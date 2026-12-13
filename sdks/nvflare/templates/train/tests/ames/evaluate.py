@@ -44,6 +44,19 @@ def _state_dict(path: Path) -> dict:
     return {k[len(prefix):]: v for k, v in tensors.items() if k.startswith(prefix)}
 
 
+def saved_vocab(size: int, roots) -> dict | None:
+    """A vocab.json under any of `roots` whose size matches the model's embedding."""
+    for root in roots:
+        for path in sorted(Path(root).rglob("vocab*.json")):
+            try:
+                vocab = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(vocab, dict) and len(vocab) == size and all(isinstance(v, int) for v in vocab.values()):
+                return vocab
+    return None
+
+
 def auroc(labels, scores) -> float:
     """Rank AUROC with ties averaged (the PyTorch project's own definition)."""
     import numpy as np
@@ -70,7 +83,11 @@ def main() -> None:
     num_filters = weights["convs.0.weight"].shape[0]
     vocab = build_vocab(pd.read_csv(source / "data" / "train.csv")["smiles"].astype(str))
     if len(vocab) != vocab_size:
-        raise ValueError(f"model vocabulary has {vocab_size} entries, the project's has {len(vocab)}")
+        # The job built its own vocabulary (e.g. over every split it read): use the
+        # vocab.json the run saved, if one matches the model.
+        vocab = saved_vocab(vocab_size, [source, *model_path.parents[:6]])
+        if vocab is None:
+            raise ValueError(f"model vocabulary has {vocab_size} entries; the project's does not match and no saved vocab.json does")
     model = SmilesCNN(vocab_size=vocab_size, embed_dim=embed_dim, num_filters=num_filters, dropout=0.0)
     model.load_state_dict(weights)
     model.eval()

@@ -71,7 +71,9 @@ def outcome(t: TrialEvidence) -> TrialScore:
     score.gates_passed = True
     value, score.dropped, missing = _combine(score.parts)
     score.outcome = value
-    score.reasons = [f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("reason") and p.get("score") != 1]
+    score.reasons = [
+        f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("applies", True) and p.get("reason") and p.get("score") != 1
+    ]
     score.outcome_reason = "; ".join(missing) if missing else ""
     return score
 
@@ -79,14 +81,41 @@ def outcome(t: TrialEvidence) -> TrialScore:
 # --- deterministic code metrics ---------------------------------------------------------
 
 
+CODE_SUFFIXES = {".py", ".sh", ".json", ".yaml", ".yml", ".toml", ".cfg", ".ipynb"}
+# Run output the agent left in the project (simulation workspaces, exported job
+# copies, logs, data): not code the agent wrote.
+OUTPUT_PARTS = {
+    "outputs", "output", "workspace", "workspaces", "simulation", "simulate_job", "results",
+    "runs", "logs", "lightning_logs", "data", "__pycache__", ".ipynb_checkpoints", "jobs_export",
+}
+MAX_CODE_FILE_BYTES = 100_000
+
+
 def created_files(t: TrialEvidence) -> list[Path]:
-    """Files the agent created or changed, as copied into the verifier evidence."""
+    """Code and configuration the agent created or changed, as copied into the
+    verifier evidence: run output, data and duplicate copies are left out."""
     if not t.trial_dir:
         return []
     root = t.trial_dir / "verifier" / "evidence" / "workspace"
     delta = (t.checks or {}).get("workspace_delta", {})
     rels = list(delta.get("created", [])) + list(delta.get("modified", []))
-    return [root / rel for rel in rels if (root / rel).is_file()]
+    files, seen = [], set()
+    for rel in sorted(rels, key=lambda r: (len(Path(r).parts), r)):
+        path = root / rel
+        parts = {part.lower() for part in Path(rel).parts[:-1]}
+        if path.suffix not in CODE_SUFFIXES or parts & OUTPUT_PARTS or any(p.startswith("app_") for p in parts):
+            continue
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_CODE_FILE_BYTES:
+                continue
+            content = path.read_bytes()
+        except OSError:
+            continue
+        if content in seen:
+            continue
+        seen.add(content)
+        files.append(path)
+    return files
 
 
 def _complexity(func: ast.AST) -> int:
@@ -121,9 +150,9 @@ def code_metrics(files: list[Path]) -> dict:
 
 def _relative(value, benchmark, qualified: bool, what: str) -> tuple[float, str]:
     if not qualified:
-        return 0.0, f"{what}: outcome gate failed"
+        return 0.0, "outcome gate failed"
     if not value or value <= 0:
-        return 0.0, f"{what}: not measured"
+        return 0.0, "not measured"
     return round(min(1.0, benchmark / value), 3), ""
 
 
@@ -208,7 +237,11 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
         s.overall_parts = parts
         if missing:
             s.reasons.append("overall n/a: " + "; ".join(missing))
-        s.reasons += [f"{n}: {p['reason']}" for n, p in parts.items() if n != "outcome" and p.get("reason") and p.get("score", 1) != 1]
+        s.reasons += [
+            f"{n}: {p['reason']}"
+            for n, p in parts.items()
+            if n != "outcome" and p.get("applies", True) and p.get("reason") and p.get("score", 1) != 1
+        ]
         s.dropped = sorted(set(s.dropped) | set(dropped))
 
     return {
