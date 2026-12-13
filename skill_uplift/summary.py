@@ -66,11 +66,15 @@ def render(run_dirs: list[Path]) -> str:
             f"| {task} | {trials[0].agent} "
             f"| {_rate(base, 'reward')} | {_rate(skill, 'reward')} | {_delta(_pass_rate(base, 'reward'), _pass_rate(skill, 'reward'), 'pct')} "
             f"| {_fmt(m[('baseline', 'outcome')])} | {_fmt(m[('with_skills', 'outcome')])} "
+            f"| {_fmt(m[('baseline', 'skill_quality')])} | {_fmt(m[('with_skills', 'skill_quality')])} "
             f"| {_fmt(m[('baseline', 'overall')])} | {_fmt(m[('with_skills', 'overall')])} "
             f"| {_fmt(base['agent_seconds'], 'sec')} | {_fmt(skill['agent_seconds'], 'sec')} "
             f"| {_delta(base['agent_seconds'], skill['agent_seconds'], 'sec')} "
+            f"| {_fmt(m[('baseline', 'commands')], 'cnt')} | {_fmt(m[('with_skills', 'commands')], 'cnt')} "
+            f"| {_fmt(m[('baseline', 'retries')], 'cnt')} | {_fmt(m[('with_skills', 'retries')], 'cnt')} "
             f"| {_delta(base['input_tokens'], skill['input_tokens'], 'int')} "
             f"| {_delta(base['cost_usd'], skill['cost_usd'], 'usd')} "
+            f"| {m[('baseline', 'source_modified')]}/{base['trials']} | {m[('with_skills', 'source_modified')]}/{skill['trials']} "
             f"| {failures} | {run_dir.name} |"
         )
         # Effectiveness gaps: with-skills checks that did not pass in every trial.
@@ -89,14 +93,18 @@ def render(run_dirs: list[Path]) -> str:
         "",
         f"- SDK commit(s): {', '.join(sorted(commits))}",
         "- Effectiveness: trials that passed every check, baseline vs with skills.",
-        "- Outcome and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); n/a when a required part is unmeasured.",
-        "- Efficiency: average agent time per trial, and the with-skills change in input tokens and cost.",
+        "- Outcome (result accuracy), skill quality and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); n/a when a required part is unmeasured.",
+        "- Skill quality: time, tokens, commands and retries against the best trial that passed every gate. A good result reached through many retries still means unclear skills.",
+        "- Efficiency: average agent time, commands and retries per trial (a retry is a failed command or a job run after the first), and the with-skills change in input tokens and cost.",
+        "- Source modified: trials that edited the user's project (a note, not a score change).",
         "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
         "",
         "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Outcome (baseline) | Outcome (skills) "
+        "| Skill quality (baseline) | Skill quality (skills) "
         "| Overall (baseline) | Overall (skills) | Time (baseline) | Time (skills) "
-        "| Time change | Input tokens change | Cost change | Failures | Run |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Time change | Commands (baseline) | Commands (skills) | Retries (baseline) | Retries (skills) "
+        "| Input tokens change | Cost change | Source modified (baseline) | Source modified (skills) | Failures | Run |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         *rows,
     ]
     if gaps:

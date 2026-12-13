@@ -659,15 +659,13 @@ def _job_folders(created: list[str]) -> list[str]:
 
 
 
-# Graded outcome: editing the user's project costs a fixed 0.1 in both arms
+# Edits to the user's project are a note in the graded record, not a score change
 # (docs/design.md, "Graded scores"); reward.json keeps source_unmodified pass/fail.
-SOURCE_EDIT_DEDUCTION = 0.1
 
 
 def source_edits(delta: dict) -> dict:
     changed = list(delta["modified"]) + list(delta["deleted"])
     return {
-        "deduction": SOURCE_EDIT_DEDUCTION if changed else 0.0,
         "files": changed,
         "reason": ("modified project files: " + ", ".join(changed)) if changed else "",
     }

@@ -16,11 +16,16 @@ from pathlib import Path
 from skill_uplift.adapters.bench import _unlinked_path
 from skill_uplift.loaders.harbor import TrialEvidence, read_bytes_no_follow
 
-SCORING_VERSION = "graded-3"
-OVERALL_WEIGHTS = {"outcome": 0.60, "code_quality": 0.15, "time": 0.10, "tokens": 0.10, "layout": 0.05}
+SCORING_VERSION = "graded-4"
+OVERALL_WEIGHTS = {
+    "outcome": 0.50, "code_quality": 0.15, "layout": 0.05,
+    "time": 0.075, "tokens": 0.075, "commands": 0.075, "retries": 0.075,
+}
+# Skill quality: how directly the agent reached the result. A correct result
+# reached through many commands or retries still means the skills were unclear.
+SKILL_QUALITY_PARTS = ("time", "tokens", "commands", "retries")
 CODE_REVIEW_FILE = "code_review.json"
 MODEL_QUALITY_FILE = "model_quality.json"  # written by model_eval.py
-SOURCE_EDIT_DEDUCTION = 0.1  # fixed here, whatever the trial reports
 # Base classes whose custom subclass replaces a built-in NVFLARE component. (A
 # Statistics subclass is the task's own data adapter, so it is not listed.)
 FRAMEWORK_BASES = {"Controller", "ModelController", "Executor", "Aggregator", "ModelAggregator"}
@@ -35,6 +40,9 @@ class TrialScore:
     gates_passed: bool = False
     parts: dict = field(default_factory=dict)  # name -> {"score", "weight", "reason"}
     overall: float | None = None
+    skill_quality: float | None = None
+    source_modified: bool = False  # a note, never a score change
+    process: dict = field(default_factory=dict)  # commands, failed_commands, job_runs, retries
     overall_parts: dict = field(default_factory=dict)
     dropped: list = field(default_factory=list)
     reasons: list = field(default_factory=list)
@@ -108,7 +116,7 @@ def apply_spec(graded: dict, spec: dict, host_quality: dict | None, rewards: dic
     return {
         "gates": gates,
         "parts": parts,
-        "source_edits": {"deduction": SOURCE_EDIT_DEDUCTION if files else 0.0, "files": files, "reason": str(edits.get("reason", ""))[:500]},
+        "source_edits": {"files": files, "reason": str(edits.get("reason", ""))[:500]},
         **({"layout": {"score": _clamp(layout.get("score")) or 0.0, "reason": str(layout.get("reason", ""))[:500]}} if layout else {}),
         "spec_applied": True,
     }
@@ -145,14 +153,14 @@ def outcome(
         score.outcome, score.outcome_reason = 0.0, "gate failed: " + ", ".join(failed)
         return score
     if legacy_source_failure:
-        score.outcome_reason = "re-run needed: verified before project edits became a deduction (graded-3)"
+        score.outcome_reason = "re-run needed: verified before project edits stopped gating the outcome (graded-3)"
         return score
     score.gates_passed = True
     value, score.dropped, missing = _combine(score.parts)
     edits = graded.get("source_edits") or {}
-    if value is not None and edits.get("deduction"):
-        value = round(max(0.0, value - SOURCE_EDIT_DEDUCTION), 3)
-        score.reasons.append(f"source modified (-{edits['deduction']}): {edits.get('reason', '')}")
+    if edits.get("files"):
+        score.source_modified = True
+        score.reasons.append("note: source modified: " + ", ".join(edits["files"][:5]))
     score.outcome = value
     score.reasons += [
         f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("applies", True) and p.get("reason") and p.get("score") != 1
@@ -261,6 +269,42 @@ def _deterministic_code(metrics: dict, bench: dict) -> float:
     return round(sum(ratios) / len(ratios) * (0.5 if metrics["framework_subclasses"] else 1.0), 3)
 
 
+def _process(record_dir: Path) -> dict | None:
+    """Commands and retries of one trial, from the bench engine's own record and
+    its command-failure analysis (the counts the engine report shows)."""
+    from skill_uplift.analysis.harness.reports._events import agent_command_events
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    summary = json.loads((record_dir / "run_summary.json").read_text())
+    events_path = record_dir / "agent_events.jsonl"
+    if summary.get("command_count") is None or not events_path.is_file():
+        return None
+    run = {"agent_events_text": events_path.read_text(errors="replace")}
+    failed = len(_logic.command_failure_rows(run))
+    job_runs = sum(_logic.is_simulation_or_job_command(str(e.get("command") or "")) for e in agent_command_events(run))
+    # A retry is a failed command, or a job run after the first one.
+    return {
+        "commands": int(summary["command_count"]),
+        "failed_commands": failed,
+        "job_runs": job_runs,
+        "retries": failed + max(0, job_runs - 1),
+    }
+
+
+def process_counts(run_dir: Path) -> dict:
+    """Trial name -> its process counts, for every trial the bench engine recorded."""
+    counts = {}
+    for source in (run_dir / "bench" / "records").glob("**/harbor_source.json"):
+        try:
+            trial = Path(json.loads(source.read_text())["trial_dir"]).name
+            found = _process(source.parent)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if found is not None:
+            counts[trial] = found
+    return counts
+
+
 def load_review(run_dir: Path) -> dict:
     path = run_dir / CODE_REVIEW_FILE
     try:
@@ -304,6 +348,7 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     reviewed = review.get("trials", {})
     qualified = [(t, s) for t, s in zip(trials, scores) if s.gates_passed]
     metrics = {t.trial: code_metrics(created_files(t), required_bases(t)) for t in trials}
+    process = process_counts(run_dir) if run_dir else {}
 
     def best(values):
         values = [v for v in values if v and v > 0]
@@ -311,6 +356,10 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
 
     bench_time = best(t.agent_seconds for t, _ in qualified)
     bench_tokens = best(_tokens(t) for t, _ in qualified)
+    bench_commands = best((process.get(t.trial) or {}).get("commands") for t, _ in qualified)
+    # Fewer retries is better; +1 so a run with no retries can be the benchmark.
+    qualified_retries = [process[t.trial]["retries"] for t, _ in qualified if t.trial in process]
+    bench_retries = min(qualified_retries) + 1 if qualified_retries else None
     bench_code = {
         key: best(metrics[t.trial][key] for t, _ in qualified) or 0 for key in ("python_lines", "max_complexity")
     }
@@ -319,9 +368,17 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
         ok = s.gates_passed
         graded = s.graded or {}  # normalized by the host spec (clamped layout, etc.)
         parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
-        for name, value, bench in (("time", t.agent_seconds, bench_time), ("tokens", _tokens(t), bench_tokens)):
+        s.process = process.get(t.trial, {})
+        retries = s.process.get("retries")
+        for name, value, bench in (
+            ("time", t.agent_seconds, bench_time),
+            ("tokens", _tokens(t), bench_tokens),
+            ("commands", s.process.get("commands"), bench_commands),
+            ("retries", None if retries is None else retries + 1, bench_retries),
+        ):
             if bench is None:
-                parts[name] = {"applies": False, "weight": OVERALL_WEIGHTS[name], "reason": "no trial passed the gates"}
+                why = "no trial passed the gates" if not qualified else "not recorded by the bench engine"
+                parts[name] = {"applies": False, "weight": OVERALL_WEIGHTS[name], "reason": why}
             else:
                 v, reason = _relative(value, bench, ok, name)
                 parts[name] = {"score": v, "weight": OVERALL_WEIGHTS[name], "reason": reason}
@@ -354,6 +411,7 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
             parts["layout"] = {"applies": False, "weight": OVERALL_WEIGHTS["layout"], "reason": "verifier wrote no layout"}
         s.overall, dropped, missing = _combine(parts)
         s.overall_parts = parts
+        s.skill_quality, _, _ = _combine({n: parts[n] for n in SKILL_QUALITY_PARTS})
         if missing:
             s.reasons.append("overall n/a: " + "; ".join(missing))
         s.reasons += [
@@ -366,6 +424,7 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     return {
         "scoring_version": SCORING_VERSION,
         "weights": OVERALL_WEIGHTS,
+        "skill_quality_parts": SKILL_QUALITY_PARTS,
         "code_review": {k: v for k, v in review.items() if k != "trials"} or None,
         "metrics": metrics,
         "trials": scores,
