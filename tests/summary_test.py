@@ -78,8 +78,17 @@ def test_html_summary_has_overview_and_category_sections(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr(summary, "load_run", lambda _: trials)
     page = render_html(summary.collect([run]), tmp_path)
-    for heading in ("Needs attention", "Overview", "Result accuracy", "Skill quality", "Code quality and layout", "Notes"):
+    for heading in ("Needs attention", "Uplift matrix", "Scores by task", "Exact numbers", "How overall is weighted", "Runs"):
         assert f"<h2>{heading}</h2>" in page
+    for folded in ("Result accuracy", "Skill quality", "Code quality and layout", "Cost, source edits and failures"):
+        assert f"<summary>{folded}</summary>" in page
+    assert "1 of 1</em> trials passed, against 0 of 1 without" in page  # the verdict
+    # Matrix: more tokens with skills (1500 vs 1000) is worse, less time (200s vs 300s) better.
+    assert 'class="cell bad" style="--a:1.00" title="1.5K with skills, 1K baseline"' in page
+    import re
+
+    time_cell = re.search(r'class="cell (\w+)"[^>]*title="200s with skills, 300s baseline"', page)
+    assert time_cell and time_cell.group(1) == "good"
     assert "skills used more tokens than baseline" in page and "<script" not in page
 
 
