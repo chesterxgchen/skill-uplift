@@ -875,10 +875,10 @@ def test_model_quality_without_reference_is_unmeasured_not_zero(train, tmp_path,
     assert train.model_quality(tmp_path)["score"] is None
 
 
-def test_any_source_edit_costs_a_fixed_deduction(train):
-    assert train.source_edits({"modified": [], "deleted": []})["deduction"] == 0
-    assert train.source_edits({"modified": ["source/README.md"], "deleted": []})["deduction"] == 0.1
-    assert train.source_edits({"modified": ["source/train.py"], "deleted": ["source/a.md"]})["deduction"] == 0.1
+def test_source_edits_name_the_files_without_a_deduction(train):
+    assert train.source_edits({"modified": [], "deleted": []})["files"] == []
+    edits = train.source_edits({"modified": ["source/train.py"], "deleted": ["source/a.md"]})
+    assert edits["files"] == ["source/train.py", "source/a.md"] and "deduction" not in edits
 
 
 def _privacy_config(path: Path, protected: bool) -> Path:

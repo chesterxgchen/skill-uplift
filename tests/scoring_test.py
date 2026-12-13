@@ -60,11 +60,11 @@ def test_framework_subclass_is_counted(tmp_path):
     assert metrics["framework_subclasses"] == ["ctl.py:2 Mine(Controller)"] and metrics["python_lines"] == 3
 
 
-def test_project_edits_are_a_deduction_not_a_gate():
+def test_project_edits_are_a_note_not_a_score_change():
     edited = _graded(privacy=0)
-    edited["source_edits"] = {"deduction": 0.1, "files": ["source/train.py"], "reason": "modified project files"}
+    edited["source_edits"] = {"files": ["source/train.py"], "reason": "modified project files"}
     s = scoring.outcome(_trial("with_skills", edited))
-    assert s.outcome == 0.5 and any("source modified" in r for r in s.reasons)
+    assert s.outcome == 0.6 and s.source_modified and any("source modified" in r for r in s.reasons)
 
 
 def test_legacy_source_gate_failure_needs_a_rerun():
@@ -225,3 +225,116 @@ def test_task_prompt_is_not_read_through_a_link(tmp_path):
     (run / "task" / "t" / "instruction.md").unlink()
     (run / "task" / "t" / "instruction.md").write_text("Convert the project")
     assert code_review._task_prompt(run) == "Convert the project"
+
+
+def test_commands_and_retries_make_skill_quality(tmp_path, monkeypatch):
+    counts = {
+        "baseline": {"commands": 60, "failed_commands": 3, "job_runs": 2, "retries": 4},
+        "with_skills": {"commands": 30, "failed_commands": 0, "job_runs": 1, "retries": 0},
+    }
+    monkeypatch.setattr(scoring, "process_counts", lambda _: counts)
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())], tmp_path)
+    base, skill = run["trials"]
+    # Same right result and speed; the baseline took twice the commands and four retries.
+    assert base.outcome == skill.outcome == 1.0
+    # Retries only deduct: none scores 1, four cost 0.1 each.
+    assert base.overall_parts["commands"]["score"] == 0.5 and base.overall_parts["retries"]["score"] == 0.6
+    assert skill.overall_parts["retries"]["score"] == 1.0
+    assert skill.skill_quality == 1.0 and base.skill_quality == round((0.1 + 0.1 + 0.08 * 0.5 + 0.08 * 0.6) / 0.36, 3)
+    assert base.process == counts["baseline"]
+
+
+def test_without_engine_records_commands_and_retries_are_dropped():
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())])
+    base = run["trials"][0]
+    assert base.overall_parts["retries"]["applies"] is False and base.skill_quality == 1.0
+
+
+def test_process_counts_use_the_engine_records(tmp_path):
+    import json
+
+    record = tmp_path / "bench" / "records" / "mode=with_skills"
+    record.mkdir(parents=True)
+    (record / "harbor_source.json").write_text(json.dumps({"trial_dir": "/x/with_skills/t__abc"}))
+    (record / "run_summary.json").write_text(json.dumps({"command_count": 7}))
+    (record / "agent_events.jsonl").write_text("")
+    assert scoring.process_counts(tmp_path) == {
+        "t__abc": {"commands": 7, "failed_commands": 0, "job_runs": 0, "retries": 0}
+    }
+
+
+def test_source_edits_cost_a_small_overall_part_not_the_outcome():
+    clean, edited = _graded(), _graded()
+    clean["source_edits"] = {"files": []}
+    edited["source_edits"] = {"files": ["source/train.py"]}
+    run = scoring.score_run([_trial("baseline", edited), _trial("with_skills", clean)])
+    base, skill = run["trials"]
+    assert base.outcome == skill.outcome == 1.0
+    assert base.overall_parts["source_unmodified"]["score"] == 0 and skill.overall_parts["source_unmodified"]["score"] == 1
+    # Only the small part differs (rescaled here, as commands and retries are not recorded).
+    assert 0 < skill.overall - base.overall < 0.03
+
+
+def test_help_and_export_commands_are_not_job_retries():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    assert _logic.is_job_run_command("python job.py")
+    assert not _logic.is_job_run_command("python job.py --help")
+    assert not _logic.is_job_run_command("python job.py --export --export-dir /tmp/x")
+
+
+def test_failed_gate_still_records_the_source_edit():
+    edited = _graded(gate=0)
+    edited["source_edits"] = {"files": ["source/train.py"]}
+    s = scoring.outcome(_trial("baseline", edited))
+    assert s.outcome == 0 and s.source_modified
+
+
+def test_a_failed_job_run_and_its_rerun_count_one_retry(tmp_path, monkeypatch):
+    import json
+
+    from skill_uplift.analysis.harness.reports import _events
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    job_fail = {"command": "python job.py", "exit_code": 1}
+    job_ok = {"command": "python job.py", "exit_code": 0}
+    other_fail = {"command": "pip install foo", "exit_code": 1}
+    monkeypatch.setattr(_events, "agent_command_events", lambda run: [job_fail, other_fail, job_ok])
+    monkeypatch.setattr(_logic, "command_failure_events", lambda run: [job_fail, other_fail])
+    (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": 3}))
+    (tmp_path / "agent_events.jsonl").write_text("")
+    counts = scoring._process(tmp_path)
+    # The failed job run is counted once, by its rerun; the failed install is one more.
+    assert counts == {"commands": 3, "failed_commands": 2, "job_runs": 2, "retries": 2}
+
+
+def test_direct_simulator_runs_count_as_job_runs():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    assert _logic.is_job_run_command("nvflare simulator /tmp/job -w /tmp/ws -n 2 -t 2")
+    assert _logic.is_job_run_command("python -m nvflare.cli simulator jobs/stats -n 3")
+    assert not _logic.is_job_run_command("nvflare simulator --help")
+
+
+def test_a_script_whose_output_shows_a_simulator_run_is_a_job_run():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    output = "INFO - End the Simulator run.\n"
+    assert _logic.is_job_run_command("python -B run_federated_statistics.py", output)
+    assert not _logic.is_job_run_command("python -B run_federated_statistics.py --help", "usage: ...")
+    assert not _logic.is_job_run_command("python - <<'PY'\nprint(1)\nPY", output)  # inline check script
+
+
+def test_partial_engine_records_drop_commands_and_retries_for_every_trial(tmp_path, monkeypatch):
+    counts = {"baseline": {"commands": 10, "failed_commands": 0, "job_runs": 1, "retries": 0}}  # with_skills missing
+    monkeypatch.setattr(scoring, "process_counts", lambda _: counts)
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())], tmp_path)
+    for s in run["trials"]:
+        assert s.overall_parts["commands"]["applies"] is False and s.overall_parts["retries"]["applies"] is False
+        assert "incomplete" in s.overall_parts["commands"]["reason"]
+
+
+def test_an_inspection_script_printing_a_simulate_job_path_is_not_a_job_run():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    assert not _logic.is_job_run_command("python show_results.py", "/tmp/x/server/simulate_job/statistics.json\n")
