@@ -103,6 +103,10 @@ uv tool install "harbor==0.27.0" --python 3.12      # once
 # A task from the catalog
 bin/run.sh tasks/nvflare/convert-pytorch --agent claude --attempts 3
 
+# Same, with a blind Claude review grading each trial's code quality
+# (default --judge none: deterministic code metrics)
+bin/run.sh tasks/nvflare/convert-pytorch --agent codex --judge claude
+
 # Your own prompt and job folder, no task folder needed
 bin/run.sh pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job --agent codex
 ```
@@ -121,6 +125,7 @@ checks that did not always pass):
 bin/sweep.sh --agent codex --ref 8587f97            # default task set; or name tasks
 bin/sweep.sh --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
 bin/sweep.sh --agent codex --ref 8587f97 --diagnose  # also run root-cause diagnostics (optional)
+bin/sweep.sh --agent codex --ref 8587f97 --judge claude  # code quality by a blind Claude review (optional)
 ```
 
 The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
@@ -184,10 +189,13 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 
 ## Options
 
+For `bin/run.sh`; `bin/sweep.sh` passes them to every task.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs nothing and `oracle` runs the task's reference solution; both run only the baseline arm, to check the setup) |
 | `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
+| `--judge claude\|none` | `none` | Who grades code quality in the overall score: `none` uses deterministic metrics; `claude` adds a blind review of every trial's code, the same judge whatever `--agent` is. Codex is not offered, because it cannot run without tools. It affects only code quality (weight 0.06 of the overall score), never pass/fail, the outcome or the cost measures. Ignored for `nop` and `oracle` |
 | `--attempts N` | 3 (1 for `nop`, `oracle`) | Attempts per arm. One attempt is too noisy to compare arms |
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
 | `--concurrent N` | 2 | Trials run at the same time per arm |
@@ -217,7 +225,8 @@ StatisticsPrivacyFilter on statistics results"). See
 
 Code quality in the overall score comes from deterministic metrics (lines,
 branching complexity, custom framework subclasses) unless a blind agent review
-is recorded. The review is opt-in because it sends the task prompt and every
+is recorded. The judge decides only this part (weight 0.06): checks, the outcome,
+time, tokens, commands and retries are measured, not judged. The review is opt-in because it sends the task prompt and every
 trial's code to the judge: add `--judge claude` to `bin/run.sh` or
 `bin/sweep.sh` (the judge is separate from `--agent`, so every agent is graded
 on the same scale), or run it on a finished run. Claude runs it
