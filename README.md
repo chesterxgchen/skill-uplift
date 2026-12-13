@@ -128,7 +128,7 @@ bin/sweep.sh --agent codex --ref 8587f97 --diagnose  # also run root-cause diagn
 bin/sweep.sh --agent codex --ref 8587f97 --judge claude  # code quality by a blind Claude review (optional)
 ```
 
-The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
+The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console), `skill_gates.json` and `skill_gates.log` (the skill gates scan, once before the tasks) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
 earlier runs: `uv run python -m skill_uplift summary --commit 8587f97 --agent codex`.
 
 ## Inputs: where the prompt and the job folder go
@@ -272,9 +272,11 @@ it never changes scores, pass rates or exit codes. Each skill gets a **security*
 secrets, code risk, PII, Unicode smuggling, dependency audit, code integrity) and
 a **quality** verdict (schema, quality score 0-100, script lint, license, harness
 compatibility). The first run builds the gate image (a few minutes). A sweep
-scans its prepared skills once before its tasks, and each run reuses that scan
-(cached per skill content and day). To scan again (for
-example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
+scans its prepared skills once before its tasks (`sweeps/<sweep>/skill_gates.json`),
+and each run copies its results from that scan, errors included, without
+scanning. A standalone run scans before its trials (cached per skill content and
+day). Ctrl-C during a scan stops the run or sweep before any trial. To scan
+again (for example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
 [Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
 
 ## Repository layout
