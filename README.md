@@ -217,7 +217,7 @@ For `bin/run.sh`; `bin/sweep.sh` passes them to every task.
 |---|---|---|
 | `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs nothing and `oracle` runs the task's reference solution; both run only the baseline arm, to check the setup) |
 | `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
-| `--judge claude\|none` | `none` | Who grades code quality in the overall score: `none` uses deterministic metrics; `claude` adds a blind review of every trial's code, the same judge whatever `--agent` is. The same judge also writes suggested fixes for the Why. Codex is not offered, because it cannot run without tools. It affects only code quality (weight 0.06 of the overall score), never pass/fail, the outcome or the cost measures. Ignored for `nop` and `oracle` |
+| `--judge claude\|none` | `none` | Who grades code quality in the overall score: `none` uses deterministic metrics; `claude` adds a blind review of every trial's code, the same judge whatever `--agent` is. Codex is not offered, because it cannot run without tools. It affects only code quality (weight 0.06 of the overall score), never pass/fail, the outcome or the cost measures. Ignored for `nop` and `oracle` |
 | `--attempts N` | 3 (1 for `nop`, `oracle`) | Attempts per arm. One attempt is too noisy to compare arms |
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
 | `--concurrent N` | 2 | Trials run at the same time per arm |
@@ -313,8 +313,9 @@ tokens, commands, retries; time and tokens start from the measured difference
 and say how much the phases leave unattributed),
 the recovery loops with their error class, and **suggested fixes**. Each fix
 names a target (skill, SDK, task or harness) and cites its evidence; gate
-findings join them. The fixes are rule-based, with no model; with `--judge claude`
-(`bin/run.sh` or `report`), a judge model in a sandboxed session adds up to four
+findings join them. The fixes are rule-based, with no model; with an explicit
+`uv run python -m skill_uplift report jobs/<run> --judge claude` (never from
+`bin/run.sh`, whose `--judge` sends only the task prompt and code), a judge model in a sandboxed session adds up to four
 more, each citing evidence and marked "Hypothesis:" when the cause is not
 established (`jobs/<run>/why_judge.json`). The full report's trial table shows a
 bar per trial of its commands by phase. Suggestions are text only:

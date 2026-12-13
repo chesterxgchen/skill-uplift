@@ -609,19 +609,22 @@ its environment, or `harness`), a short action, and its evidence.
     its trials points at the task or environment, not the skill. One trial's
     loop is not a pattern.
   - A missing skill file is a skill fix only when that skill cites the exact
-    path and its packaged copy lacks the file. Otherwise it is a failed lookup:
+    path (from the skill folder, or relative to the citing file such as
+    `../assets/job.py`) and its packaged copy lacks the file. Otherwise it is a failed lookup:
     a guessed path, or a shipped file read from the wrong place.
   - Tied to a measure that got worse: validation that adds five or more
     commands (a tradeoff, not a defect); skill text at 25% or more of
-    with-skills tokens, from the skill-text estimate of commands that read only
-    skill files (never the whole context of the turn that read it); exploration
+    with-skills tokens, from the skill-text and carry-over estimates, both over
+    commands that read only skill files (never the whole context of the turn that read it); exploration
     not reduced; installs added.
 - **Skill gates.** Tier-1 gives a `suggestion` with almost every finding
   (security and quality, no model). `skill_gates.json` keeps it, the reports
   show a short form, and critical and high findings join the suggested fixes
   with target `skill`.
-- **Optional model suggestions** with `--judge claude` (`report` or
-  `bin/run.sh`). The judge gets why.json, the task prompt and the run's skill
+- **Optional model suggestions** only with an explicit `report --judge claude`
+  (`bin/run.sh --judge` keeps to its blind code review, which sends only the
+  task prompt and code; this request also sends skill text and transcript
+  excerpts, so it is asked for separately). The judge gets why.json, the task prompt and the run's skill
   files with line numbers, through the code review's sandboxed command (no
   tools, no host settings), and follows SkillEvaluator's rules: each
   suggestion cites evidence; one whose cause is not established starts with
