@@ -214,7 +214,38 @@ def render(run_dir: Path) -> str:
             f"| {plugin.describe_trial(t.checks)} | {t.exception or ''} |"
         )
     lines += _graded_section(graded)
+    lines += gates_section(run_dir)
     return "\n".join(lines) + "\n"
+
+
+def gates_section(run_dir: Path) -> list[str]:
+    """SkillEvaluator Tier-1 on the skills this run injected: reported, never scored."""
+    from skill_uplift import skill_gates
+
+    data = skill_gates.load(run_dir)
+    lines = ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
+    if data is None:
+        return lines + ["Not run for this run (`uv run python -m skill_uplift skill-gates RUN_DIR`)."]
+    bad = skill_gates.failed(data)
+    lines.append(
+        f"SkillEvaluator {data.get('version')}, static checks with no LLM, on the {len(data['skills'])} skills this run "
+        "injected. A failed gate never changes the scores above. "
+        + (f"**{len(bad)} skill(s) did not pass.**" if bad else "All passed.")
+    )
+    lines += ["", "| Skill | Status | Critical | High | Medium | Failed checks |", "|---|---|---:|---:|---:|---|"]
+    for skill in data["skills"]:
+        counts = skill.get("severity_counts") or {}
+        lines.append(
+            f"| {skill['name']} | {skill['status']} | {counts.get('critical', 0)} | {counts.get('high', 0)} "
+            f"| {counts.get('medium', 0)} | {', '.join(skill.get('failed_checks') or []) or skill_gates.short_reason(skill)} |"
+        )
+    findings = [(s["name"], f) for s in data["skills"] for f in s.get("top_findings") or [] if f["severity"] in ("critical", "high")]
+    if findings:
+        lines += ["", "Critical and high findings:", ""]
+        for name, f in findings:
+            where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
+            lines.append(f"- **{name}** ({f['severity']}) {f['check']}: {f['message']} (`{where}`)")
+    return lines
 
 
 def _part(p: dict) -> str:

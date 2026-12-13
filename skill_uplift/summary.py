@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from skill_uplift import skill_gates
 from skill_uplift.loaders.harbor import load_run
 from skill_uplift.plugins import load_plugin
 from skill_uplift.report import _delta, _fmt, graded_means, score_keys, summarize
@@ -104,6 +105,8 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "commit": str(lock.get("source", {}).get("commit", ""))[:12] or "unknown",
                 "arms": arms,
                 "weights": graded["weights"],
+                # SkillEvaluator Tier-1 on the run's skills (None when not run).
+                "gates": skill_gates.load(run_dir),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
                 "gaps": [
                     f"{plugin.label(k)} {_rate(skill, k)}"
@@ -113,6 +116,18 @@ def collect(run_dirs: list[Path]) -> list[dict]:
             }
         )
     return tasks
+
+
+def gate_sets(tasks: list[dict]) -> list[dict]:
+    """Distinct skill-gate results across the runs (one per skills content;
+    every task of a sweep normally shares one)."""
+    seen, out = set(), []
+    for t in tasks:
+        gates = t.get("gates")
+        if gates and gates.get("skills_digest") not in seen:
+            seen.add(gates.get("skills_digest"))
+            out.append(gates)
+    return out
 
 
 def to_json(tasks: list[dict]) -> str:
@@ -174,4 +189,15 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
     if gaps:
         lines += ["", "## With-skills checks that did not always pass", "", *gaps]
+    lines += ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
+    sets = gate_sets(tasks)
+    if not sets:
+        lines.append("Not run for these runs.")
+    for gates in sets:
+        bad = skill_gates.failed(gates)
+        lines.append(
+            f"SkillEvaluator {gates.get('version')}, static checks with no LLM, on {len(gates['skills'])} skills; "
+            "reported, never scored. " + (f"**{len(bad)} did not pass:**" if bad else "All passed.")
+        )
+        lines += [f"- {skill_gates.describe(s)}" for s in bad]
     return "\n".join(lines) + "\n"

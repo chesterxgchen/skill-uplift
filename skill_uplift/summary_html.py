@@ -145,6 +145,19 @@ h2 { font:650 17px/1.3 -apple-system, "Segoe UI", sans-serif; margin:0; letter-s
 .axis span:nth-child(2) { display:flex; justify-content:space-between; }
 .legend { display:flex; gap:16px; font-size:11.5px; color:var(--muted); margin:0 0 10px; flex-wrap:wrap; }
 .legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:-1px; }
+/* skill gates */
+.gates { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:10px; }
+.gate { padding:11px 13px; min-width:0; border-left:3px solid var(--good); }
+.gate.fail { border-left-color:var(--bad); } .gate.other { border-left-color:var(--warn); }
+.gate .top { display:flex; justify-content:space-between; gap:8px; align-items:center; }
+.gate .n { font-weight:650; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pill { font:700 10px/1.8 ui-monospace, Menlo, monospace; padding:0 7px; border-radius:4px; text-transform:uppercase;
+  letter-spacing:.06em; }
+.pill.pass { color:var(--good); background:var(--good-bg); } .pill.fail { color:var(--bad); background:var(--bad-bg); }
+.pill.other { color:var(--warn); background:var(--warn-bg); }
+.sev { display:flex; gap:10px; margin-top:6px; font:11.5px ui-monospace, Menlo, monospace; color:var(--muted); }
+.sev b { color:var(--fg); }
+.gate .why { margin-top:6px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
 /* attention */
 .attn { display:grid; gap:8px; }
 .flag { display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:start; background:var(--card);
@@ -441,6 +454,44 @@ def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[
     return head, "".join(bits)
 
 
+
+def _gates(tasks: list[dict]) -> str:
+    """SkillEvaluator Tier-1 per skill: status, finding counts, the first high finding."""
+    from skill_uplift import skill_gates
+    from skill_uplift.summary import gate_sets
+
+    sets = gate_sets(tasks)
+    if not sets:
+        return '<p class="note">Not run for these runs.</p>'
+    parts = []
+    for gates in sets:
+        cards = []
+        for skill in gates["skills"]:
+            status = skill.get("status", "error")
+            kind = "pass" if status == "passed" else ("fail" if status == "failed" else "other")
+            counts = skill.get("severity_counts") or {}
+            sev = "".join(f"<span>{k[0].upper()} <b>{counts.get(k, 0)}</b></span>" for k in ("critical", "high", "medium"))
+            top = next((f for f in skill.get("top_findings") or [] if f.get("severity") in ("critical", "high")), None)
+            if top:
+                where = f"{top['file']}:{top['line']}" if top.get("line") else top.get("file", "")
+                why = f"{top['check']}: {top['message']} ({where})"
+            else:
+                why = ", ".join(skill.get("failed_checks") or []) or skill_gates.short_reason(skill)
+            full = skill.get("reason") or why
+            cards.append(
+                f'<div class="card gate {"" if kind == "pass" else kind}"><div class="top"><span class="n" title="{_e(skill["name"])}">'
+                f'{_e(skill["name"])}</span><span class="pill {kind}">{_e(status)}</span></div>'
+                f'<div class="sev">{sev}</div>' + (f'<div class="why" title="{_e(full)}">{_e(why[:160])}</div>' if why and kind != "pass" else "") + "</div>"
+            )
+        bad = sum(1 for sk in gates["skills"] if sk.get("status") != "passed")
+        parts.append(
+            f'<p class="note">SkillEvaluator {_e(gates.get("version"))}, static checks with no LLM, on {len(gates["skills"])} '
+            f'skills. {bad} did not pass. Reported, never scored. C/H/M: critical, high and medium findings.</p>'
+            f'<div class="gates">{"".join(cards)}</div>'
+        )
+    return "".join(parts)
+
+
 def _attention(tasks: list[dict]) -> list[str]:
     items = []
     for t in tasks:
@@ -462,6 +513,12 @@ def _attention(tasks: list[dict]) -> list[str]:
         failures = b["failures"] + k["failures"]
         if failures:
             items.append(f"<b>{name}</b>: {failures} agent or infrastructure failure(s)")
+    from skill_uplift.summary import gate_sets
+
+    for gates in gate_sets(tasks):
+        for skill in gates["skills"]:
+            if skill.get("status") != "passed":
+                items.append(f"<b>{_e(skill['name'])}</b>: skill gate {_e(skill.get('status'))} (SkillEvaluator Tier-1)")
     return items
 
 
@@ -590,20 +647,23 @@ time, tokens, commands and retries lower is better). Each headline compares the 
 <section><div class="sh"><span class="idx">01</span><h2>Needs attention</h2></div>
 {attention_html}</section>
 
-<section><div class="sh"><span class="idx">02</span><h2>Uplift matrix</h2></div>
+<section><div class="sh"><span class="idx">02</span><h2>Skill gates</h2></div>
+{_gates(tasks)}</section>
+
+<section><div class="sh"><span class="idx">03</span><h2>Uplift matrix</h2></div>
 <p class="note">Every task against every measure at a glance. Result: did it work. Process: how directly the agent got
 there (skill quality combines time, tokens, commands and retries). Code: the judge's review or code metrics, and file
 layout. The tint grows with the size of the change.</p>
 {_matrix(tasks)}</section>
 
-<section><div class="sh"><span class="idx">03</span><h2>Scores by task</h2></div>
+<section><div class="sh"><span class="idx">04</span><h2>Scores by task</h2></div>
 <div class="legend"><span><i style="background:var(--base)"></i>Baseline</span>
 <span><i style="background:var(--skill)"></i>With skills</span>
 <span><i style="background:var(--good);border-radius:2px"></i>gain</span>
 <span><i style="background:var(--bad);border-radius:2px"></i>loss</span></div>
 {_dumbbells(tasks)}</section>
 
-<section><div class="sh"><span class="idx">04</span><h2>Exact numbers</h2></div>
+<section><div class="sh"><span class="idx">05</span><h2>Exact numbers</h2></div>
 <p class="note">The same measures as tables, baseline, skills and change side by side.</p>
 <details class="more"><summary>Result accuracy</summary>
 <p class="note">Pass: trials that passed every check. Outcome: the graded result (0-1): the task's gates, then its
@@ -623,11 +683,11 @@ without a judge). Layout: standard file names and places.</p>
 score.</p>
 {notes}</details></section>
 
-<section><div class="sh"><span class="idx">05</span><h2>How overall is weighted</h2></div>
+<section><div class="sh"><span class="idx">06</span><h2>How overall is weighted</h2></div>
 <p class="note">docs/design.md, "Graded scores". Skill quality combines time, tokens, commands and retries in the same ratio.</p>
 {_weights(weights)}</section>
 
-<section><div class="sh"><span class="idx">06</span><h2>Runs</h2></div>
+<section><div class="sh"><span class="idx">07</span><h2>Runs</h2></div>
 <div class="card scroll"><table class="t"><thead><tr><th class="l">Task</th><th class="l">Agent</th><th class="l">Run</th>
 <th class="l">Reports</th></tr></thead><tbody>{run_rows}</tbody></table></div></section>
 </main>

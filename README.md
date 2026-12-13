@@ -262,6 +262,17 @@ re-score an older run, copy the new `model_eval/` into its `task/` folder and
 run `evaluate-models`, then `report`.
 Use `harbor view jobs/` to browse trials and agent conversations.
 
+**Skill gates.** Every run also checks the skills it injects with
+[SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier-1 (static
+checks: security, secrets, PII, license, quality and more; no LLM, no API key),
+pinned at 1.4.0 in a container, while the trials run. Results go to
+`jobs/<run>/skill_gates.json`, a Skill gates section in `report.md`, and the
+sweep summary's Skill gates and Needs attention sections. A failed gate warns;
+it never changes scores, pass rates or exit codes. The first run builds the gate
+image (a few minutes); scans are cached per skills content and day. To rerun:
+`uv run python -m skill_uplift skill-gates jobs/<run>`. See
+[Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
+
 ## Repository layout
 
 The repository keeps three things apart: the tool, what you ask it to run, and
@@ -279,6 +290,7 @@ sdks/<name>/          tool: one plugin per SDK
   plugin.py             report labels and per-trial summaries
 bin/                  run.sh, prepare-sdk.sh, diagnose.sh, credential discovery
 docker/investigator/  sandbox image for diagnostics
+docker/skill-gates/   SkillEvaluator Tier-1 image for skill gates
 
 tasks/<sdk>/<task>/   inputs: the task catalog (read only during runs)
 tests/                unit tests

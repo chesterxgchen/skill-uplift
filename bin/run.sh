@@ -161,6 +161,12 @@ if [[ "$(json_get sdk_source)" != "release" && ( "$AGENT" == "claude" || "$AGENT
   agent_args+=(--ak disable_web_search=true)
 fi
 
+# Skill gates (SkillEvaluator Tier-1, keyless, cached per skills content) run in
+# the background while the trials run; the report waits for them. A failed gate
+# is reported, never scored (docs/design.md, "Skill gates").
+(cd "$ROOT" && uv run --quiet python -m skill_uplift skill-gates "$RUN_DIR") >"$RUN_DIR/skill_gates.log" 2>&1 &
+GATES_PID=$!
+
 common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 
 if [[ "$AGENT" == "claude" ]]; then refresh_claude_oauth_if_needed; fi
@@ -194,6 +200,8 @@ elif [[ "$JUDGE" != "none" ]]; then
   (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --judge "$JUDGE") \
     || echo "Code review failed; code quality uses deterministic metrics" >&2
 fi
+if wait "$GATES_PID"; then grep -E '^Skill gates:' "$RUN_DIR/skill_gates.log" || true
+else echo "Skill gates failed to run (see $RUN_DIR/skill_gates.log); the report shows them as not run" >&2; fi
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
 
 # Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
