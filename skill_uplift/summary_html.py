@@ -300,7 +300,8 @@ def _cell(base, skill, kind: str, lower: bool, scale) -> str:
         return f'<td><div class="cell na"><span class="v">{_e(shown)}</span><span class="f">{_e(_short(base, kind))}</span></div></td>'
     diff = skill - base
     if scale is None:  # relative change for counts, time and cost: 50% is a large change
-        size = abs(diff) / base / 0.5 if base else 0.0
+        # From zero the relative change is undefined: any measured change is large.
+        size = abs(diff) / base / 0.5 if base else (1.0 if diff else 0.0)
     else:
         size = abs(diff) / scale
     better = diff < 0 if lower else diff > 0
@@ -405,6 +406,8 @@ def _board(pass_b, pass_s) -> str:
 
 def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[str, str]:
     """A one-line answer from the numbers, and the supporting figures."""
+    # The same tasks as the pass-rate board: those that ran both arms.
+    tasks = [t for t in tasks if t["arms"]["baseline"]["trials"] and t["arms"]["with_skills"]["trials"]]
     trials = {arm: sum(t["arms"][arm]["trials"] for t in tasks) for arm in ARMS}
     passed = {
         arm: sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks) for arm in ARMS
