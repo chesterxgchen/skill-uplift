@@ -273,26 +273,35 @@ that contradicts its own contract:
 | Task | Gates | Graded parts (weight) |
 |---|---|---|
 | Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site; source unmodified | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
-| Federated statistics, image | Job generated; statistics found in any layout; count, failure count and pixel-intensity histogram correct per site; source unmodified | Correct statistics (0.6); privacy protection (0.4) |
+| Federated statistics, image | Job generated; statistics found in any layout; count and pixel-intensity histogram correct per site; source unmodified (failure count stays informational, as the task prompt does not require it) | Correct statistics (0.6); privacy protection (0.4) |
 | ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed; source unmodified | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
-*When a part does not apply* (the task has no validation metric, or no
-reference yet), it is dropped and the remaining parts' weights are rescaled to
-sum to 1, keeping their ratio; the report names the dropped part. The same rule
-applies to the overall score's parts.
+*When a part does not apply* because the task does not require it (declared
+in the task, as for train-only's model quality), it is dropped and the
+remaining parts' weights are rescaled to sum to 1, keeping their ratio; the
+report names the dropped part. A part the task requires is never dropped: if
+it cannot be measured for a reason outside the trial (for example the task's
+oracle reference has not been recorded yet), the graded outcome score is
+*unavailable* for that run, shown as "n/a" with the reason, rather than
+rescaled to a score the trial never earned. Gates and their pass/fail results
+are still reported. The overall score follows the same rules.
 
 *Model quality* is measured by the verifier, not read from what the agent's
 code reports: the agent's code may log a metric under the same name at a
 different stage (for example the incoming global model before local training,
 or a client's model after it). The task supplies an evaluation script
-(`tests/evaluate.py`) that loads a global model and evaluates it on the task's
-held-out validation split. The verifier runs it on the final global model
+(`tests/evaluate.py`) that loads a global model and evaluates it on a held-out
+split that only the verifier has: it ships with the verifier under `tests/`,
+never in the project the agent sees, so it cannot have influenced training or
+tuning. (Data the project already carries, such as a labelled validation set,
+may be used by the agent and is not a fair test.) The verifier runs it on the final global model
 saved by the same completed simulation the other checks used (the persistor's
 output in that simulation's server workspace). The reference is the same
-evaluation of the oracle run's final global model (`solution/solve.sh`),
-stored in the task folder with its metric name and direction. Within a
+evaluation, on the same verifier-only split, of the oracle run's final global
+model (`solution/solve.sh`), stored in the task folder with its metric name
+and direction. Within a
 tolerance of the reference (2% of its value, at least 0.01) the part scores 1;
 it falls linearly to 0 at four tolerances short. A trial whose simulation
 saved no loadable global model scores 0 on the part, with the reason.
