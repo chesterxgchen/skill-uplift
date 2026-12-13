@@ -338,3 +338,12 @@ def test_an_inspection_script_printing_a_simulate_job_path_is_not_a_job_run():
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
     assert not _logic.is_job_run_command("python show_results.py", "/tmp/x/server/simulate_job/statistics.json\n")
+
+
+def test_unmeasurable_model_leaves_the_outcome_unmeasured_with_the_reason():
+    # evaluate.py exit 4 (a vocabulary fixed in code and never saved): model
+    # quality stays required, so the outcome is n/a (never 0, never 1) with the cause.
+    na = {"score": None, "reason": "model not measurable: the job saved no vocab.json"}
+    s = scoring.outcome(_trial_with({"gates": {"job_generated": 1, "simulation_completed": 1}, "parts": {}}), na, True, _train_spec())
+    assert s.outcome is None
+    assert "model not measurable" in s.outcome_reason

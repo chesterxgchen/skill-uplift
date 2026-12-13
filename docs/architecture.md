@@ -352,7 +352,19 @@ Harbor, or SDK installation), re-creatable with
 | Report | Where | What |
 |---|---|---|
 | Summary | `jobs/{run}/report.md` | Verifier scores per arm, time, tokens, cost, one line per trial |
-| Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (charts), `reports/scenario_report.md` (aggregates, winner policy) |
+| Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (an All Trials section, then charts), `reports/scenario_report.md` (aggregates, winner policy) |
+
+The engine's own analysis compares one trial per arm (repeat 01). The
+metrics report therefore opens with an All Trials section
+(`skill_uplift/trial_report.py`) covering every trial. For each trial it shows
+the verifier verdict, failed checks (with edited files), graded scores, time,
+tokens, cost, commands and retries. It also gives the reasons a trial failed or
+lost points: agent errors, the outcome reason, the parts that cost points, and
+unrecovered failed commands. Pass totals and arm averages for graded scores,
+commands and retries use the short report's rules, so the two reports agree.
+Time, tokens and cost average only the trials that recorded them. If the
+section cannot be built, it is left out and the rest of the report is still
+written.
 
 The full report is produced for every run whose trials have a Harbor
 trajectory, for any agent: Claude Code and Codex use their own profiles, and
@@ -447,7 +459,7 @@ spec and report plugin currently live in
 ### Agent-driven diagnostics
 
 `bin/diagnose.sh RUN` runs agent-skills-bench's two agent steps on the result
-root; with `SKILL_UPLIFT_DIAGNOSTICS=1`, `bin/run.sh` starts it in the background
+root; with `SKILL_UPLIFT_DIAGNOSTICS=1` (or `bin/sweep.sh --diagnose` for every task in a sweep), `bin/run.sh` starts it in the background
 after a Claude or Codex run. It is opt-in because an investigator agent reads
 evidence written by the agent under test, with the investigator's API key.
 Each trial is investigated with its own peer (attempt k of each arm) and has its

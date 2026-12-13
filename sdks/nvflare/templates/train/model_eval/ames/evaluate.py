@@ -102,6 +102,10 @@ def auroc(labels, scores) -> float:
     return float((ranks[labels == 1].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
 
 
+class NotMeasurable(Exception):
+    """The checkpoint is fine but cannot be scored here (exit 4: part is n/a)."""
+
+
 def main() -> None:
     model_path = Path(sys.argv[1])
     source = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -116,7 +120,12 @@ def main() -> None:
         # The job built its own vocabulary (e.g. over every split it read).
         vocab = saved_vocab(vocab_size, [p for p in (source, *model_path.parents[:6]) if p])
         if vocab is None:
-            raise ValueError(f"model vocabulary has {vocab_size} entries; the project's does not match and no saved vocab.json does")
+            # A vocabulary fixed in the job's code (e.g. every printable
+            # character) and never saved: the token mapping is unknown, so the
+            # model cannot be scored; that says nothing about its quality.
+            raise NotMeasurable(
+                f"model vocabulary has {vocab_size} entries, not the project's, and the job saved no vocab.json"
+            )
     model = smiles_cnn(vocab_size, embed_dim, num_filters)
     model.load_state_dict(weights)
     model.eval()
@@ -132,6 +141,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except NotMeasurable as exc:
+        print(f"{exc}", file=sys.stderr)
+        sys.exit(4)
     except Exception as exc:  # noqa: BLE001 - the verifier records the reason
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(1)

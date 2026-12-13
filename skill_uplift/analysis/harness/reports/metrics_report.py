@@ -782,43 +782,255 @@ def markdown_report(
     return "\n".join(lines) + "\n"
 
 
+_HTML_CSS = """
+:root { --bg:#f4f6f8; --card:#fff; --fg:#17202a; --muted:#5b6672; --line:#e1e6eb; --head:#f1f4f7; --zebra:#fafbfc;
+  --accent:#2f6fd6; --good:#1b7f48; --good-bg:#e2f4ea; --warn:#a86200; --warn-bg:#fff4e0; --bad:#b23a2a; --bad-bg:#fbe5e1;
+  --chip:#eef2f6; --hero-a:#1d3b66; --hero-b:#2f6fd6; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1419; --card:#171e26; --fg:#e4e9ef; --muted:#9aa6b2; --line:#28323d;
+  --head:#1c2530; --zebra:#19212a; --accent:#6ea2f5; --good:#6fd39a; --good-bg:#16301f; --warn:#f0b35a; --warn-bg:#33270f;
+  --bad:#f39a8a; --bad-bg:#3a1f1b; --chip:#222c37; --hero-a:#13263f; --hero-b:#1f4d93; color-scheme:dark; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+.hero { background:linear-gradient(120deg, var(--hero-a), var(--hero-b)); color:#fff; }
+.wrap { max-width:1200px; margin:0 auto; padding:0 max(16px, env(safe-area-inset-left, 0px)); }
+.hero .wrap { padding-top:24px; padding-bottom:24px; }
+.hero h1 { margin:0 0 6px; font-size:26px; }
+.hero code { font-size:12px; opacity:.85; overflow-wrap:anywhere; }
+.pills { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.pill { display:inline-block; border-radius:999px; padding:2px 10px; font-size:12px; font-weight:600; }
+.hero .pill { background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.25); color:#fff; }
+.s-pass { background:var(--good-bg); color:var(--good); } .s-warn { background:var(--warn-bg); color:var(--warn); }
+.s-fail { background:var(--bad-bg); color:var(--bad); }
+.state { margin:16px 0 0; padding:10px 14px; border-radius:10px; background:var(--warn-bg); color:var(--warn); font-weight:600; }
+h2 { font-size:18px; margin:32px 0 10px; padding-left:10px; border-left:3px solid var(--accent); }
+.note { color:var(--muted); font-size:13px; margin:0 0 10px; max-width:80ch; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(380px, 1fr)); gap:16px; margin-top:20px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; min-width:0; }
+.card h3 { margin:0; font-size:16px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+.facts { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px 16px; margin:14px 0; }
+.facts div { min-width:0; } .facts dt { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
+.facts dd { margin:0; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.row { display:grid; grid-template-columns:130px 1fr; gap:4px 12px; padding:6px 0; border-top:1px solid var(--line); font-size:13px; }
+.row > span:first-child { color:var(--muted); }
+.chips { display:flex; flex-wrap:wrap; gap:4px; }
+.chip { background:var(--chip); border-radius:6px; padding:1px 7px; font-size:12px; }
+details summary { cursor:pointer; color:var(--accent); font-size:12px; }
+.cause { margin-top:10px; padding:10px 12px; border-radius:8px; background:var(--zebra); border:1px solid var(--line);
+  font-size:13px; overflow-wrap:anywhere; }
+.cause b { display:block; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin-bottom:2px; }
+.panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 18px; overflow-x:auto; }
+.panel h3 { font-size:14px; margin:12px 0 6px; } .panel h3:first-child { margin-top:0; }
+table { border-collapse:collapse; width:100%; font-size:13px; }
+th, td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+th { background:var(--head); color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.05em; white-space:nowrap; }
+td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+tbody tr:nth-child(even) td { background:var(--zebra); }
+td code, li code, p code { background:var(--chip); border-radius:4px; padding:0 4px; font-size:12px; overflow-wrap:anywhere; }
+td:first-child code { white-space:nowrap; overflow-wrap:normal; }
+.timing { display:grid; grid-template-columns:150px 1fr 60px; gap:6px 12px; align-items:center; font-size:13px; }
+.stack { display:flex; height:14px; border-radius:7px; overflow:hidden; background:var(--chip); }
+.stack span { height:100%; }
+.tlegend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--muted); margin-top:10px; }
+.tlegend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+.chart-wrap { margin-top:8px; }
+tr.why td { background:var(--card) !important; border-top:none; padding-top:0; color:var(--muted); font-size:12px; }
+tr.why ul { margin:0; padding-left:18px; }
+table.trials tbody tr:nth-child(even) td { background:transparent; }
+"""
+
+_PHASE_COLORS = {
+    "setup_elapsed_seconds": "#9aa4af",
+    "agent_elapsed_seconds": "#2f6fd6",
+    "post_process_elapsed_seconds": "#e0a23a",
+    "report_elapsed_seconds": "#7a5bd1",
+}
+
+
+def _human_count(value: Any) -> str:
+    """2322312.0 -> 2.32M; small numbers as integers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fmt(value)
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(value) >= size:
+            return f"{value / size:.3g}{suffix}"
+    return f"{value:.0f}" if float(value).is_integer() else f"{value:.2f}"
+
+
+def _status_class(status: str) -> str:
+    text = status.lower()
+    if text.startswith("passed") and "recovered" not in text:
+        return "s-pass"
+    if text.startswith("passed") or "review" in text:
+        return "s-warn"
+    return "s-fail"
+
+
+def _inline_md(text: str) -> str:
+    """Escape, then render `code` spans and keep <br> breaks."""
+    out = html.escape(text).replace("&lt;br&gt;", "<br>")
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
+
+
+def _md_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+
+
+def _markdown_html(text: str) -> str:
+    """The small markdown subset these report sections use: ### headings,
+    bullets, pipe tables and paragraphs."""
+    out, table, bullets = [], [], []
+
+    def flush():
+        if bullets:
+            out.append("<ul>" + "".join(f"<li>{_inline_md(b)}</li>" for b in bullets) + "</ul>")
+            bullets.clear()
+        if table:
+            head, *body = [_md_cells(r) for r in table if not re.fullmatch(r"\|?[\s:|-]+\|?", r.strip())]
+            numeric = [all(re.fullmatch(r"-?[\d.,]+", c or "x") for c in col) for col in zip(*body)] if body else []
+            def cls(i):
+                return ' class="n"' if i < len(numeric) and numeric[i] else ""
+            rows = "".join("<tr>" + "".join(f"<td{cls(i)}>{_inline_md(c)}</td>" for i, c in enumerate(r)) + "</tr>" for r in body)
+            out.append("<table><thead><tr>" + "".join(f"<th{cls(i)}>{_inline_md(c)}</th>" for i, c in enumerate(head))
+                       + f"</tr></thead><tbody>{rows}</tbody></table>")
+            table.clear()
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            if bullets:
+                flush()
+            table.append(stripped)
+            continue
+        if table:
+            flush()
+        if stripped.startswith("- "):
+            bullets.append(stripped[2:])
+        elif stripped.startswith("#"):
+            flush()
+            out.append(f"<h3>{_inline_md(stripped.lstrip('#').strip())}</h3>")
+        elif stripped:
+            flush()
+            out.append(f"<p>{_inline_md(stripped)}</p>")
+    flush()
+    return "".join(out)
+
+
+def _chips(text: str, fold_after: int = 4) -> str:
+    items = [part.strip() for part in re.split(r";\s*", text or "") if part.strip()]
+    if not items or items in (["none"], ["NA"], ["not enabled"]):
+        return f'<span class="note" style="margin:0">{html.escape(text or "none")}</span>'
+    chips = [f'<span class="chip">{html.escape(i)}</span>' for i in items]
+    if len(chips) <= fold_after:
+        return '<div class="chips">' + "".join(chips) + "</div>"
+    return (
+        '<div class="chips">' + "".join(chips[:fold_after]) + "</div>"
+        f'<details><summary>{len(chips) - fold_after} more</summary><div class="chips">'
+        + "".join(chips[fold_after:]) + "</div></details>"
+    )
+
+
+def _cause_html(text: str) -> str:
+    """The root cause, full width; a long one shows its first clause and folds the rest."""
+    if not text or text == "NA":
+        return ""
+    head, sep, rest = text.partition("; ")
+    if len(text) <= 220 or not sep:
+        return f'<div class="cause"><b>Root cause</b>{_inline_md(text)}</div>'
+    return (
+        f'<div class="cause"><b>Root cause</b>{_inline_md(head)}'
+        f"<details><summary>Full analysis</summary>{_inline_md(rest)}</details></div>"
+    )
+
+
+def _run_card(row: dict[str, Any], run: RunEvidence, status: str, cause: str) -> str:
+    run_summary = row["summary"]
+    activity = row.get("activity") or {}
+    facts = (
+        ("Agent", fmt(run.agent)),
+        ("Model", fmt(run.agent_model)),
+        ("Host", run_host_os_display(run)),
+        ("Elapsed", f"{_human_count(run_summary.get('elapsed_seconds'))}s"),
+        ("Tokens", _human_count(run_summary.get("token_count"))),
+        ("Commands", _human_count(activity.get("command_count"))),
+    )
+    fact_html = "".join(f"<div><dt>{k}</dt><dd>{html.escape(v)}</dd></div>" for k, v in facts)
+    skills = (
+        ("Skills available", _run_skill_available_display(run)),
+        ("Skills inspected", _run_skill_inspection_display(run)),
+        ("Skills used", _run_skill_display(run)),
+        ("Shared refs read", _run_shared_skill_display(run)),
+    )
+    skill_html = "".join(f'<div class="row"><span>{k}</span>{_chips(v)}</div>' for k, v in skills)
+    return (
+        f'<section class="card"><h3>{html.escape(row["label"])}'
+        f'<span class="pill {_status_class(status)}">{html.escape(status)}</span></h3>'
+        f'<dl class="facts">{fact_html}</dl>{skill_html}{_cause_html(cause)}</section>'
+    )
+
+
+def _phase_timing_bars(summary: dict[str, Any]) -> str:
+    rows = _phase_timing_rows(summary)
+    if not rows:
+        return ""
+    top = max((p.get("container_elapsed_seconds") or 0) for _, p in rows) or 1
+    body = []
+    for label, phases in rows:
+        segments = "".join(
+            f'<span style="width:{(phases.get(key) or 0) / top * 100:.1f}%;background:{color}" '
+            f'title="{html.escape(dict(PHASE_TIMING_COLUMNS)[key])} {fmt(phases.get(key))}s"></span>'
+            for key, color in _PHASE_COLORS.items()
+        )
+        body.append(
+            f"<span>{html.escape(label)}</span><div class=\"stack\">{segments}</div>"
+            f'<span class="n">{html.escape(fmt(phases.get("container_elapsed_seconds")))}s</span>'
+        )
+    legend = "".join(
+        f'<span><i style="background:{color}"></i>{html.escape(dict(PHASE_TIMING_COLUMNS)[key])}</span>'
+        for key, color in _PHASE_COLORS.items()
+    )
+    headers = "".join(f'<th class="n">{html.escape(label)}</th>' for _key, label in PHASE_TIMING_COLUMNS)
+    table_rows = "".join(
+        f"<tr><td>{html.escape(label)}</td>"
+        + "".join(f'<td class="n">{html.escape(fmt(p.get(key)))}</td>' for key, _ in PHASE_TIMING_COLUMNS)
+        + "</tr>"
+        for label, p in rows
+    )
+    return (
+        "<h2>Phase Timing</h2>"
+        '<p class="note">Pre-agent is the total host/container setup time before the measured agent process starts; '
+        "the setup subcolumns show captured pieces of that total. Seconds.</p>"
+        f'<div class="panel"><div class="timing">{"".join(body)}</div><div class="tlegend">{legend}</div>'
+        f"<details><summary>All phases</summary><table><thead><tr><th>Run</th>{headers}</tr></thead>"
+        f"<tbody>{table_rows}</tbody></table></details></div>"
+    )
+
+
 def html_report(
     summary: dict[str, Any],
     insight_runs: dict[str, RunEvidence] | None = None,
     ctx: ReportContext | None = None,
+    extra_html: str = "",
 ) -> str:
     root = Path(summary["result_root"])
     insight_runs = runs_by_mode_for_insights(root, summary["runs"]) if insight_runs is None else insight_runs
     ctx = ctx if ctx is not None else _insights_context(root, insight_runs)
-    modes = [spec.mode for spec in BENCHMARK_RUNS if spec.mode in insight_runs]
-    rows = []
+    cards, pills = [], []
     for row in summary["runs"]:
         run = insight_runs[row["mode"]]
-        run_summary = row["summary"]
         ev = ctx.evidence.get(row["mode"])
-        rows.append(
-            "<tr>"
-            f"<td>{html.escape(row['label'])}</td>"
-            f"<td>{html.escape(fmt(run.agent))}</td>"
-            f"<td>{html.escape(fmt(run.agent_model))}</td>"
-            f"<td>{html.escape(run_host_os_display(run))}</td>"
-            f"<td>{html.escape(_display_status(run, row['mode'], ctx, ev))}</td>"
-            f"<td>{html.escape(_run_skill_available_display(run))}</td>"
-            f"<td>{html.escape(_run_skill_inspection_display(run))}</td>"
-            f"<td>{html.escape(_run_skill_display(run))}</td>"
-            f"<td>{html.escape(_run_shared_skill_display(run))}</td>"
-            f"<td>{html.escape(fmt(run_summary.get('elapsed_seconds')))}</td>"
-            f"<td>{html.escape(fmt(run_summary.get('token_count')))}</td>"
-            f"<td>{html.escape(_display_analysis(run, row['mode'], ctx, ev))}</td>"
-            "</tr>"
-        )
+        status = _display_status(run, row["mode"], ctx, ev)
+        pills.append(f'<span class="pill">{html.escape(row["label"])}: {html.escape(status)}</span>')
+        cards.append(_run_card(row, run, status, _display_analysis(run, row["mode"], ctx, ev)))
     chart = embedded_bar_chart(insight_runs, ctx)
-    phase_timing_html = _phase_timing_html(summary)
     recovered_issues = _recovered_issues_section(summary, insight_runs, ctx, include_heading=False)
-    recovered_html = f"<h2>Recovered Issues</h2><pre>{html.escape(recovered_issues)}</pre>" if recovered_issues else ""
+    recovered_html = (
+        f'<h2>Recovered Issues</h2><div class="panel">{_markdown_html(recovered_issues)}</div>' if recovered_issues else ""
+    )
     setup_warnings = _dependency_prewarm_warnings_section(summary, include_heading=False)
     setup_warnings_html = (
-        f"<h2>Harness Setup Warnings</h2><pre>{html.escape(setup_warnings)}</pre>" if setup_warnings else ""
+        f'<h2>Harness Setup Warnings</h2><div class="panel">{_markdown_html(setup_warnings)}</div>'
+        if setup_warnings
+        else ""
     )
     report_state = diagnostics_report_state(root)
     report_state_html = ""
@@ -831,38 +1043,49 @@ def html_report(
             "final": "FINAL — automatic diagnostics have been applied.",
             "diagnostics_failed": "DIAGNOSTICS FAILED — inspect diagnostics_status.json.",
         }[report_state]
-        report_state_html = f"<p><strong>Report state: {html.escape(report_state_label)}</strong></p>"
+        report_state_html = f'<p class="state">Report state: {html.escape(report_state_label)}</p>'
     return f"""<!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{html.escape(summary['title'])}</title>
-  <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 32px; color: #1f2933; }}
-    table {{ border-collapse: collapse; width: 100%; margin: 16px 0; table-layout: fixed; }}
-    th, td {{ border: 1px solid #d9e2ec; padding: 8px; text-align: left; overflow-wrap: anywhere; vertical-align: top; }}
-    th {{ background: #f5f7fa; }}
-    .bar-row {{ display: grid; grid-template-columns: 180px 1fr 80px; gap: 12px; align-items: center; margin: 8px 0; }}
-    .bar-track {{ background: #e4e7eb; height: 14px; position: relative; }}
-    .bar-fill {{ display: block; background: #2f80ed; height: 14px; }}
-  </style>
+  <style>{_HTML_CSS}</style>
 </head>
 <body>
-  <h1>{html.escape(summary['title'])}</h1>
-  <p>Result root: <code>{html.escape(summary['result_root'])}</code></p>
+  <header class="hero"><div class="wrap">
+    <h1>{html.escape(summary['title'])}</h1>
+    <code>{html.escape(summary['result_root'])}</code>
+    <div class="pills">{''.join(pills)}</div>
+  </div></header>
+  <main class="wrap">
   {report_state_html}
-  <p>Status: {html.escape(_display_status_summary(insight_runs, modes, ctx))}</p>
-  <table>
-    <thead><tr><th>Run</th><th>Agent</th><th>Model</th><th>Host OS</th><th>Status</th><th>Skills available</th><th>Skills inspected</th><th>Skills applied/used</th><th>Shared refs read</th><th>Elapsed seconds</th><th>Tokens</th><th>Root cause</th></tr></thead>
-    <tbody>{''.join(rows)}</tbody>
-  </table>
-  {phase_timing_html}
+  {extra_html}
+  <h2>Paired analysis (one trial per arm)</h2>
+  <div class="cards">{''.join(cards)}</div>
+  {_phase_timing_bars(summary)}
   {setup_warnings_html}
   {recovered_html}
-  {chart}
+  <div class="panel chart-wrap" style="margin-top:32px">{chart}</div>
+  <p style="height:32px"></p>
+  </main>
 </body>
 </html>
 """
+
+
+def _all_trials(root: Path) -> dict | None:
+    """skill-uplift: every trial of the run that owns this report (RUN/bench), or
+    None outside a skill-uplift run or if it cannot be read."""
+    run_dir = root.parent
+    if not (run_dir / "sdk.lock.json").is_file():
+        return None
+    try:
+        from skill_uplift.trial_report import collect
+
+        return collect(run_dir)
+    except Exception:  # noqa: BLE001 - the engine report must not depend on it
+        return None
 
 
 def write_reports(root: Path, title: str) -> dict[str, Any]:
@@ -878,6 +1101,17 @@ def write_reports(root: Path, title: str) -> dict[str, Any]:
     write_json(root / "metrics_report.json", summary)
     from skill_uplift.runlock import write_report_file  # skill-uplift: regular files, lock-checked
 
-    write_report_file(root / "metrics_report.md", markdown_report(summary, insight_runs, ctx))
-    write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx))
+    trials = _all_trials(root)
+    markdown = markdown_report(summary, insight_runs, ctx)
+    if trials:
+        from skill_uplift.trial_report import markdown as trials_markdown
+
+        markdown = markdown.replace("\n## Runs\n", "\n" + trials_markdown(trials) + "\n\n## Runs\n", 1)
+    write_report_file(root / "metrics_report.md", markdown)
+    extra = ""
+    if trials:
+        from skill_uplift.trial_report import html_section
+
+        extra = html_section(trials)
+    write_report_file(root / "metrics_report.html", html_report(summary, insight_runs, ctx, extra))
     return summary
