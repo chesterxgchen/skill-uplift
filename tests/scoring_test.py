@@ -261,3 +261,15 @@ def test_process_counts_use_the_engine_records(tmp_path):
     assert scoring.process_counts(tmp_path) == {
         "t__abc": {"commands": 7, "failed_commands": 0, "job_runs": 0, "retries": 0}
     }
+
+
+def test_source_edits_cost_a_small_overall_part_not_the_outcome():
+    clean, edited = _graded(), _graded()
+    clean["source_edits"] = {"files": []}
+    edited["source_edits"] = {"files": ["source/train.py"]}
+    run = scoring.score_run([_trial("baseline", edited), _trial("with_skills", clean)])
+    base, skill = run["trials"]
+    assert base.outcome == skill.outcome == 1.0
+    assert base.overall_parts["source_unmodified"]["score"] == 0 and skill.overall_parts["source_unmodified"]["score"] == 1
+    # Only the small part differs (rescaled here, as commands and retries are not recorded).
+    assert 0 < skill.overall - base.overall < 0.03

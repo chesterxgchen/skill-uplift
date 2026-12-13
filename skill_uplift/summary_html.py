@@ -21,6 +21,7 @@ WEIGHT_LABELS = {
     "commands": "Commands",
     "retries": "Retries",
     "code_quality": "Code quality",
+    "source_unmodified": "Source unmodified",
     "layout": "Layout",
 }
 
@@ -287,7 +288,8 @@ without a judge). Layout: standard file names and places.</p>
 {code}
 
 <h2>Notes</h2>
-<p class="note">Source modified is a note, not a score change; "source unmodified" stays a pass/fail check.</p>
+<p class="note">Source modified never changes the outcome; it costs the small "source unmodified" part of the overall
+score, and "source unmodified" stays a pass/fail check.</p>
 {notes}
 
 <h2>Runs</h2>

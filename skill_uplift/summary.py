@@ -159,7 +159,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         "- Outcome (result accuracy), skill quality and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); n/a when a required part is unmeasured.",
         "- Skill quality: time, tokens and commands against the best trial that passed every gate, minus 0.1 per retry (no retries, no deduction). A good result reached through many retries still means unclear skills.",
         "- Efficiency: average agent time, commands, retries (a failed command or a job run after the first) and tokens (input plus output) per trial, and the with-skills change in tokens and cost. Skills that need more tokens than the baseline are flagged below.",
-        "- Source modified: trials that edited the user's project (a note, not a score change).",
+        "- Source modified: trials that edited the user's project. It never changes the outcome; it costs the small source-unmodified part of overall.",
         "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
         "",
         "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Outcome (baseline) | Outcome (skills) "
