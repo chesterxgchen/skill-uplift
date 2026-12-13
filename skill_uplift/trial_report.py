@@ -49,7 +49,8 @@ def collect(run_dir: Path) -> dict | None:
     lock_path = run_dir / "sdk.lock.json"
     lock = json.loads(lock_path.read_text()) if lock_path.is_file() else {}
     plugin = load_plugin(lock.get("sdk"))
-    scores = {s.trial: s for s in score_run(trials, run_dir)["trials"]}
+    graded = score_run(trials, run_dir)
+    scores = {s.trial: s for s in graded["trials"]}
     records = _record_dirs(run_dir)
     rows = []
     for t in trials:
@@ -98,11 +99,18 @@ def collect(run_dir: Path) -> dict | None:
                 "why": why,
             }
         )
+    from skill_uplift.report import graded_means
+
+    means = graded_means(graded)
     arms = {}
     for arm, _ in ARMS:
         items = [r for r in rows if r["arm"] == arm]
         arms[arm] = {"trials": len(items), "passed": sum(r["passed"] for r in items)}
-        for key in ("outcome", "skill_quality", "overall", "seconds", "tokens", "cost", "commands", "retries"):
+        # Graded scores, commands and retries: the short report's own aggregation
+        # (n/a when any trial's value is n/a).
+        for key in ("outcome", "skill_quality", "overall", "commands", "retries"):
+            arms[arm][key] = means[(arm, key)]
+        for key in ("seconds", "tokens", "cost"):
             # Recorded measurements only, as in the short report.
             values = [r[key] for r in items if r[key] is not None]
             arms[arm][key] = sum(values) / len(values) if values else None
