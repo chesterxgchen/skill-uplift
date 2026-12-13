@@ -130,3 +130,24 @@ def test_html_headline_compares_only_tasks_measured_in_both_arms(tmp_path):
     tile = page.split('<div class="label">Overall</div>')[1].split('class="tile"')[0]
     # Only task a counts: 0.80 vs 0.50, not a skills mean pulled down by task b.
     assert "0.80" in tile and "+0.30" in tile and "baseline 0.50" in tile
+
+
+def test_html_verdict_matches_board_and_zero_baseline_change_is_tinted(tmp_path):
+    from skill_uplift.summary_html import render_html
+
+    def arm(trials, rate, cost):
+        return {"trials": trials, "pass": "", "pass_rate": rate, "seconds": 10, "tokens": 100, "cost": cost,
+                "code_quality": None, "layout": None, "failures": 0, "outcome": None, "skill_quality": None,
+                "overall": None, "commands": None, "retries": None, "source_modified": 0}
+
+    def task(name, base, skill):
+        return {"task": name, "agent": "codex", "run": name, "run_dir": tmp_path / name, "commit": "c",
+                "arms": {"baseline": base, "with_skills": skill}, "weights": {}, "gaps": []}
+
+    paired = task("a", arm(2, 0.5, 0.0), arm(2, 1.0, 0.03))
+    baseline_only = task("oracle", arm(1, 1.0, None), arm(0, None, None))
+    page = render_html([paired, baseline_only], tmp_path)
+    # Verdict and board count the same paired task: 1 of 2 baseline passes, 50%.
+    assert "against 1 of 2 without" in page and "Pass rate 50% without skills" in page
+    # $0.00 -> $0.03 is a measured cost increase: tinted as worse, not neutral.
+    assert 'class="cell bad" style="--a:1.00" title="$0.03 with skills, $0.00 baseline"' in page
