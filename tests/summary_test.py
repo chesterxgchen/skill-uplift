@@ -92,3 +92,14 @@ def test_summary_json_lists_each_task_and_its_run(tmp_path, monkeypatch):
     task = data["tasks"][0]
     assert task["task"] == "fedstats-tabular" and task["run_dir"].endswith("20261212_1-fedstats-tabular-codex-aaaa")
     assert task["arms"]["with_skills"]["pass"] == "1/1"
+
+
+def test_html_token_headline_is_na_without_measurements(tmp_path, monkeypatch):
+    from skill_uplift.summary_html import render_html
+
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-oracle-aaaa", "8587f97b7abc")
+    trials = [_trial("baseline", 1, 30, None, {"job_generated": 1}), _trial("with_skills", 1, 30, None, {"job_generated": 1})]
+    monkeypatch.setattr(summary, "load_run", lambda _: trials)
+    page = render_html(summary.collect([run]), tmp_path)
+    tile = page.split("Tokens per task")[1].split("</div></div>")[0]
+    assert "n/a" in tile and ">0 " not in tile

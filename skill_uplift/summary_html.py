@@ -165,8 +165,10 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
         passed = sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks)
         return passed / trials if trials else None
 
-    tb = sum(t["arms"]["baseline"]["tokens"] or 0 for t in tasks)
-    tk = sum(t["arms"]["with_skills"]["tokens"] or 0 for t in tasks)
+    # Tokens: only tasks measured in both arms, so a missing measurement is n/a, never 0.
+    measured = [t for t in tasks if t["arms"]["baseline"]["tokens"] and t["arms"]["with_skills"]["tokens"]]
+    tb = _mean(t["arms"]["baseline"]["tokens"] for t in measured)
+    tk = _mean(t["arms"]["with_skills"]["tokens"] for t in measured)
     tiles = "".join(
         [
             _tile("Pass rate", pass_all("baseline"), pass_all("with_skills"), "pct", "pct"),
@@ -179,7 +181,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
                 "score",
             ),
             _tile("Overall", overall_mean("baseline", "overall"), overall_mean("with_skills", "overall"), "num", "score"),
-            _tile("Tokens per task", tb / len(tasks) if tasks else None, tk / len(tasks) if tasks else None, "int", "rel", True),
+            _tile("Tokens per task", tb, tk, "int", "rel", True),
             _tile("Retries per trial", overall_mean("baseline", "retries"), overall_mean("with_skills", "retries"), "cnt", "cnt", True),
         ]
     )
