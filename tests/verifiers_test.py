@@ -875,9 +875,7 @@ def test_model_quality_without_reference_is_unmeasured_not_zero(train, tmp_path,
     assert train.model_quality(tmp_path)["score"] is None
 
 
-def test_source_edits_penalize_code_more_than_docs(train):
-    assert train.source_edits({"modified": [], "deleted": []})["penalty"] == 0
-    assert train.source_edits({"modified": ["source/README.md"], "deleted": []})["penalty"] == 0.1
-    assert train.source_edits({"modified": ["source/README.md", "source/train.py"], "deleted": []})["penalty"] == 0.3
-    assert train.source_edits({"modified": ["source/requirements.txt"], "deleted": []})["penalty"] == 0.3
-    assert train.source_edits({"modified": [], "deleted": ["source/NOTES.md"]})["penalty"] == 0.3
+def test_any_source_edit_costs_a_fixed_deduction(train):
+    assert train.source_edits({"modified": [], "deleted": []})["deduction"] == 0
+    assert train.source_edits({"modified": ["source/README.md"], "deleted": []})["deduction"] == 0.1
+    assert train.source_edits({"modified": ["source/train.py"], "deleted": ["source/a.md"]})["deduction"] == 0.1

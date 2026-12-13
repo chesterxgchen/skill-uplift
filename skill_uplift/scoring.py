@@ -15,7 +15,7 @@ from pathlib import Path
 
 from skill_uplift.loaders.harbor import TrialEvidence
 
-SCORING_VERSION = "graded-2"
+SCORING_VERSION = "graded-3"
 OVERALL_WEIGHTS = {"outcome": 0.60, "code_quality": 0.15, "time": 0.10, "tokens": 0.10, "layout": 0.05}
 CODE_REVIEW_FILE = "code_review.json"
 # Base classes whose custom subclass replaces a built-in NVFLARE component. (A
@@ -64,7 +64,7 @@ def outcome(t: TrialEvidence) -> TrialScore:
         score.outcome_reason = "" if score.outcome else "pass/fail only: verifier wrote no graded parts"
         return score
     gates = dict(graded.get("gates", {}))
-    # Verifiers before scoring graded-2 gated on source_unmodified and skipped the
+    # Verifiers before graded-2 gated on source_unmodified and skipped the
     # graded parts of a trial that edited the project: those trials cannot be re-scored.
     legacy_source_failure = "source_edits" not in graded and gates.pop("source_unmodified", 1) == 0
     failed = [name for name, ok in gates.items() if not ok]
@@ -73,14 +73,14 @@ def outcome(t: TrialEvidence) -> TrialScore:
         score.outcome, score.outcome_reason = 0.0, "gate failed: " + ", ".join(failed)
         return score
     if legacy_source_failure:
-        score.outcome_reason = "re-run needed: verified before project edits became a deduction (graded-2)"
+        score.outcome_reason = "re-run needed: verified before project edits became a deduction (graded-3)"
         return score
     score.gates_passed = True
     value, score.dropped, missing = _combine(score.parts)
     edits = graded.get("source_edits") or {}
-    if value is not None and edits.get("penalty"):
-        value = round(value * (1 - edits["penalty"]), 3)
-        score.reasons.append(f"source edits (-{edits['penalty']:.0%}): {edits.get('reason', '')}")
+    if value is not None and edits.get("deduction"):
+        value = round(max(0.0, value - edits["deduction"]), 3)
+        score.reasons.append(f"source modified (-{edits['deduction']}): {edits.get('reason', '')}")
     score.outcome = value
     score.reasons += [
         f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("applies", True) and p.get("reason") and p.get("score") != 1

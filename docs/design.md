@@ -278,14 +278,13 @@ that contradicts its own contract:
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
-*Edits to the user's project* are a deduction, not a gate: the pass/fail
-check "source unmodified" stays in `reward.json`, but a trial that changed
-project files is still graded, and its outcome score is reduced by 10% when
-only documentation changed (`.md`, `.rst`, `.txt` other than requirements
-files) and by 30% when code or requirements changed or a file was deleted.
-Model quality is then measured with the project as the trial left it. (Scoring
-version `graded-2`; runs verified under `graded-1` that failed the former gate
-show "re-run needed".)
+*Edits to the user's project* are a deduction, not a gate, the same in both
+arms so the comparison stays fair: the pass/fail check "source unmodified"
+stays in `reward.json`, but a trial that modified or deleted project files is
+still graded, and 0.1 is subtracted from its outcome score. Model quality is
+then measured with the project as the trial left it. (Scoring version
+`graded-3`; trials verified before it that failed the former gate show
+"re-run needed".)
 
 *When a part does not apply* because the task does not require it (declared
 in the task, as for train-only's model quality), it is dropped and the
