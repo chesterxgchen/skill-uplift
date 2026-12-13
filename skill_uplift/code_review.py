@@ -16,7 +16,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from skill_uplift.loaders.harbor import load_run
+from skill_uplift.adapters.bench import _unlinked_path
+from skill_uplift.loaders.harbor import load_run, read_bytes_no_follow
 from skill_uplift.runlock import run_lock, write_report_file
 from skill_uplift.scoring import CODE_REVIEW_FILE, code_metrics, created_files, required_bases
 
@@ -35,6 +36,7 @@ REVIEWERS = {
 }
 REVIEW_VERSION = "review-2"
 MAX_FILE_CHARS = 20_000
+MAX_PROMPT_BYTES = 200_000
 MAX_SOLUTION_CHARS = 120_000  # per trial; files past it are listed, not shown
 PROMPT = """You review code written by different solvers for the same task. The solvers are
 anonymous (S1, S2, ...) and listed in random order. Compare them against each other.
@@ -82,9 +84,15 @@ def _solution(label: str, files: list[tuple[str, str]], metrics: dict) -> str:
 
 
 def _task_prompt(run_dir: Path) -> str:
-    for path in (run_dir / "task" / "instruction.md", *run_dir.glob("task/*/instruction.md")):
-        if path.is_file():
-            return path.read_text()
+    """The task prompt, read link-safe and bounded: no link in any component
+    (bench.py's _unlinked_path) and no link, FIFO or oversized file at the leaf."""
+    task = run_dir / "task"
+    names = sorted(p.name for p in task.iterdir() if not p.is_symlink() and p.is_dir()) if task.is_dir() and not task.is_symlink() else []
+    for rel in ["task/instruction.md", *(f"task/{name}/instruction.md" for name in names)]:
+        path = _unlinked_path(run_dir, rel)
+        content = read_bytes_no_follow(path, MAX_PROMPT_BYTES) if path else None
+        if content is not None:
+            return content.decode("utf-8", errors="replace")
     return "(task prompt unavailable)"
 
 
