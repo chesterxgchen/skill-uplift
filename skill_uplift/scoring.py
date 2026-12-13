@@ -284,14 +284,19 @@ def _process(record_dir: Path) -> dict | None:
     if summary.get("command_count") is None or not events_path.is_file():
         return None
     run = {"agent_events_text": events_path.read_text(errors="replace")}
-    failed = len(_logic.command_failure_rows(run))
-    job_runs = sum(_logic.is_job_run_command(str(e.get("command") or "")) for e in agent_command_events(run))
-    # A retry is a failed command, or a job run after the first one.
+    events = agent_command_events(run)
+    # The same failures the engine report lists (command_failure_rows uses this selection).
+    failed_events = _logic.command_failure_events(run)
+    failed = len(failed_events)
+    job_runs = sum(_logic.is_job_run_command(str(e.get("command") or "")) for e in events)
+    # A retry is a failed command that is not a job run, or a job run after the
+    # first. A failed job run is already counted by the rerun that follows it.
+    failed_other = sum(not _logic.is_job_run_command(str(e.get("command") or "")) for e in failed_events)
     return {
         "commands": int(summary["command_count"]),
         "failed_commands": failed,
         "job_runs": job_runs,
-        "retries": failed + max(0, job_runs - 1),
+        "retries": failed_other + max(0, job_runs - 1),
     }
 
 

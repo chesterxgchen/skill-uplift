@@ -239,7 +239,7 @@ def _graded_section(graded: dict) -> list[str]:
         + ", ".join(f"{name} {weight:g}" for name, weight in w.items())
         + ". Skill quality = " + ", ".join(graded["skill_quality_parts"]) + " (weighted as in overall); a retry costs 0.1, none costs nothing. "
         + "Time, tokens and commands are scored against the best trial that passed every outcome gate; "
-        + "a retry is a failed command or a job run after the first. Source edits never change the outcome; they cost the source-unmodified part of overall. "
+        + "a retry is a job run after the first, or a failed command that is not a job run. Source edits never change the outcome; they cost the source-unmodified part of overall. "
         + (
             f"Code quality: blind agent review ({review.get('reviewer', 'unknown reviewer')})."
             if review

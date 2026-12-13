@@ -1192,6 +1192,11 @@ def _selected_command_failure_events(run: dict[str, Any], events: list[dict[str,
     ]
 
 
+def command_failure_events(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """The failed command events the engine reports (one per command_failure_rows row)."""
+    return _selected_command_failure_events(run, agent_command_events(run))
+
+
 def command_failure_rows(run: dict[str, Any]) -> list[dict[str, str]]:
     """Realized command-failure diagnostic rows for a run (SDK interpretation).
 

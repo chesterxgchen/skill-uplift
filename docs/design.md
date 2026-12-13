@@ -332,7 +332,7 @@ saved no loadable global model scores 0 on the part, with the reason.
 | Time | 0.10 | Agent time |
 | Tokens | 0.10 | Input plus output tokens |
 | Commands | 0.08 | Shell commands the agent ran (the bench engine's `command_count`) |
-| Retries | 0.08 | Failed commands plus job runs after the first (the engine's command-failure analysis); a deduction only |
+| Retries | 0.08 | Job runs after the first, plus failed commands that are not job runs (the engine's command-failure analysis; a failed job run counts once, through its rerun); a deduction only |
 | Code quality | 0.06 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
 | Source unmodified | 0.02 | 1 if the trial left the user's project unchanged, 0 if it modified or deleted project files; never part of the outcome |
 | Layout | 0.01 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |

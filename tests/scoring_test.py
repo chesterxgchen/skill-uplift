@@ -62,7 +62,7 @@ def test_framework_subclass_is_counted(tmp_path):
 
 def test_project_edits_are_a_note_not_a_score_change():
     edited = _graded(privacy=0)
-    edited["source_edits"] = {"deduction": 0.1, "files": ["source/train.py"], "reason": "modified project files"}
+    edited["source_edits"] = {"files": ["source/train.py"], "reason": "modified project files"}
     s = scoring.outcome(_trial("with_skills", edited))
     assert s.outcome == 0.6 and s.source_modified and any("source modified" in r for r in s.reasons)
 
@@ -288,3 +288,21 @@ def test_failed_gate_still_records_the_source_edit():
     edited["source_edits"] = {"files": ["source/train.py"]}
     s = scoring.outcome(_trial("baseline", edited))
     assert s.outcome == 0 and s.source_modified
+
+
+def test_a_failed_job_run_and_its_rerun_count_one_retry(tmp_path, monkeypatch):
+    import json
+
+    from skill_uplift.analysis.harness.reports import _events
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    job_fail = {"command": "python job.py", "exit_code": 1}
+    job_ok = {"command": "python job.py", "exit_code": 0}
+    other_fail = {"command": "pip install foo", "exit_code": 1}
+    monkeypatch.setattr(_events, "agent_command_events", lambda run: [job_fail, other_fail, job_ok])
+    monkeypatch.setattr(_logic, "command_failure_events", lambda run: [job_fail, other_fail])
+    (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": 3}))
+    (tmp_path / "agent_events.jsonl").write_text("")
+    counts = scoring._process(tmp_path)
+    # The failed job run is counted once, by its rerun; the failed install is one more.
+    assert counts == {"commands": 3, "failed_commands": 2, "job_runs": 2, "retries": 2}
