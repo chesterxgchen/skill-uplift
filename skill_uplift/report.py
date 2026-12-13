@@ -133,7 +133,7 @@ def graded_means(graded: dict) -> dict:
     return out
 
 
-def render(run_dir: Path) -> str:
+def render(run_dir: Path, why_current: bool = True) -> str:
     trials = load_run(run_dir)
     if not trials:
         return f"No trials found under {run_dir}\n"
@@ -215,10 +215,19 @@ def render(run_dir: Path) -> str:
         )
     lines += _graded_section(graded)
     lines += gates_section(run_dir)
-    from skill_uplift import why
-
-    lines += why.markdown(why.load(run_dir))
+    lines += why_section(run_dir, why_current)
     return "\n".join(lines) + "\n"
+
+
+def why_section(run_dir: Path, why_current: bool = True) -> list[str]:
+    """The Why, and the model suggestions only for a breakdown this report rebuilt:
+    when it could not (e.g. a read-only folder), earlier suggestions may describe older data."""
+    from skill_uplift import why, why_judge
+
+    lines = why.markdown(why.load(run_dir))
+    if why_current:
+        lines += why_judge.markdown(why_judge.load(run_dir))
+    return lines
 
 
 def gates_section(run_dir: Path) -> list[str]:

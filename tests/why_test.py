@@ -239,6 +239,65 @@ def test_phase_bar_is_as_long_as_the_trials_share_of_the_longest_and_names_every
     assert "n/a" in phase_bar(None) and phase_text(None) == "n/a"
 
 
+# --- model suggestions (--judge) ----------------------------------------------
+def _judged_run(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, RUN_FAIL, RUN_OK])
+    why.write(tmp_path)
+    return tmp_path
+
+
+def test_judge_keeps_only_cited_known_target_suggestions_and_labels_hypotheses():
+    from skill_uplift import why_judge
+
+    reply = {"suggestions": [
+        {"target": "skill", "title": "Config path", "text": "The skill omits config.json.", "action": "Say where it goes.",
+         "evidence": ["a: FileNotFoundError config.json"], "hypothesis": True},
+        {"target": "skill", "title": "No evidence", "text": "x", "evidence": []},
+        {"target": "agent", "title": "Bad target", "text": "x", "evidence": ["e"]},
+        {"target": "task", "title": "validation adds commands", "text": "repeat of a rule", "evidence": ["e"]},
+    ] + [{"target": "sdk", "title": f"t{i}", "text": "x", "evidence": ["e"]} for i in range(6)]}
+    kept = why_judge.validate(reply, ["validation adds commands"])
+    assert len(kept) == 4 and kept[0]["text"].startswith("Hypothesis: ")
+    assert {k["title"] for k in kept}.isdisjoint({"No evidence", "Bad target", "validation adds commands"})
+
+
+def test_judge_prompt_never_substitutes_placeholders_inside_the_data():
+    from skill_uplift import why_judge
+
+    prompt = why_judge.build_prompt('{"note": "{task}"}', "TASK", "SKILLS {why}")
+    assert '{"note": "{task}"}' in prompt and "SKILLS {why}" in prompt and '{"suggestions": [' in prompt
+
+
+def test_judge_suggestions_reach_the_report_and_go_stale_with_the_breakdown(tmp_path, monkeypatch):
+    from skill_uplift import code_review, why_judge
+    run = _judged_run(tmp_path)
+    reply = {"suggestions": [{"target": "task", "title": "config.json missing", "text": "Hypothesis: the image lacks it.",
+                              "action": "Add it to the task.", "evidence": ["a: FileNotFoundError"]}]}
+
+    class Done:
+        returncode, stdout, stderr = 0, json.dumps(reply), ""
+
+    seen = {}
+    monkeypatch.setattr(code_review, "REVIEWERS", {"claude": ["fake-judge"]})
+    monkeypatch.setattr(why_judge.subprocess, "run", lambda cmd, **k: seen.update(cmd=cmd, input=k["input"]) or Done())
+    why_judge.judge(run, "claude")
+    assert seen["cmd"] == ["fake-judge"] and "WHY.JSON" in seen["input"]
+    lines = "\n".join(why_judge.markdown(why_judge.load(run)))
+    assert "### Model suggestions" in lines and "[task] config.json missing" in lines
+    (run / why.RESULT_FILE).write_text((run / why.RESULT_FILE).read_text().replace('"schema"', '"schema" ', 1))
+    assert why_judge.load(run) is None  # a new breakdown: the old suggestions are not shown
+
+
+def test_judge_text_is_cut_at_a_sentence_end():
+    from skill_uplift import why_judge
+
+    text = "First point is here. " * 100
+    out = why_judge._clip(text, 1500)
+    assert len(out) <= 1500 and out.endswith("here.")
+
+
 @pytest.mark.parametrize("text", ["See ./assets/job.py.", "Copy ../assets/job.py here.", "Use assets/job.py"])
 def test_a_relative_reference_from_the_citing_file_counts(tmp_path, text):
     path = "/root/.agents/skills/nvflare-convert-pytorch/assets/job.py"
@@ -256,3 +315,51 @@ def test_mixed_reads_count_toward_neither_skill_text_nor_carry_over(tmp_path):
         _record(tmp_path, "with_skills", t, [mixed, EXPLORE, RUN_OK])
     s = why.analyze(tmp_path)["arms"]["with_skills"]
     assert s["skill_text_tokens"] == 0 and s["carry_tokens"] == 0
+
+
+def test_a_single_citation_given_as_a_string_stays_one_citation():
+    from skill_uplift import why_judge
+
+    kept = why_judge.validate({"suggestions": [{"target": "skill", "title": "t", "text": "x",
+                                                "evidence": "SKILL.md:23"}]}, [])
+    assert kept[0]["evidence"] == ["SKILL.md:23"]
+
+
+def test_a_breakdown_that_cannot_be_rebuilt_is_removed_and_never_judged(tmp_path, monkeypatch, capsys):
+    import shutil
+    import sys
+
+    from skill_uplift import __main__ as cli
+    from skill_uplift import why_judge
+
+    run = _judged_run(tmp_path)
+    assert (run / why.RESULT_FILE).is_file()
+    shutil.rmtree(run / "bench" / "records" / "repeat=a" / "mode=with_skills")
+    shutil.rmtree(run / "bench" / "records" / "repeat=b" / "mode=with_skills")
+    asked = []
+    monkeypatch.setattr(why_judge, "judge", lambda *a: asked.append(a))
+    monkeypatch.setattr(cli, "render", lambda run_dir, **_: "report\n", raising=False)
+    monkeypatch.setattr(sys, "argv", ["skill_uplift", "report", str(run), "--no-bench", "--judge", "claude"])
+    try:
+        cli.main()
+    except Exception:  # noqa: BLE001 - rendering a synthetic run is not what this test checks
+        pass
+    assert not (run / why.RESULT_FILE).exists() and not asked
+    assert "no current breakdown" in capsys.readouterr().out
+
+
+def test_a_report_that_could_not_rebuild_the_breakdown_omits_earlier_model_suggestions(tmp_path, monkeypatch):
+    from skill_uplift import code_review, why_judge
+    from skill_uplift.report import why_section
+
+    run = _judged_run(tmp_path)
+    reply = {"suggestions": [{"target": "task", "title": "old advice", "text": "x", "evidence": ["e"]}]}
+
+    class Done:
+        returncode, stdout, stderr = 0, json.dumps(reply), ""
+
+    monkeypatch.setattr(code_review, "REVIEWERS", {"claude": ["fake-judge"]})
+    monkeypatch.setattr(why_judge.subprocess, "run", lambda cmd, **k: Done())
+    why_judge.judge(run, "claude")
+    assert "old advice" in "\n".join(why_section(run, why_current=True))
+    assert "old advice" not in "\n".join(why_section(run, why_current=False))

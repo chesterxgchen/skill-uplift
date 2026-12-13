@@ -73,6 +73,10 @@ def main() -> None:
         action="store_true",
         help="Skip the full agent-skills-bench report (<run_dir>/bench/), written by default for Claude and Codex runs",
     )
+    r.add_argument(
+        "--judge", choices=["claude"],
+        help="Also ask this judge model for suggested fixes from the Why (RUN_DIR/why_judge.json); default: rules only",
+    )
     s = sub.add_parser("summary", help="One effectiveness and efficiency table across run folders")
     s.add_argument("run_dirs", type=Path, nargs="*", help="Run folders (default: every run under --jobs-dir)")
     s.add_argument("--jobs-dir", type=Path, default=Path("jobs"))
@@ -160,11 +164,23 @@ def main() -> None:
         # Why the arms differ: from the same engine records (reported, never scored).
         from skill_uplift import why
 
+        current = None
         try:
-            why.write(args.run_dir)
+            current = why.write(args.run_dir)
         except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
             print(f"Why: failed ({type(error).__name__}: {error})")
-        text = render(args.run_dir)
+        if args.judge and current is None:
+            # Never ask the judge about a breakdown this report did not just build.
+            print("Why: no current breakdown, so no model suggestions")
+        elif args.judge:
+            from skill_uplift import why_judge
+
+            try:
+                done = why_judge.judge(args.run_dir, args.judge)
+                print(f"Why: model suggestions {done}" if done else "Why: no breakdown, no model suggestions")
+            except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
+                print(f"Why: model suggestions failed ({type(error).__name__}: {error})")
+        text = render(args.run_dir, why_current=current is not None)
         out.write_text(text)
         print(text)
         print(f"Summary: {out}")

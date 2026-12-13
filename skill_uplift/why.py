@@ -660,9 +660,12 @@ def _gate_suggestions(run_dir: Path) -> list[dict]:
 def write(run_dir: Path) -> Path | None:
     """Write RUN/why.json; None when the run has no engine records for both arms."""
     data = analyze(run_dir)
-    if data is None:
-        return None
     out = run_dir / RESULT_FILE
+    if data is None:
+        # No breakdown now: an earlier why.json would describe records that are gone.
+        if out.is_file() and not out.is_symlink():
+            out.unlink()
+        return None
     if out.is_symlink():
         raise SystemExit(f"Refusing to write {out}: it is a link")
     tmp = out.with_suffix(".tmp")
