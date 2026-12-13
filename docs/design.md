@@ -95,8 +95,8 @@ flowchart LR
 | **Try a prompt on a project right now** | Create a task folder first | `run.sh pair --prompt FILE JOB_DIR` |
 | **Know whether the SDK result is real** | Write a verifier per task | A reusable SDK verifier (for NVFLARE: source untouched, an NVFLARE job created, simulation finished with N sites and R rounds, found wherever the agent put it), configured per task, plus evidence capture for the report |
 | **Compare the arms** | Two separate job summaries. Pairing trials, computing deltas, and comparing time, tokens, and cost is up to you | `report` pairs the arms and shows success per check, time, tokens, cost, and errors side by side, labelled for the SDK |
-| **Explain why an arm did better** | Raw agent logs per trial | Evidence captured for SDK-aware analysis (in progress: the "why" analysis) |
-| **Decide whether a skill ships** | Not covered | Ship/keep rule over repeated attempts (planned) |
+| **Explain why an arm did better** | Raw agent logs per trial | Evidence captured for SDK-aware analysis; a phase breakdown of every trial is designed ([Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial)) |
+| **Decide whether a skill ships** | Not covered | Ship/keep rule over repeated attempts (roadmap) |
 | **Run with the login you already have** | Export credentials yourself. A Claude subscription login lives in the macOS Keychain as JSON; Codex needs an explicit model and, for ChatGPT workspace accounts, policy cache files Harbor does not upload | Credential discovery from the agents' normal sign-in; Codex default model from `config.toml`; a small Codex agent subclass that adds the cache files |
 | **Reproduce or audit a run later** | Harbor records the agent and trial results, not which SDK build or skill set went in | Each run folder keeps the generated task, the task input, and the SDK lock file |
 
@@ -530,6 +530,60 @@ rather than from each agent's own output:
 - The copied runner and image-build code, which duplicate Harbor, are
   removed.
 
+### Why an arm differs: a phase breakdown of every trial
+
+*Status: designed, not built (roadmap).*
+
+The first question (do skills help) has a number; the second (why or why
+not) needs one too. Today the full report gives totals and their deltas for
+one trial per arm (time, tokens, commands, cost), a tool-use table, and each
+failed command with its error. It can say that the with-skills arm took longer,
+used more tokens, ran more commands or retried more, but not where that went.
+
+Each Harbor trajectory records, per step, a timestamp, token usage (new input,
+cached input, output) and the tool calls with their results. That is enough
+to attribute time, tokens and commands to what the agent was doing, in every
+trial, without a model.
+
+*Phases.* Every agent step is assigned to one phase, by deterministic rules
+on its tool calls (paths and commands), with per-SDK hints in the SDK profile:
+
+| Phase | Examples (NVFLARE) |
+|---|---|
+| Read skills | reads under the skills folder (`SKILL.md`, references, templates), the Skill tool |
+| Explore | reads and searches of the project and the installed SDK, `--help`, inspection commands |
+| Install | `pip`, `uv`, `apt` |
+| Write | file edits and generated files |
+| Run and validate | `job.py`, the simulator, compile checks, tests |
+| Recover | from a failed command until the later command that succeeds in its place |
+| Other | everything else |
+
+Per phase and trial: elapsed time, tokens (new input, cached input, output),
+commands, and failed commands.
+
+*Why, per measure.* For each measure the arms differ on (time, tokens,
+commands, retries, cost), the "Why" names the phases that account for the
+difference, from medians over all trials of each arm. For example: "With
+skills ran 14 more commands: +9 run and validate (3 extra simulator runs), +6
+recover (2 loops after a missing `federated_config.json`); 4 fewer explore."
+
+- **Context carry-over.** Skill text read early is sent again with every later
+  turn. Input tokens are split into the phase that first loaded the text and
+  the turns that carried it, because carry-over is often why skills cost more
+  tokens without more work.
+- **Recovery loops.** Each loop gets its trigger (the error class from the
+  existing failure classifier), the command that ended it, and its time,
+  tokens and commands. A loop is marked when the skills were read before the
+  error, which points at the skill's guidance rather than the agent.
+- **Failures.** The failed checks, the last unrecovered error, and whether the
+  arm read the relevant skill before it failed.
+
+*Where it shows.* A "Why" section in each run's `report.md`, a phase bar per
+trial in the full report, and one line per task in the sweep summary next to
+the time and token flags. Deterministic and reported beside the scores, never
+in them; built from Harbor's trajectories in skill-uplift's own module, so the
+copied report engine stays unchanged.
+
 ## Roadmap
 
 Open:
@@ -550,9 +604,14 @@ Open:
    provider stalls don't count as skill failures. (Started: Harbor exceptions
    are split into agent and infrastructure failures, and agent setup gets a
    longer limit.)
-6. **Findings to evals.** A routine to turn an outcome failure found here into
+6. **Why an arm differs**, as designed in
+   [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
+   a phase breakdown of every trial, and the phases behind each difference in
+   time, tokens, commands, retries and cost.
+7. **Ship/keep rule** over repeated attempts (Problem, question 3).
+8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
-7. **SkillEvaluator beyond Tier-1** (deferred, see
+9. **SkillEvaluator beyond Tier-1** (deferred, see
    [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
    LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
    and overlaps with what skill-uplift measures by execution. Revisit when the
