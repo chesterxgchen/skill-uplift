@@ -268,9 +268,12 @@ checks: security, secrets, PII, license, quality and more; no LLM, no API key),
 pinned at 1.4.0 in a container, while the trials run. Results go to
 `jobs/<run>/skill_gates.json`, a Skill gates section in `report.md`, and the
 sweep summary's Skill gates and Needs attention sections. A failed gate warns;
-it never changes scores, pass rates or exit codes. The first run builds the gate
-image (a few minutes); scans are cached per skills content and day. To rerun:
-`uv run python -m skill_uplift skill-gates jobs/<run>`. See
+it never changes scores, pass rates or exit codes. Each skill gets a **security** verdict (security scan,
+secrets, code risk, PII, Unicode smuggling, dependency audit, code integrity) and
+a **quality** verdict (schema, quality score 0-100, script lint, license, harness
+compatibility). The first run builds the gate image (a few minutes); the tasks
+of a sweep share one scan per skills content and day. To scan again (for
+example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
 [Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
 
 ## Repository layout

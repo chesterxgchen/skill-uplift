@@ -89,6 +89,10 @@ def main() -> None:
         help="SkillEvaluator Tier-1 static checks on the run's skills, in a pinned container (RUN_DIR/skill_gates.json)",
     )
     sg.add_argument("run_dir", type=Path)
+    sg.add_argument(
+        "--reuse", action="store_true",
+        help="Use today's cached result for the same skills (bin/run.sh; a sweep scans once). Default: scan again",
+    )
     cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
     cr.add_argument("run_dir", type=Path)
     cr.add_argument(
@@ -172,7 +176,7 @@ def main() -> None:
     elif args.command == "skill-gates":
         from skill_uplift.skill_gates import failed, gate_run, load
 
-        out = gate_run(args.run_dir)
+        out = gate_run(args.run_dir, reuse=args.reuse)
         bad = failed(load(args.run_dir))
         print(f"Skill gates: {out} ({len(bad)} skill(s) did not pass)" if bad else f"Skill gates: {out} (all passed)")
     elif args.command == "review-code":

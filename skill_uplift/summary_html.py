@@ -157,6 +157,16 @@ h2 { font:650 17px/1.3 -apple-system, "Segoe UI", sans-serif; margin:0; letter-s
 .pill.other { color:var(--warn); background:var(--warn-bg); }
 .sev { display:flex; gap:10px; margin-top:6px; font:11.5px ui-monospace, Menlo, monospace; color:var(--muted); }
 .sev b { color:var(--fg); }
+.arow { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:12px; color:var(--muted); }
+.arow > span:first-child { flex:1; }
+.arow .score { font:650 12.5px ui-monospace, Menlo, monospace; color:var(--fg); }
+.arow .score small { font-weight:400; color:var(--muted); margin-left:2px; }
+.gmeters { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px 28px; padding:12px 16px;
+  margin-bottom:10px; }
+.gm { display:grid; grid-template-columns:70px 1fr auto; gap:10px; align-items:center; font-size:12.5px; }
+.gm .gl { font-weight:650; }
+.gm .track { height:8px; } .fill.good { background:var(--good); } .fill.bad { background:var(--bad); }
+.gm b { font:650 12.5px ui-monospace, Menlo, monospace; }
 .gate .why { margin-top:6px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
 /* attention */
 .attn { display:grid; gap:8px; }
@@ -405,6 +415,22 @@ def _weights(weights: dict) -> str:
     return f'<div class="wbar">{bar}</div><div class="wkey">{key}</div>'
 
 
+def _gate_chips(tasks: list[dict]) -> str:
+    """Header chips: skills that passed the security and the quality gates."""
+    from skill_uplift import skill_gates
+    from skill_uplift.summary import gate_sets
+
+    sets = gate_sets(tasks)
+    if not sets:
+        return '<span class="stat flat"><span>skill gates</span><b>not run</b></span>'
+    c = skill_gates.counts(sets[0])
+    return "".join(
+        f'<span class="stat {"good" if passed == c["skills"] else "bad"}"><span>{label} gates</span>'
+        f'<b>{passed}/{c["skills"]} skills</b></span>'
+        for label, passed in (("security", c["security_passed"]), ("quality", c["quality_passed"]))
+    )
+
+
 def _board(pass_b, pass_s) -> str:
     """Pass rate, without and with skills, as two bars beside the verdict."""
     if pass_b is None or pass_s is None:
@@ -478,15 +504,34 @@ def _gates(tasks: list[dict]) -> str:
             else:
                 why = ", ".join(skill.get("failed_checks") or []) or skill_gates.short_reason(skill)
             full = skill.get("reason") or why
+            rows = []
+            for area_name, label in (("security", "Security"), ("quality", "Quality")):
+                state = skill_gates.area_status(skill, area_name)
+                tone = "pass" if state == "passed" else ("fail" if state == "failed" else "other")
+                extra = ""
+                q = skill.get("quality") or {}
+                if area_name == "quality" and isinstance(q.get("score"), (int, float)):
+                    extra = f'<span class="score">{q["score"]:.0f}<small>/100 {_e(q.get("grade") or "")}</small></span>'
+                rows.append(f'<div class="arow"><span>{label}</span>{extra}<span class="pill {tone}">{_e(state)}</span></div>')
             cards.append(
                 f'<div class="card gate {"" if kind == "pass" else kind}"><div class="top"><span class="n" title="{_e(skill["name"])}">'
-                f'{_e(skill["name"])}</span><span class="pill {kind}">{_e(status)}</span></div>'
+                f'{_e(skill["name"])}</span></div>{"".join(rows)}'
                 f'<div class="sev">{sev}</div>' + (f'<div class="why" title="{_e(full)}">{_e(why[:160])}</div>' if why and kind != "pass" else "") + "</div>"
             )
-        bad = sum(1 for sk in gates["skills"] if sk.get("status") != "passed")
+        c = skill_gates.counts(gates)
+
+        def meter(label, passed):
+            tone = "good" if passed == c["skills"] else "bad"
+            width = passed / c["skills"] * 100 if c["skills"] else 0
+            return (f'<div class="gm"><span class="gl">{label}</span><div class="track"><div class="fill {tone}" '
+                    f'style="width:{width:.1f}%"></div></div><b class="{tone}">{passed} of {c["skills"]} passed</b></div>')
+
         parts.append(
-            f'<p class="note">SkillEvaluator {_e(gates.get("version"))}, static checks with no LLM, on {len(gates["skills"])} '
-            f'skills. {bad} did not pass. Reported, never scored. C/H/M: critical, high and medium findings.</p>'
+            f'<div class="card gmeters">{meter("Security", c["security_passed"])}{meter("Quality", c["quality_passed"])}</div>'
+            f'<p class="note">SkillEvaluator {_e(gates.get("version"))} Tier-1, static checks with no LLM. Security: the '
+            "security scan, secrets, code risk, PII, Unicode smuggling, dependency audit and code integrity. Quality: "
+            "schema, the quality score, script lint, license and harness compatibility. Reported, never scored. "
+            "C/H/M: critical, high and medium findings.</p>"
             f'<div class="gates">{"".join(cards)}</div>'
         )
     return "".join(parts)
@@ -513,12 +558,17 @@ def _attention(tasks: list[dict]) -> list[str]:
         failures = b["failures"] + k["failures"]
         if failures:
             items.append(f"<b>{name}</b>: {failures} agent or infrastructure failure(s)")
+    from skill_uplift import skill_gates
     from skill_uplift.summary import gate_sets
 
     for gates in gate_sets(tasks):
         for skill in gates["skills"]:
-            if skill.get("status") != "passed":
-                items.append(f"<b>{_e(skill['name'])}</b>: skill gate {_e(skill.get('status'))} (SkillEvaluator Tier-1)")
+            for area_name in ("security", "quality"):
+                state = skill_gates.area_status(skill, area_name)
+                if state != "passed":
+                    checks = (skill.get(area_name) or {}).get("failed_checks") or []
+                    detail = f" ({_e(', '.join(checks))})" if checks else ""
+                    items.append(f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail} (SkillEvaluator Tier-1)")
     return items
 
 
@@ -625,6 +675,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
     )
 
     head, sub = _verdict(tasks, *pass_rates(), paired("overall"), paired("tokens"), paired("cost"))
+    sub += _gate_chips(tasks)
     n_trials = max((t["arms"]["with_skills"]["trials"] for t in tasks), default=0)
 
     return f"""<!doctype html>

@@ -181,8 +181,8 @@ skill-uplift measures by execution).
 ```text
 bin/run.sh   materialize -> skill-gates in the background -> trials -> wait -> report
 skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
-             pinned image: SkillEvaluator 1.4.0 + Semgrep; SkillSpector and
-             Gitleaks provisioned at build time
+             pinned image: SkillEvaluator 1.4.0, SkillSpector 2.13.7 (installed,
+             used directly), Semgrep; Gitleaks provisioned at build time
              one container per skill, 4 at a time, as the host user
              cache: .cache/skill-gates/<skills digest>-<image>-<date>.json
 output       RUN/skill_gates.json
@@ -190,14 +190,25 @@ output       RUN/skill_gates.json
 
 - **Once per skills content.** The cache key is the skills' content digest, so
   the tasks of a sweep (which share one skills build) scan once; the others
-  wait on a lock and reuse it. A cold scan of nine skills takes about a minute,
+  wait on a lock and reuse it (`--reuse`, as `bin/run.sh` passes it). A manual
+  `skill-gates RUN` scans again, and a result with a scanner error is never
+  cached, so a retry recovers at once. A cold scan of nine skills takes about a minute,
   in parallel with the trials. The key includes the date, because
   vulnerability data changes even when the skills do not.
 - **Docker, not a host install.** Sweeps already need Docker, and pinning every
   scanner in one image makes a gate result comparable across machines.
-- **Network.** SkillEvaluator reads the skill files and never runs them. The
-  network is used only for SkillSpector's vulnerability lookups (OSV.dev);
-  without it, skills that declare dependencies come back incomplete.
+- **Network.** SkillEvaluator reads the skill files and never runs them. Every
+  scanner is installed at build time, so the network is used only for
+  SkillSpector's vulnerability lookups (OSV.dev), never for packages; without
+  it, skills that declare dependencies come back incomplete.
+- **Bounded and stoppable.** The image build (20 minutes), the wait for another
+  run's scan (30 minutes) and each skill's scan (10 minutes) have deadlines.
+  When a run exits early (a Harbor failure, Ctrl-C), `bin/run.sh` stops the
+  worker, which kills its containers and starts no queued scan.
+- **Security and quality.** Each skill gets two verdicts. Security: the
+  security scan, secrets, code risk, PII, Unicode smuggling, dependency audit
+  and code integrity. Quality: schema, the quality score (0-100 and grade),
+  script lint, license and harness compatibility.
 - **Reported, never scored.** A failed gate warns: the summary's Needs
   attention and Skill gates sections, and a Skill gates section in each run's
   `report.md`. Scores, pass rates and exit codes do not change.

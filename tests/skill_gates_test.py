@@ -12,19 +12,25 @@ REPORT = {
     "finding_groups": [
         {"severity": "low", "check_name": "SC1", "message": "unpinned", "occurrences": [{"file_path": "r.txt"}]},
         {"severity": "high", "check_name": "PE3", "message": "read private key",
-         "occurrences": [{"file_path": "SKILL.md", "line_number": 82}]},
+         "occurrences": [{"file_path": "SKILL.md", "line_number": 82}], "validators": ["Security Scan"]},
     ],
-    "results": [{"validator": "Security Scan", "status": "failed"}, {"validator": "PII Scan", "status": "passed"}],
+    "results": [{"validator": "Security Scan", "status": "failed", "summary": {"high_count": 1}},
+                {"validator": "PII Scan", "status": "passed"}, {"validator": "QUALITY", "status": "passed"}],
+    "quality_summary": [{"overall_score": 92.5, "grade": "A"}],
 }
 
 
 def test_summarize_keeps_failed_checks_and_high_findings_first():
     s = skill_gates.summarize("diag", REPORT)
     assert s["status"] == "failed" and s["failed_checks"] == ["Security Scan"]
-    assert s["top_findings"][0] == {"severity": "high", "check": "PE3", "message": "read private key",
-                                    "file": "SKILL.md", "line": 82}
+    assert s["top_findings"][0] == {"area": "security", "severity": "high", "check": "PE3",
+                                    "message": "read private key", "file": "SKILL.md", "line": 82}
+    assert s["quality"]["score"] == 92.5 and s["quality"]["grade"] == "A"
     assert all(f["severity"] != "low" for f in s["top_findings"])
-    assert skill_gates.describe(s) == "diag: failed (Security Scan); high: PE3: read private key (SKILL.md:82)"
+    assert s["security"]["status"] == "failed" and s["security"]["failed_checks"] == ["Security Scan"]
+    assert s["quality"]["status"] == "passed"
+    assert skill_gates.describe(s) == ("diag: security failed, quality passed (Security Scan); "
+                                       "high security: PE3: read private key (SKILL.md:82)")
 
 
 def test_incomplete_scan_is_not_a_pass_and_says_why():
@@ -66,11 +72,14 @@ def test_report_and_summary_show_gates_without_changing_scores(tmp_path):
     run.mkdir()
     assert "Not run" in "\n".join(gates_section(run))
     data = {"version": "1.4.0", "skills_digest": "k", "skills": [skill_gates.summarize("diag", REPORT),
-            skill_gates.summarize("ok", {**REPORT, "overall_status": "passed", "results": [], "finding_groups": []})]}
+            skill_gates.summarize("ok", {**REPORT, "overall_status": "passed", "finding_groups": [],
+                                         "results": [{"validator": "Security Scan", "status": "passed"},
+                                                     {"validator": "QUALITY", "status": "passed"}]})]}
     (run / skill_gates.RESULT_FILE).write_text(json.dumps(data))
     text = "\n".join(gates_section(run))
-    assert "**1 skill(s) did not pass.**" in text and "| diag | failed | 0 | 1 | 2 | Security Scan |" in text
-    assert "PE3: read private key (`SKILL.md:82`)" in text
+    assert "- Security: **1 of 2** skills passed" in text and "- Quality: **2 of 2** skills passed" in text
+    assert "| diag | failed | passed | 92 (A) | 0 | 1 | 2 | Security Scan |" in text
+    assert "(high security) PE3: read private key (`SKILL.md:82`)" in text
 
 
 def test_linked_gates_file_is_ignored(tmp_path):
@@ -93,9 +102,45 @@ def test_html_summary_has_gates_section_and_attention(tmp_path):
             "arms": {"baseline": arm, "with_skills": arm}, "weights": {}, "gaps": [], "gates": gates}
     page = render_html([task], tmp_path)
     assert "<h2>Skill gates</h2>" in page and '<span class="pill fail">failed</span>' in page
-    assert "<b>diag</b>: skill gate failed (SkillEvaluator Tier-1)" in page
+    assert "<b>diag</b>: security gate failed (Security Scan) (SkillEvaluator Tier-1)" in page
+    assert "<span>security gates</span><b>0/1 skills</b>" in page and "<span>quality gates</span><b>1/1 skills</b>" in page
 
 
 def test_unresolved_references_get_a_short_reason():
     skill = {"name": "fs", "status": "incomplete", "reason": "skillspector JSON field ... [reference_resolution; reference_missing] ..."}
-    assert skill_gates.describe(skill) == "fs: incomplete; analysis partial: the skill names files the scanner could not resolve"
+    assert skill_gates.describe(skill) == ("fs: security incomplete, quality incomplete; "
+                                           "analysis partial: the skill names files the scanner could not resolve")
+
+
+def _stub_skills(tmp_path, monkeypatch, outcome):
+    skills = tmp_path / "skills"
+    (skills / "a").mkdir(parents=True)
+    (skills / "a" / "SKILL.md").write_text("# a\n")
+    calls = []
+    monkeypatch.setattr(skill_gates, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(skill_gates, "ensure_image", lambda: "img:1.4.0-abc")
+    monkeypatch.setattr(skill_gates, "_scan", lambda image, sk, name, out: calls.append(name) or outcome(name))
+    return skills, calls
+
+
+def test_scanner_error_is_not_cached_so_a_retry_scans_again(tmp_path, monkeypatch):
+    skills, calls = _stub_skills(tmp_path, monkeypatch, lambda n: skill_gates.summarize(n, None, "docker error"))
+    assert skill_gates.scan(skills)["skills"][0]["status"] == "error"
+    skill_gates.scan(skills)
+    assert calls == ["a", "a"]
+
+
+def test_manual_rerun_refreshes_while_runs_reuse(tmp_path, monkeypatch):
+    ok = {**REPORT, "overall_status": "passed", "finding_groups": [], "results": [{"validator": "QUALITY", "status": "passed"}]}
+    skills, calls = _stub_skills(tmp_path, monkeypatch, lambda n: skill_gates.summarize(n, ok))
+    skill_gates.scan(skills, reuse=True)
+    skill_gates.scan(skills, reuse=True)  # another task of the sweep
+    assert calls == ["a"]
+    skill_gates.scan(skills, reuse=False)  # `skill-gates RUN` by hand
+    assert calls == ["a", "a"]
+
+
+def test_no_scan_starts_after_a_stop_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(skill_gates, "_STOPPING", True)
+    result = skill_gates._scan("img", tmp_path, "a", tmp_path)
+    assert result["status"] == "error" and "stopped" in result["reason"]
