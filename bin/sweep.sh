@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Run several catalog tasks against one SDK build, then write one summary table.
+#
+#   bin/sweep.sh [options] [TASK ...]
+#
+# TASK is a folder under tasks/<sdk>/ (e.g. fedstats-tabular) or a path.
+# Default tasks: fedstats-tabular fedstats-image convert-pytorch convert-lightning
+# convert-huggingface.
+#
+# Options:
+#   --parallel N   tasks run at the same time (default: 2). Each task also runs
+#                  up to --concurrent trials per arm, so containers = N x that.
+#   --sdk NAME     task folder group under tasks/ (default: nvflare)
+#   --out FILE     summary file (default: jobs/sweep-<stamp>-<id>.md)
+#   Any other option (--agent, --model, --ref, --attempts, --concurrent, ...)
+#   is passed to bin/run.sh for every task.
+#
+# Each task's log goes to jobs/sweep-<stamp>-<id>/<task>.log. A failed task
+# does not stop the others; the summary covers every run that produced trials,
+# and the sweep exits nonzero if any task failed or no run produced trials.
+#
+# Ctrl-C stops every task and removes the run folders this sweep created that
+# did not finish (no report.md), plus the sweep's log folder; finished runs are
+# kept and listed. Each removed folder is printed.
+#
+# Example:
+#   bin/sweep.sh --agent codex --ref 8587f97
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
+
+PARALLEL=2
+SDK="nvflare"
+OUT=""
+run_args=()
+tasks=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --parallel) PARALLEL="$2"; shift 2 ;;
+    --sdk) SDK="$2"; shift 2 ;;
+    --out) OUT="$2"; shift 2 ;;
+    --*) run_args+=("$1" "$2"); shift 2 ;;
+    *) tasks+=("$1"); shift ;;
+  esac
+done
+if [[ ${#tasks[@]} -eq 0 ]]; then
+  tasks=(fedstats-tabular fedstats-image convert-pytorch convert-lightning convert-huggingface)
+fi
+
+# One unique ID per sweep (mktemp creates the log folder atomically), used for
+# its log folder, run registry and default summary, so two sweeps started in
+# the same second never share any of them.
+JOBS="$ROOT/jobs"
+mkdir -p "$JOBS"
+LOGS="$(mktemp -d "$JOBS/sweep-$(date +%Y%m%d_%H%M%S)-XXXX")"
+OUT="${OUT:-$LOGS.md}"
+
+task_dirs=()
+for t in "${tasks[@]}"; do
+  d="$t"
+  [[ -d "$d" ]] || d="$ROOT/tasks/$SDK/$t"
+  [[ -f "$d/task.toml" ]] || { echo "No task folder for '$t' ($d)" >&2; exit 2; }
+  task_dirs+=("$d")
+done
+
+# Build the SDK once up front so parallel tasks share the cached build.
+ref=""; repo=""
+for ((i = 0; i < ${#run_args[@]}; i += 2)); do
+  case "${run_args[i]}" in
+    --ref) ref="${run_args[i+1]}" ;;
+    --sdk-repo) repo="${run_args[i+1]}" ;;
+  esac
+done
+# Trials per arm, as run.sh decides it: --attempts, else 1 for nop/oracle, else 3.
+ATTEMPTS=3
+for ((i = 0; i < ${#run_args[@]}; i += 2)); do
+  case "${run_args[i]}" in
+    --agent) case "${run_args[i+1]}" in nop|oracle) ATTEMPTS=1 ;; esac ;;
+  esac
+done
+for ((i = 0; i < ${#run_args[@]}; i += 2)); do
+  [[ "${run_args[i]}" == "--attempts" ]] && ATTEMPTS="${run_args[i+1]}"
+done
+prep=(uv run --quiet python -m skill_uplift prepare --sdk "$SDK")
+[[ -n "$ref" ]] && prep+=(--ref "$ref")
+[[ -n "$repo" ]] && prep+=(--sdk-repo "$repo")
+echo "Preparing the SDK (a new commit builds the wheel, a few minutes; log: $LOGS/prepare.log)"
+# A ticker in the background; the build stays in the foreground so Ctrl-C reaches it.
+( start=$SECONDS; while sleep 15; do echo "  ... still preparing the SDK ($((SECONDS - start))s)"; done ) &
+ticker=$!
+prep_ok=1
+(cd "$ROOT" && "${prep[@]}" >"$LOGS/prepare.log" 2>&1) || prep_ok=0
+kill "$ticker" 2>/dev/null || true
+wait "$ticker" 2>/dev/null || true
+[[ $prep_ok -eq 1 ]] || { echo "SDK build failed; see $LOGS/prepare.log" >&2; exit 1; }
+echo "SDK ready: $(grep -o '"commit": "[0-9a-f]*"' "$LOGS/prepare.log" | head -1 | cut -d'"' -f4 | cut -c1-12)"
+
+# Each run.sh records the exact run folder it creates here, so the sweep never
+# mistakes another run (started elsewhere, for the same task) for its own.
+REGISTRY="$LOGS/runs.txt"
+: >"$REGISTRY"
+
+echo "Running ${#task_dirs[@]} task(s), $PARALLEL at a time; logs in $LOGS"
+
+# Run folders this sweep created, as its run.sh invocations recorded them.
+sweep_runs() { [[ -f "$REGISTRY" ]] && sort -u "$REGISTRY" || true; }
+
+# Progress at the start and every PROGRESS_SECONDS (default 60): per task, its arm
+# and trials finished; per trial, elapsed time and phase (skill_uplift/progress.py).
+progress() {
+  sleep 5  # let the first run folders appear, then report at once and every interval
+  while true; do
+    # shellcheck disable=SC2046
+    (cd "$ROOT" && python3 -m skill_uplift.progress "$JOBS" $(sweep_runs) --attempts "$ATTEMPTS") || true
+    sleep "${PROGRESS_SECONDS:-60}"
+  done
+}
+progress &
+progress_pid=$!
+trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
+
+on_interrupt() {
+  trap - INT TERM
+  echo
+  echo "Stopping: waiting for the tasks to shut down their containers..."
+  kill "$progress_pid" 2>/dev/null || true
+  # Ctrl-C already reached every task (same process group). Wait, up to 3 minutes,
+  # until no Harbor process still writes into this sweep's runs (it stops containers).
+  runs="$(sweep_runs)"
+  for _ in $(seq 1 90); do
+    busy=0
+    for run in $runs; do pgrep -f "harbor run .*$JOBS/$run" >/dev/null 2>&1 && busy=1; done
+    [[ $busy -eq 0 ]] && break
+    sleep 2
+  done
+  [[ $busy -eq 1 ]] && echo "Note: some Harbor processes are still running; check with: ps aux | grep 'harbor run'"
+  while IFS= read -r run; do
+    if [[ -f "$JOBS/$run/report.md" ]]; then
+      echo "  kept (finished)  jobs/$run"
+    else
+      rm -r "${JOBS:?}/$run"
+      echo "  removed          jobs/$run"
+    fi
+  done < <(sweep_runs)
+  rm -r "${LOGS:?}"
+  echo "  removed          ${LOGS#"$ROOT"/}"
+  left=$(docker ps -q --filter "label=com.docker.compose.project" --filter "status=running" 2>/dev/null | wc -l | tr -d ' ')
+  [[ "$left" != "0" ]] && echo "Note: $left compose container(s) still running; check with: docker ps"
+  exit 130
+}
+trap on_interrupt INT TERM
+
+export ROOT LOGS
+export SKILL_UPLIFT_RUN_REGISTRY="$REGISTRY"
+# In the foreground: Ctrl-C reaches xargs, run.sh and Harbor together (a
+# background job would ignore it), then the trap runs once xargs exits.
+printf '%s\n' "${task_dirs[@]}" | xargs -P "$PARALLEL" -I{} bash -c '
+  dir="$1"; shift
+  name="$(basename "$dir")"
+  echo "  start  $name"
+  if "$ROOT/bin/run.sh" "$dir" "$@" >"$LOGS/$name.log" 2>&1; then echo "  done   $name"
+  else echo "  FAILED $name (see $LOGS/$name.log)"; exit 1; fi
+' _ {} ${run_args[@]+"${run_args[@]}"} && tasks_ok=1 || tasks_ok=0
+
+new_runs=()
+while IFS= read -r name; do
+  [[ -f "$JOBS/$name/sdk.lock.json" ]] && new_runs+=("$JOBS/$name")
+done < <(sweep_runs)
+
+if [[ ${#new_runs[@]} -eq 0 ]]; then
+  echo "No run folders were created; see the logs in $LOGS" >&2
+  exit 1
+fi
+summary_ok=1
+(cd "$ROOT" && uv run --quiet python -m skill_uplift summary "${new_runs[@]}" --out "$OUT") || summary_ok=0
+echo "Summary: $OUT"
+# Results that exist are always written; the exit status still says whether
+# every task finished (xargs ran the rest after any failure).
+if [[ $tasks_ok -eq 0 || $summary_ok -eq 0 ]]; then
+  echo "Some tasks failed; see the logs in $LOGS" >&2
+  exit 1
+fi
