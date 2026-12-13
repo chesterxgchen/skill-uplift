@@ -180,7 +180,7 @@ def main() -> None:
                 print(f"Why: model suggestions {done}" if done else "Why: no breakdown, no model suggestions")
             except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
                 print(f"Why: model suggestions failed ({type(error).__name__}: {error})")
-        text = render(args.run_dir)
+        text = render(args.run_dir, why_current=current is not None)
         out.write_text(text)
         print(text)
         print(f"Summary: {out}")
