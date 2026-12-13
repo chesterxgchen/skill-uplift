@@ -35,7 +35,8 @@ RESULT_FILE = "skill_gates.json"
 SKILLEVALUATOR_VERSION = "1.4.0"
 PARALLEL = 4
 TIMEOUT_SECONDS = 600  # one skill's scan
-BUILD_TIMEOUT_SECONDS = 1200  # the image build
+BUILD_TIMEOUT_SECONDS = 1200
+INSPECT_TIMEOUT_SECONDS = 60  # the image build
 LOCK_WAIT_SECONDS = 1800  # waiting for another run's scan of the same skills
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
@@ -64,7 +65,10 @@ def image_tag() -> str:
 
 def ensure_image() -> str:
     tag = image_tag()
-    if subprocess.run(["docker", "image", "inspect", tag], capture_output=True, check=False).returncode != 0:
+    inspect = subprocess.run(
+        ["docker", "image", "inspect", tag], capture_output=True, check=False, timeout=INSPECT_TIMEOUT_SECONDS
+    )
+    if inspect.returncode != 0:
         print(f"Building {tag} (SkillEvaluator {SKILLEVALUATOR_VERSION}, a few minutes the first time) ...", flush=True)
         subprocess.run(
             ["docker", "build", "--quiet", "-t", tag, str(DOCKERFILE_DIR)],
@@ -164,8 +168,6 @@ def _scan(image: str, skills: Path, name: str, out: Path) -> dict:
     container = f"skill-gates-{uuid.uuid4().hex[:12]}"
     command = [
         "docker", "run", "--rm", "--name", container, "--user", f"{os.getuid()}:{os.getgid()}",
-        # SkillSpector's default OSV.dev timeout is too short for skills with many dependencies.
-        "-e", "SKILLSPECTOR_OSV_TIMEOUT=60",
         "-v", f"{skills.resolve()}:/skills:ro", "-v", f"{out.resolve()}:/out",
         image, "tier1", f"/skills/{name}", "--no-llm", "-r", "json", "-o", f"/out/{name}",
     ]
