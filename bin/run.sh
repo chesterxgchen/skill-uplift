@@ -161,17 +161,25 @@ if [[ "$(json_get sdk_source)" != "release" && ( "$AGENT" == "claude" || "$AGENT
   agent_args+=(--ak disable_web_search=true)
 fi
 
-# Skill gates (SkillEvaluator Tier-1, keyless, cached per skills content) run
+# Skill gates (SkillEvaluator Tier-1, keyless, cached per skill content) run
 # before the trials, so a scan never competes with either arm for CPU. In a
-# sweep the skills were scanned once before the tasks, and this copies that
-# result into the run. A failed gate is reported, never scored (docs/design.md,
-# "Skill gates"); a gate run that fails is logged and the report shows "not run".
-echo "== skill gates (SkillEvaluator Tier-1; a minute the first time, cached after)"
-if (cd "$ROOT" && uv run --quiet python -m skill_uplift skill-gates "$RUN_DIR" --reuse) >"$RUN_DIR/skill_gates.log" 2>&1; then
-  grep -E '^Skill gates:' "$RUN_DIR/skill_gates.log" || true
+# sweep, the run takes its results from the sweep's preflight scan and never
+# scans. A failed gate is reported, never scored (docs/design.md, "Skill
+# gates"); a gate run that fails is logged and the report shows "not run", but
+# Ctrl-C stops the run before any trial.
+gates=(skill-gates "$RUN_DIR")
+if [[ -n "${SKILL_UPLIFT_GATES_PREFLIGHT:-}" ]]; then
+  echo "== skill gates (from the sweep's preflight scan)"
+  gates+=(--from "$SKILL_UPLIFT_GATES_PREFLIGHT")
 else
-  echo "Skill gates failed to run (see $RUN_DIR/skill_gates.log); the report shows them as not run" >&2
+  echo "== skill gates (SkillEvaluator Tier-1; a minute the first time, cached after)"
+  gates+=(--reuse)
 fi
+gates_rc=0
+(cd "$ROOT" && uv run --quiet python -m skill_uplift "${gates[@]}") >"$RUN_DIR/skill_gates.log" 2>&1 || gates_rc=$?
+if (( gates_rc >= 128 )); then echo "Skill gates interrupted; run stopped before the trials" >&2; exit "$gates_rc"; fi
+if (( gates_rc == 0 )); then grep -E '^Skill gates:' "$RUN_DIR/skill_gates.log" || true
+else echo "Skill gates failed to run (see $RUN_DIR/skill_gates.log); the report shows them as not run" >&2; fi
 
 common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 

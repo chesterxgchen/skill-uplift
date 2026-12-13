@@ -180,7 +180,7 @@ skill-uplift measures by execution).
 
 ```text
 bin/sweep.sh prepare -> skill-gates --skills (once per skills build) -> tasks
-bin/run.sh   materialize -> skill-gates (cached: a copy) -> trials -> report
+bin/run.sh   materialize -> skill-gates (in a sweep: from the preflight) -> trials -> report
 skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
              pinned image: base by digest, SkillEvaluator 1.4.0 and SkillSpector
              2.13.7 by commit, Semgrep by version, every Python dependency by a
@@ -191,9 +191,12 @@ output       RUN/skill_gates.json
 ```
 
 - **Once per skills build, before the trials.** A sweep scans the prepared
-  skills once, right after `prepare` and before any task; each `bin/run.sh`
-  then scans its own `skills/` with `--reuse`, which copies the cached results
-  into the run (a standalone run scans there, before its trials). The scan
+  skills once, right after `prepare` and before any task, into the sweep's
+  `skill_gates.json`. Each task takes its results from that file, scan errors
+  included, and never scans (`skill-gates RUN --from FILE`); a skill missing
+  from it or changed since is an error result, and with no preflight result the
+  runs show the gates as not run. A standalone run scans with `--reuse` before
+  its trials. The scan
   never overlaps a trial, so it cannot slow one arm. The cache is per skill
   content, so a task that excludes some skills still reuses the sweep's scan,
   and only a changed skill is scanned again. A manual `skill-gates RUN` scans
@@ -214,7 +217,8 @@ output       RUN/skill_gates.json
   it, skills that declare dependencies come back incomplete.
 - **Bounded and stoppable.** The image check (1 minute), the image build (20
   minutes) and each skill's scan (10 minutes) have deadlines. On Ctrl-C or
-  SIGTERM the scan kills its containers and starts no queued scan.
+  SIGTERM the scan kills its containers, starts no queued scan and exits with
+  the signal's code; `bin/run.sh` and `bin/sweep.sh` then stop before any trial.
 - **Security and quality.** Each skill gets two verdicts. Security: the
   security scan, secrets, code risk, PII, Unicode smuggling, dependency audit
   and code integrity. Quality: schema, the quality score (0-100 and grade),
