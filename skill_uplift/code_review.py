@@ -26,6 +26,7 @@ REVIEWERS = {
 }
 REVIEW_VERSION = "review-1"
 MAX_FILE_CHARS = 20_000
+MAX_SOLUTION_CHARS = 120_000  # per trial; files past it are listed, not shown
 PROMPT = """You review code written by different solvers for the same task. The solvers are
 anonymous (S1, S2, ...) and listed in random order. Compare them against each other.
 
@@ -54,14 +55,21 @@ SOLUTIONS:
 
 def _solution(label: str, files: list[Path], root: Path, metrics: dict) -> str:
     parts = [f"=== {label} ===", f"metrics: {json.dumps(metrics)}"]
+    budget, omitted = MAX_SOLUTION_CHARS, []
     for path in files:
+        rel = path.relative_to(root) if path.is_relative_to(root) else path.name
         try:
             text = path.read_text(errors="replace")[:MAX_FILE_CHARS]
         except OSError:
             continue
-        rel = path.relative_to(root) if path.is_relative_to(root) else path.name
+        if len(text) > budget:
+            omitted.append(str(rel))
+            continue
+        budget -= len(text)
         numbered = "\n".join(f"{i:4d} {line}" for i, line in enumerate(text.splitlines(), 1))
         parts.append(f"--- {rel} ---\n{numbered}")
+    if omitted:
+        parts.append("(also created, not shown for length: " + ", ".join(omitted) + ")")
     return "\n".join(parts)
 
 
@@ -108,7 +116,8 @@ def review_run(run_dir: Path, reviewer: str = "claude", seed: int | None = None)
     command = REVIEWERS[reviewer]
     done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=1800)
     if done.returncode != 0:
-        raise SystemExit(f"Reviewer {reviewer} failed ({done.returncode}): {done.stderr[-2000:]}")
+        detail = (done.stderr.strip() or done.stdout.strip())[-2000:]
+        raise SystemExit(f"Reviewer {reviewer} failed ({done.returncode}): {detail}")
     reply = parse_reply(done.stdout)
     result = {
         "review_version": REVIEW_VERSION,
