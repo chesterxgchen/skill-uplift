@@ -81,3 +81,14 @@ def test_html_summary_has_overview_and_category_sections(tmp_path, monkeypatch):
     for heading in ("Needs attention", "Overview", "Result accuracy", "Skill quality", "Code quality and layout", "Notes"):
         assert f"<h2>{heading}</h2>" in page
     assert "skills used more tokens than baseline" in page and "<script" not in page
+
+
+def test_summary_json_lists_each_task_and_its_run(tmp_path, monkeypatch):
+    import json
+
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-codex-aaaa", "8587f97b7abc")
+    monkeypatch.setattr(summary, "load_run", lambda _: [_trial("with_skills", 1, 200, 1500, {"job_generated": 1})])
+    data = json.loads(summary.to_json(summary.collect([run])))
+    task = data["tasks"][0]
+    assert task["task"] == "fedstats-tabular" and task["run_dir"].endswith("20261212_1-fedstats-tabular-codex-aaaa")
+    assert task["arms"]["with_skills"]["pass"] == "1/1"

@@ -1,5 +1,6 @@
 .cache/
 jobs/
+sweeps/
 .env
 __pycache__/
 *.pyc

@@ -115,6 +115,11 @@ def collect(run_dirs: list[Path]) -> list[dict]:
     return tasks
 
 
+def to_json(tasks: list[dict]) -> str:
+    """The summary's numbers for tools (summary.json)."""
+    return json.dumps({"tasks": tasks}, indent=2, default=str) + "\n"
+
+
 def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
     tasks = collect(run_dirs) if tasks is None else tasks
     rows, gaps, token_flags = [], [], []

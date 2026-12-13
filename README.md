@@ -122,7 +122,7 @@ bin/sweep.sh --agent codex --ref 8587f97            # default task set; or name 
 bin/sweep.sh --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
 ```
 
-The table is written to `jobs/sweep-<stamp>-<id>.md`, with task logs in `jobs/sweep-<stamp>-<id>/`. To rebuild it, or to combine
+The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
 earlier runs: `uv run python -m skill_uplift summary --commit 8587f97 --agent codex`.
 
 ## Inputs: where the prompt and the job folder go
