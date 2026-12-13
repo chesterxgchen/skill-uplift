@@ -16,6 +16,7 @@
 #                          no agent-written code to compare, always use the metrics). A fixed judge, separate from --agent, so runs of different agents
 #                          are graded on the same scale; it gets the task prompt and the trials' code,
 #                          and runs with no tools or host file access (Codex cannot, so it is not offered)
+#                          The same judge also writes suggested fixes for report.md's Why (why_judge.json).
 #   --attempts N           attempts per arm (default: 3; 1 for nop and oracle, which have no
 #                          agent variance). One attempt is too noisy to compare arms.
 #   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
@@ -214,7 +215,13 @@ elif [[ "$JUDGE" != "none" ]]; then
   (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --judge "$JUDGE") \
     || echo "Code review failed; code quality uses deterministic metrics" >&2
 fi
-(cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
+# The --judge also writes model suggestions for the Why (report --judge; never for nop/oracle).
+REPORT_JUDGE=()
+if [[ "$JUDGE" != "none" && "$AGENT" != "nop" && "$AGENT" != "oracle" ]]; then
+  REPORT_JUDGE=(--judge "$JUDGE")
+fi
+(cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" ${REPORT_JUDGE[@]+"${REPORT_JUDGE[@]}"} \
+  | grep -E '^(Summary|Full report|Why: model)')
 
 # Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
 # opt-in (SKILL_UPLIFT_DIAGNOSTICS=1): an investigator agent reads the trial

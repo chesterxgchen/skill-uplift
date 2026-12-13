@@ -37,6 +37,66 @@ def _unrecovered_failures(record_dir: Path | None, limit: int = 3) -> list[str]:
     return [f"`{r['command']}` (exit {r['exit']}): {r['root_cause']}" for r in rows[:limit]]
 
 
+def _phases(record_dir: Path | None) -> dict | None:
+    """Commands and time per phase of one trial, from the same breakdown as why.json."""
+    if record_dir is None:
+        return None
+    from skill_uplift import why
+
+    found = why.trial_breakdown(record_dir)
+    if found is None:
+        return None
+    return {p: {"commands": v["commands"], "seconds": round(v["seconds"], 1)}
+            for p, v in found["phases"].items() if v["commands"] or v["seconds"] >= 1}
+
+
+def phase_text(phases: dict | None) -> str:
+    """Commands per phase, in the fixed phase order: 'read skills 9, explore 6, ...'."""
+    from skill_uplift.why import PHASES
+
+    if not phases:
+        return "n/a"
+    return ", ".join(f"{p} {phases[p]['commands']}" for p in PHASES if phases.get(p, {}).get("commands"))
+
+
+# One fixed hue per phase, in phase order (Okabe-Ito, colorblind-safe); "other" is grey.
+PHASE_COLORS = {
+    "read skills": "#0072B2", "explore": "#56B4E9", "install": "#E69F00", "write": "#009E73",
+    "run and validate": "#CC79A7", "recover": "#D55E00", "other": "#9AA0A6",
+}
+
+
+def phase_bar(phases: dict | None, most: int = 0) -> str:
+    """A stacked bar of the trial's commands by phase, as long as its share of the run's longest trial
+    (most), so trials compare; each segment's tooltip gives commands and time."""
+    from skill_uplift.why import PHASES
+
+    total = sum(v["commands"] for v in (phases or {}).values())
+    if not total:
+        return '<span class="pb-na">n/a</span>'
+    segs = []
+    for p in PHASES:
+        v = (phases or {}).get(p)
+        if not v or not v["commands"]:
+            continue
+        tip = f"{p}: {v['commands']} commands, {v['seconds']:.0f}s"
+        segs.append(f'<span class="pb-seg" style="flex:{v["commands"]};background:{PHASE_COLORS[p]}" '
+                    f'title="{html.escape(tip)}" aria-label="{html.escape(tip)}"></span>')
+    label = html.escape(phase_text(phases))
+    width = 100 * total / max(most, total)
+    return (f'<span class="pb" style="width:{width:.0f}%" role="img" '
+            f'aria-label="Commands by phase: {label}">{"".join(segs)}</span>')
+
+
+PHASE_CSS = (
+    "<style>.pb{display:flex;gap:2px;max-width:100%;height:10px}td.pbc{width:170px;min-width:120px}"
+    ".pb-seg{min-width:3px;height:100%;border-radius:2px}.pb-na{color:var(--muted)}"
+    ".pb-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin:2px 0 8px}"
+    ".pb-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}"
+    "</style>"
+)
+
+
 def collect(run_dir: Path) -> dict | None:
     """Per trial and per arm; None when the run has no trials."""
     from skill_uplift.loaders.harbor import load_run
@@ -79,6 +139,7 @@ def collect(run_dir: Path) -> dict | None:
         ][:3]
         if not t.succeeded:
             why += [f"unrecovered: {f}" for f in _unrecovered_failures(records.get(t.trial))]
+        phases = _phases(records.get(t.trial))
         rows.append(
             {
                 "arm": t.arm,
@@ -97,6 +158,8 @@ def collect(run_dir: Path) -> dict | None:
                 "retries": s.process.get("retries"),
                 "source_modified": s.source_modified,
                 "why": why,
+                # Commands and time per phase (docs/design.md, "Why an arm differs"); None without records.
+                "phases": phases,
             }
         )
     from skill_uplift.report import graded_means
@@ -145,6 +208,11 @@ COLUMNS = (
     ("Retries", "retries", "cnt"),
 )
 
+PHASE_NOTE = (
+    "Commands by phase: every command of the trial in one phase (read skills, explore, install, write, "
+    "run and validate, recover, other), as in report.md's \"Why the arms differ\"."
+)
+
 NOTE = (
     "Every trial of this run. The sections below the run cards compare one trial per arm; "
     "these averages and rows cover all trials, with the same scores as report.md."
@@ -158,14 +226,15 @@ def markdown(data: dict) -> str:
     for arm, label in ARMS:
         a = data["arms"][arm]
         lines.append(f"| {label} | {a['passed']}/{a['trials']} | " + " | ".join(_fmt(a[k], f) for _, k, f in COLUMNS) + " |")
-    lines += ["", "### Trials", "", "| Arm | Trial | Result | " + " | ".join(c[0] for c in COLUMNS) + " | Why |",
-              "|---|---|---|" + "---:|" * len(COLUMNS) + "---|"]
+    lines += ["", "### Trials", "", PHASE_NOTE, "",
+              "| Arm | Trial | Result | " + " | ".join(c[0] for c in COLUMNS) + " | Commands by phase | Why |",
+              "|---|---|---|" + "---:|" * len(COLUMNS) + "---|---|"]
     for r in data["trials"]:
         why = "; ".join(r["why"]).replace("|", "/") if not r["passed"] or r["why"] else ""
         lines.append(
             f"| {dict(ARMS)[r['arm']]} | {r['trial']} | {'pass' if r['passed'] else 'fail'} | "
             + " | ".join(_fmt(r[k], f) for _, k, f in COLUMNS)
-            + f" | {why} |"
+            + f" | {phase_text(r.get('phases'))} | {why} |"
         )
     return "\n".join(lines)
 
@@ -180,22 +249,31 @@ def html_section(data: dict) -> str:
         for arm, label in ARMS
     )
     trial_rows = []
+    most = max((sum(v["commands"] for v in (r.get("phases") or {}).values()) for r in data["trials"]), default=0)
     for r in data["trials"]:
         pill = '<span class="pill s-pass">pass</span>' if r["passed"] else '<span class="pill s-fail">fail</span>'
         why = ""
         if r["why"]:
             items = "".join(f"<li>{e(w)}</li>" for w in r["why"])
-            why = f'<tr class="why"><td></td><td colspan="{len(COLUMNS) + 2}"><ul>{items}</ul></td></tr>'
+            why = f'<tr class="why"><td></td><td colspan="{len(COLUMNS) + 3}"><ul>{items}</ul></td></tr>'
         trial_rows.append(
             f"<tr><td>{e(dict(ARMS)[r['arm']])}</td><td><code>{e(r['trial'])}</code></td><td>{pill}</td>"
             + "".join(f'<td class="n">{e(_fmt(r[k], f))}</td>' for _, k, f in COLUMNS)
+            + f'<td class="pbc">{phase_bar(r.get("phases"), most)}</td>'
             + "</tr>"
             + why
         )
+    from skill_uplift.why import PHASES
+
+    legend = '<div class="pb-legend">' + "".join(
+        f'<span><i style="background:{PHASE_COLORS[p]}"></i>{e(p)}</span>' for p in PHASES) + "</div>"
     return (
-        f'<h2>All Trials</h2><p class="note">{e(NOTE)}</p>'
+        PHASE_CSS
+        + f'<h2>All Trials</h2><p class="note">{e(NOTE)}</p>'
         f'<div class="panel"><h3>Arm averages</h3><table><thead><tr><th>Arm</th><th class="n">Passed</th>{num_heads}'
         f"</tr></thead><tbody>{arm_rows}</tbody></table>"
-        f'<h3>Trials</h3><table class="trials"><thead><tr><th>Arm</th><th>Trial</th><th>Result</th>{num_heads}</tr></thead>'
+        f'<h3>Trials</h3><p class="note">{e(PHASE_NOTE)}</p>{legend}'
+        f'<table class="trials"><thead><tr><th>Arm</th><th>Trial</th><th>Result</th>{num_heads}'
+        f"<th>Commands by phase</th></tr></thead>"
         f"<tbody>{''.join(trial_rows)}</tbody></table></div>"
     )

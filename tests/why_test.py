@@ -225,3 +225,74 @@ def test_a_reference_must_cite_the_exact_path_of_a_file_the_skill_does_not_ship(
 ])
 def test_only_unambiguous_skill_reads_count_as_skill_text(command, only):
     assert why._only_skill_read(command) is only
+
+
+# --- phase bar (full report) -------------------------------------------------
+def test_phase_bar_is_as_long_as_the_trials_share_of_the_longest_and_names_every_phase():
+    from skill_uplift.trial_report import phase_bar, phase_text
+
+    phases = {"explore": {"commands": 6, "seconds": 40.0}, "recover": {"commands": 2, "seconds": 9.0}}
+    bar = phase_bar(phases, most=16)
+    assert 'style="width:50%"' in bar and bar.count('class="pb-seg"') == 2
+    assert 'title="explore: 6 commands, 40s"' in bar
+    assert phase_text(phases) == "explore 6, recover 2"
+    assert "n/a" in phase_bar(None) and phase_text(None) == "n/a"
+
+
+# --- model suggestions (--judge) ----------------------------------------------
+def _judged_run(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, RUN_FAIL, RUN_OK])
+    why.write(tmp_path)
+    return tmp_path
+
+
+def test_judge_keeps_only_cited_known_target_suggestions_and_labels_hypotheses():
+    from skill_uplift import why_judge
+
+    reply = {"suggestions": [
+        {"target": "skill", "title": "Config path", "text": "The skill omits config.json.", "action": "Say where it goes.",
+         "evidence": ["a: FileNotFoundError config.json"], "hypothesis": True},
+        {"target": "skill", "title": "No evidence", "text": "x", "evidence": []},
+        {"target": "agent", "title": "Bad target", "text": "x", "evidence": ["e"]},
+        {"target": "task", "title": "validation adds commands", "text": "repeat of a rule", "evidence": ["e"]},
+    ] + [{"target": "sdk", "title": f"t{i}", "text": "x", "evidence": ["e"]} for i in range(6)]}
+    kept = why_judge.validate(reply, ["validation adds commands"])
+    assert len(kept) == 4 and kept[0]["text"].startswith("Hypothesis: ")
+    assert {k["title"] for k in kept}.isdisjoint({"No evidence", "Bad target", "validation adds commands"})
+
+
+def test_judge_prompt_never_substitutes_placeholders_inside_the_data():
+    from skill_uplift import why_judge
+
+    prompt = why_judge.build_prompt('{"note": "{task}"}', "TASK", "SKILLS {why}")
+    assert '{"note": "{task}"}' in prompt and "SKILLS {why}" in prompt and '{"suggestions": [' in prompt
+
+
+def test_judge_suggestions_reach_the_report_and_go_stale_with_the_breakdown(tmp_path, monkeypatch):
+    from skill_uplift import code_review, why_judge
+    run = _judged_run(tmp_path)
+    reply = {"suggestions": [{"target": "task", "title": "config.json missing", "text": "Hypothesis: the image lacks it.",
+                              "action": "Add it to the task.", "evidence": ["a: FileNotFoundError"]}]}
+
+    class Done:
+        returncode, stdout, stderr = 0, json.dumps(reply), ""
+
+    seen = {}
+    monkeypatch.setattr(code_review, "REVIEWERS", {"claude": ["fake-judge"]})
+    monkeypatch.setattr(why_judge.subprocess, "run", lambda cmd, **k: seen.update(cmd=cmd, input=k["input"]) or Done())
+    why_judge.judge(run, "claude")
+    assert seen["cmd"] == ["fake-judge"] and "WHY.JSON" in seen["input"]
+    lines = "\n".join(why_judge.markdown(why_judge.load(run)))
+    assert "### Model suggestions" in lines and "[task] config.json missing" in lines
+    (run / why.RESULT_FILE).write_text((run / why.RESULT_FILE).read_text().replace('"schema"', '"schema" ', 1))
+    assert why_judge.load(run) is None  # a new breakdown: the old suggestions are not shown
+
+
+def test_judge_text_is_cut_at_a_sentence_end():
+    from skill_uplift import why_judge
+
+    text = "First point is here. " * 100
+    out = why_judge._clip(text, 1500)
+    assert len(out) <= 1500 and out.endswith("here.")
