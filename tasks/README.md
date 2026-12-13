@@ -11,7 +11,7 @@ tasks/<sdk>/<task>/
 ├── prompt.md      the prompt, given to both arms as written
 ├── source/        optional: starting project kept next to the task
 ├── tests/         optional: extra checks, run after the SDK template's checks
-└── solution/      optional: reference solution (solve.sh) that bin/run.sh --agent oracle runs
+└── solution/      optional: reference solution (solve.sh) that uplift run --agent oracle runs
 ```
 
 ## Tasks
@@ -74,7 +74,7 @@ rounds = 2
 timeout_sec = 3600.0
 ```
 
-`--check KEY=VALUE` on `bin/run.sh` overrides a `[checks]` value for one run.
+`--check KEY=VALUE` on `uplift run` overrides a `[checks]` value for one run.
 
 For tabular FedStats tasks, CSV files have a header by default. For headerless
 files, set `csv_format = "no_header"` and `columns = ["age", "visits"]` under
@@ -91,11 +91,11 @@ to select the headerless criteria. For an ad hoc pair, pass
    the unattended dependency-install authorization; do not add your own.
 3. Point `source` at the starting project.
 4. Run it once with no agent to check the setup:
-   `bin/run.sh tasks/<sdk>/<task> --agent nop`
-5. Run it for real: `bin/run.sh tasks/<sdk>/<task> --agent claude` (3 attempts per arm by default).
+   `uplift run tasks/<sdk>/<task> --agent nop`
+5. Run it for real: `uplift run tasks/<sdk>/<task> --agent claude` (3 attempts per arm by default).
 
 To try a prompt without creating a task, use
-`bin/run.sh pair --sdk <sdk> --prompt FILE JOB_DIR`.
+`uplift run pair --sdk <sdk> --prompt FILE JOB_DIR`.
 
 ## What gets copied
 

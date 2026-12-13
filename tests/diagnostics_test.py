@@ -56,7 +56,7 @@ def test_changed_cli_version_rebuilds(monkeypatch):
 def test_missing_credentials_stop_before_any_work(monkeypatch, tmp_path):
     for name in diagnostics.CREDENTIAL_ENV["claude"]:
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(SystemExit, match="bin/diagnose.sh"):
+    with pytest.raises(SystemExit, match="uplift diagnose"):
         diagnostics.diagnose(tmp_path, agent="claude")
     assert not (tmp_path / "bench").exists()
 

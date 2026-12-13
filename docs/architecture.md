@@ -36,7 +36,7 @@ flowchart LR
 |---|---|---|
 | 1. Prepare SDK | `skill_uplift/sdk.py` | `.cache/sdk/{sdk}/{commit}/`: wheels, skills, `lock.json`, source |
 | 2. Generate task | `skill_uplift/task.py` | `jobs/{run}/task/{name}/`: a complete Harbor task |
-| 3. Run both arms | `bin/run.sh` → `harbor run` (twice) | `jobs/{run}/baseline/`, `jobs/{run}/with_skills/` |
+| 3. Run both arms | `uplift run` (`bin/run.sh`) → `harbor run` (twice) | `jobs/{run}/baseline/`, `jobs/{run}/with_skills/` |
 | 4. Verify | `sdks/{sdk}/templates/{template}/tests/` (runs in the container) | `reward.json`, `checks.json`, `evidence/` per trial |
 | 5. Report | `skill_uplift/report.py` | `jobs/{run}/report.md` |
 
@@ -87,7 +87,8 @@ flowchart TB
 
 | Component | Code | Responsibility | Knows about |
 |---|---|---|---|
-| Runner | `bin/run.sh` | Parse options, find credentials, generate the task, call `harbor run` once per arm, write both reports | Harbor CLI, agents |
+| Command | `bin/uplift` | The one entry point: `run`, `sweep`, `report`, `rescore`, `diagnose`, `sdk prepare`; resolves task names and paths, then calls the scripts below and the Python CLI | The scripts and `skill_uplift/__main__.py` |
+| Runner | `bin/run.sh` (`uplift run`) | Parse options, find credentials, generate the task, call `harbor run` once per arm, write both reports | Harbor CLI, agents |
 | Credentials | `bin/lib/credentials.sh` | Find Claude/Codex sign-in (Keychain, files, env) and export it for Harbor | Agent login locations |
 | SDK preparation | `skill_uplift/sdk.py` | Build the wheel and extract the skills from one revision (or the latest release); cache by commit; write `lock.json` | `profile.toml` only, never SDK code |
 | Task generation | `skill_uplift/task.py` | Merge template + task input + SDK build into `jobs/{run}/task/{name}/`; select injected skills; write `task_checks.json` and `runtime.json` | Template layout, task input format |
@@ -113,7 +114,7 @@ bin/
   diagnose.sh            opt-in diagnostics for a finished run
   lib/credentials.sh     agent sign-in discovery
 skill_uplift/            engine (Python, SDK-neutral)
-  __main__.py            CLI: prepare · materialize · report · diagnose
+  __main__.py            Python CLI behind `uplift` (prepare, materialize, report, summary, skill-gates, evaluate-models, review-code, diagnose)
   sdk.py                 stage 1: SDK build and cache
   task.py                stage 2: task generation, skill selection, runtime.json
   report.py              stage 5: summary report, failure classification
@@ -233,8 +234,8 @@ Cached as:
 └── src/          extracted source (repo mode), used by tasks with source.sdk_path
 ```
 
-A second run at the same commit reuses the cache. `bin/prepare-sdk.sh` runs
-this stage alone; `bin/run.sh` runs it on demand.
+A second run at the same commit reuses the cache. `uplift sdk prepare` runs
+this stage alone; `uplift run` runs it on demand.
 
 ## Stage 2: Generate the run's task
 
@@ -354,7 +355,7 @@ way to reach the result passes.
 
 A run gets two reports, both written offline from the run folder (no Docker,
 Harbor, or SDK installation), re-creatable with
-`uv run python -m skill_uplift report jobs/{run}`:
+`uplift report jobs/{run}`:
 
 | Report | Where | What |
 |---|---|---|
@@ -466,8 +467,8 @@ spec and report plugin currently live in
 
 ### Agent-driven diagnostics
 
-`bin/diagnose.sh RUN` runs agent-skills-bench's two agent steps on the result
-root; with `SKILL_UPLIFT_DIAGNOSTICS=1` (or `bin/sweep.sh --diagnose` for every task in a sweep), `bin/run.sh` starts it in the background
+`uplift diagnose RUN` runs agent-skills-bench's two agent steps on the result
+root; with `SKILL_UPLIFT_DIAGNOSTICS=1` (or `uplift sweep --diagnose` for every task in a sweep), `uplift run` starts it in the background
 after a Claude or Codex run. It is opt-in because an investigator agent reads
 evidence written by the agent under test, with the investigator's API key.
 Each trial is investigated with its own peer (attempt k of each arm) and has its
@@ -476,7 +477,7 @@ attempt, and a "Diagnostics for other attempts" list links the rest. And
 `bench/diagnostics_status.json` is `done` only when every step succeeded and
 the final reports are written (otherwise `failed`, listing each failure).
 Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
-describe the evidence the rebuild replaces; rerun `bin/diagnose.sh RUN` after it.
+describe the evidence the rebuild replaces; rerun `uplift diagnose RUN` after it.
 **Write discipline for `RUN/bench/`.** A run's full report is written only by a
 thread that holds the run's lock (`RUN/.skill-uplift.lock`,
 `skill_uplift/runlock.py`); a second writer stops at once with a message
@@ -526,7 +527,7 @@ credential values are redacted from every diagnostics output. Codex reads files
 through its shell, so a Codex investigator (`--agent codex`) does not have
 that isolation. The image is built on first use and rebuilt when the host CLI
 version changes. Only missing diagnostics run (an assessment counts only with a verdict for
-every criterion), so `bin/diagnose.sh RUN` can be repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
+every criterion), so `uplift diagnose RUN` can be repeated; progress is in `bench/diagnostics_status.json` and `RUN/diagnostics.log`.
 The investigator defaults to Claude (`--agent codex` needs `OPENAI_API_KEY`,
 since a ChatGPT sign-in file is not mounted).
 

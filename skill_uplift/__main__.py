@@ -34,7 +34,7 @@ def _write_bench_report(run_dir: Path) -> None:
     try:
         from skill_uplift.adapters.bench import build_result_root, has_agent_events
     except ModuleNotFoundError as error:  # run outside `uv run`, without PyYAML
-        print(f"Full report: skipped ({error}; run with `uv run python -m skill_uplift report`)")
+        print(f"Full report: skipped ({error}; run with `uplift report RUN`)")
         return
     if not has_agent_events(run_dir):
         print("Full report: skipped (no Claude or Codex agent events in this run)")
@@ -49,7 +49,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="skill_uplift")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("prepare", help="Build or collect an SDK's wheels and skills into the cache")
+    p = sub.add_parser("prepare", prog="uplift sdk prepare", help="Build or collect an SDK's wheels and skills into the cache")
     p.add_argument("--sdk", default="nvflare")
     p.add_argument("--ref", help="Git ref for source.type = 'repo' (default: the latest release if the profile sets release_package, else default_ref)")
     p.add_argument("--sdk-repo", help="SDK checkout (default: SDK_REPO or profile source.repo)")

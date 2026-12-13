@@ -72,7 +72,7 @@ repeat on every SDK revision, agent, and model.
 
 ## How it works
 
-**One task** (`bin/run.sh`):
+**One task** (`uplift run`):
 
 ```mermaid
 flowchart LR
@@ -88,14 +88,14 @@ flowchart LR
   G --> R
 ```
 
-**Several tasks against one SDK build** (`bin/sweep.sh`):
+**Several tasks against one SDK build** (`uplift sweep`):
 
 ```mermaid
 flowchart LR
   P["Prepare the SDK once<br/>wheel + skills, cached"] --> SG["Skill gates once<br/>sweeps/{sweep}/skill_gates.json"]
-  SG --> T1["bin/run.sh task 1<br/>(one-task flow above)"]
-  SG --> T2["bin/run.sh task 2"]
-  SG --> TN["bin/run.sh task N"]
+  SG --> T1["uplift run task 1<br/>(one-task flow above)"]
+  SG --> T2["uplift run task 2"]
+  SG --> TN["uplift run task N"]
   T1 --> J["jobs/{run}/report.md<br/>one per task"]
   T2 --> J
   TN --> J
@@ -121,17 +121,33 @@ See [docs/design.md](docs/design.md) for the reasoning and
 
 ```bash
 uv tool install "harbor==0.27.0" --python 3.12      # once
+ln -s "$PWD/bin/uplift" ~/.local/bin/uplift          # once: `uplift` on your PATH
 
 # A task from the catalog
-bin/run.sh tasks/nvflare/convert-pytorch --agent claude --attempts 3
+uplift run convert-pytorch --agent claude --attempts 3
 
 # Same, with a blind Claude review grading each trial's code quality
 # (default --judge none: deterministic code metrics)
-bin/run.sh tasks/nvflare/convert-pytorch --agent codex --judge claude
+uplift run convert-pytorch --agent codex --judge claude
 
 # Your own prompt and job folder, no task folder needed
-bin/run.sh pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job --agent codex
+uplift run pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job --agent codex
 ```
+
+`uplift` is the one command; it works from any folder and writes under this
+repository (`jobs/`, `sweeps/`). A **run** is one task, both arms (a folder
+under `jobs/`); a **sweep** is several tasks (a folder under `sweeps/`).
+
+| Command | What it does |
+|---|---|
+| `uplift run TASK` | One task, with and without the SDK's skills |
+| `uplift sweep [TASK ...]` | Several tasks against one SDK build, then one summary |
+| `uplift report RUN\|SWEEP` | Rebuild a run's reports or a sweep's summary; `uplift report RUN RUN ... --out FILE` combines runs |
+| `uplift rescore RUN --gates\|--models\|--code-review` | Redo one measurement of a run (skill gates, model quality, code review), then rebuild its reports |
+| `uplift diagnose RUN` | Opt-in root-cause agent for a run |
+| `uplift sdk prepare` | Build an SDK revision's wheels and skills ahead of time (runs do it on demand) |
+
+`uplift COMMAND --help` shows each command's options.
 
 Without `--ref`, `--sdk-repo`, or `SDK_REPO`, a run tests the SDK's latest
 release: the wheel from PyPI (NVFLARE: `nvflare`) and the skills from the git tag
@@ -144,14 +160,14 @@ To test one SDK commit across several tasks, run them all and get one table
 checks that did not always pass):
 
 ```bash
-bin/sweep.sh --agent codex --ref 8587f97            # default task set; or name tasks
-bin/sweep.sh --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
-bin/sweep.sh --agent codex --ref 8587f97 --diagnose  # also run root-cause diagnostics (optional)
-bin/sweep.sh --agent codex --ref 8587f97 --judge claude  # code quality by a blind Claude review (optional)
+uplift sweep --agent codex --ref 8587f97            # default task set; or name tasks
+uplift sweep --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
+uplift sweep --agent codex --ref 8587f97 --diagnose  # also run root-cause diagnostics (optional)
+uplift sweep --agent codex --ref 8587f97 --judge claude  # code quality by a blind Claude review (optional)
 ```
 
-The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console), `skill_gates.json` and `skill_gates.log` (the skill gates scan, once before the tasks) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
-earlier runs: `uv run python -m skill_uplift summary --commit 8587f97 --agent codex`.
+The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console), `skill_gates.json` and `skill_gates.log` (the skill gates scan, once before the tasks) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it: `uplift report sweeps/<sweep>`; to combine
+runs from several sweeps: `uplift report jobs/<run> jobs/<run> ... --out FILE`.
 
 ## Inputs: where the prompt and the job folder go
 
@@ -196,7 +212,7 @@ rounds = 3
 task:
 
 ```bash
-bin/run.sh pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check sites=3
+uplift run pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check sites=3
 ```
 
 In both cases the agent works in `/workspace`, with your project at
@@ -211,7 +227,7 @@ commonly hold secrets (`.env`, key files, `.ssh/`, …); see
 
 ## Options
 
-For `bin/run.sh`; `bin/sweep.sh` passes them to every task.
+For `uplift run`; `uplift sweep` passes them to every task.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -229,7 +245,7 @@ For `bin/run.sh`; `bin/sweep.sh` passes them to every task.
 
 ```text
 jobs/20261206_153000-convert-pytorch-claude/
-├── report.md          short summary (re-create with: uv run python -m skill_uplift report <folder>)
+├── report.md          short summary (re-create with: uplift report <folder>)
 ├── bench/             full report: benchmark_insights.md, metrics_report.md/.html, reports/scenario_report.md
 ├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
 ├── task_input.json    which task input or pair produced it
@@ -251,16 +267,15 @@ Code quality in the overall score comes from deterministic metrics (lines,
 branching complexity, custom framework subclasses) unless a blind agent review
 is recorded. The judge decides only this part (weight 0.06): checks, the outcome,
 time, tokens, commands and retries are measured, not judged. The review is opt-in because it sends the task prompt and every
-trial's code to the judge: add `--judge claude` to `bin/run.sh` or
-`bin/sweep.sh` (the judge is separate from `--agent`, so every agent is graded
+trial's code to the judge: add `--judge claude` to `uplift run` or
+`uplift sweep` (the judge is separate from `--agent`, so every agent is graded
 on the same scale), or run it on a finished run. Claude runs it
 with no tools, MCP servers or host settings, from an empty folder. Codex is not
 offered as a reviewer: it has no mode without tools or host file reads, and the
 trials' code in the prompt is untrusted.
 
 ```bash
-uv run python -m skill_uplift review-code jobs/<run> --judge claude  # writes jobs/<run>/code_review.json
-uv run python -m skill_uplift report jobs/<run> --no-bench # refresh report.md
+uplift rescore jobs/<run> --code-review   # writes jobs/<run>/code_review.json, then refreshes the reports
 ```
 
 `bench/benchmark_insights.md` is the full report, produced by the analysis
@@ -275,15 +290,15 @@ Trials: every trial of both arms, with arm averages and, per trial, its checks,
 graded scores, cost and why it failed or lost points (the engine's own analysis
 covers one trial per arm). Charts follow.
 
-Root-cause diagnostics are optional: `bin/diagnose.sh jobs/<run>` for one run,
-or `bin/sweep.sh --diagnose` for every task in a sweep. Each run uses an
+Root-cause diagnostics are optional: `uplift diagnose jobs/<run>` for one run,
+or `uplift sweep --diagnose` for every task in a sweep. Each run uses an
 investigator agent for several minutes, plus its API tokens.
 
 A trained model the evaluator cannot measure shows model quality as
 n/a, with the reason, not 0. An example is a vocabulary built in code but never
 saved as `vocab.json`. Runs keep the evaluator they were created with; to
 re-score an older run, copy the new `model_eval/` into its `task/` folder and
-run `evaluate-models`, then `report`.
+run `uplift rescore jobs/<run> --models`.
 Use `harbor view jobs/` to browse trials and agent conversations.
 
 **Skill gates.** Every run also checks the skills it injects with
@@ -300,7 +315,7 @@ scans its prepared skills once before its tasks (`sweeps/<sweep>/skill_gates.jso
 and each run copies its results from that scan, errors included, without
 scanning. A standalone run scans before its trials (cached per skill content and
 day). Ctrl-C during a scan stops the run or sweep before any trial. To scan
-again (for example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
+again (for example after a Docker error): `uplift rescore jobs/<run> --gates`. See
 [Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
 Each gate finding carries SkillEvaluator's suggested fix.
 
@@ -341,7 +356,7 @@ sdks/<name>/          tool: one plugin per SDK
   profile.toml          how to build the SDK and where its skills are
   templates/<name>/     Harbor task templates (NVFLARE: train, fedstats): Dockerfile, verifier, defaults
   plugin.py             report labels and per-trial summaries
-bin/                  run.sh, prepare-sdk.sh, diagnose.sh, credential discovery
+bin/                  uplift (the command), and the scripts it runs: run.sh, sweep.sh, prepare-sdk.sh, diagnose.sh, credential discovery
 docker/investigator/  sandbox image for diagnostics
 docker/skill-gates/   SkillEvaluator Tier-1 image for skill gates
 
@@ -372,7 +387,7 @@ verifiers (conversion and federated statistics), paired runs with Claude Code
 and Codex, and agent-skills-bench's full report from those runs, including
 pass@k and paired deltas over `--attempts`, and agent-driven diagnostics
 (root-cause analysis of with-skills regressions and code-quality evaluation,
-run by `bin/diagnose.sh` in a sandbox container; opt-in). Not yet done:
+run by `uplift diagnose` in a sandbox container; opt-in). Not yet done:
 
 - scenarios: one file for agents × models × tasks (repeated attempts of one
   pair already give pass@k and paired deltas)

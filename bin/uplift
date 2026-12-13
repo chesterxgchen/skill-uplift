@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# uplift: the skill-uplift command.
+#
+#   uplift run TASK [options]           one task, with and without the SDK's skills
+#   uplift sweep [TASK ...] [options]   several tasks against one SDK build, then a summary
+#   uplift report RUN|SWEEP|RUN ...     rebuild a run's reports, a sweep's summary,
+#                                       or one summary over several runs (--out FILE)
+#   uplift rescore RUN --gates|--models|--code-review
+#                                       redo one measurement of a run, then rebuild its reports
+#   uplift diagnose RUN [--agent A]     opt-in root-cause agent for a run
+#   uplift sdk prepare [options]        build an SDK revision's wheels and skills ahead of time
+#
+# A RUN is a folder under jobs/ (one task, both arms); a SWEEP is a folder under
+# sweeps/ (several tasks). TASK is a task name under tasks/<sdk>/ or a path.
+# Outputs go under this repository (jobs/, sweeps/), wherever uplift is run from.
+# `uplift COMMAND --help` shows each command's options.
+set -euo pipefail
+
+# This file's real folder, through links (macOS bash 3.2 has no readlink -f).
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" == /* ]] || src="$dir/$src"
+done
+BIN="$(cd -P "$(dirname "$src")" && pwd)"
+ROOT="$(dirname "$BIN")"
+
+usage() { sed -n '2,/^set -euo/p' "$BIN/uplift" | sed '$d' | sed 's/^# \{0,1\}//'; }
+die() { echo "uplift: $*" >&2; exit 2; }
+abspath() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
+# The Python CLI, run in the repository's environment; path arguments are made absolute first.
+py() { (cd "$ROOT" && uv run --quiet python -m skill_uplift "$@"); }
+
+# A task name -> its folder (tasks/<sdk>/NAME), unless it is already a path.
+task_path() {
+  local t="$1" sdk="${2:-nvflare}"
+  if [[ -e "$t" ]]; then abspath "$t"
+  elif [[ -d "$ROOT/tasks/$sdk/$t" ]]; then printf '%s\n' "$ROOT/tasks/$sdk/$t"
+  else die "no task '$t' (not a path, and not under tasks/$sdk/)"
+  fi
+}
+
+cmd="${1:-help}"
+[[ $# -gt 0 ]] && shift
+case "$cmd" in
+  help|-h|--help)
+    usage ;;
+
+  run)
+    [[ $# -gt 0 ]] || exec "$BIN/run.sh" --help
+    case "$1" in
+      -h|--help|pair) exec "$BIN/run.sh" "$@" ;;
+    esac
+    task="$(task_path "$1")"; shift
+    exec "$BIN/run.sh" "$task" "$@" ;;
+
+  sweep)
+    exec "$BIN/sweep.sh" "$@" ;;
+
+  report)
+    [[ $# -gt 0 ]] || die "report needs a RUN folder, a SWEEP folder, or several RUN folders (uplift report --help)"
+    case "$1" in
+      -h|--help)
+        cat <<'EOF'
+uplift report RUN                rebuild RUN/report.md, RUN/why.json and the full report (RUN/bench/)
+uplift report SWEEP              rebuild the sweep's summary (SWEEP/summary.md, .html, .json)
+uplift report RUN RUN ... --out FILE
+                                 one summary over several runs (e.g. from different sweeps)
+EOF
+        exit 0 ;;
+    esac
+    paths=() ; out=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --out) out="$(abspath "$2")"; shift 2 ;;
+        -*) die "report: unknown option $1" ;;
+        *) [[ -d "$1" ]] || die "report: no folder $1"; paths+=("$(abspath "$1")"); shift ;;
+      esac
+    done
+    if [[ ${#paths[@]} -eq 1 && -f "${paths[0]}/sweep.json" ]]; then
+      sweep="${paths[0]}"
+      [[ -f "$sweep/runs.txt" ]] || die "report: $sweep has no runs.txt (no run finished)"
+      runs=()
+      while IFS= read -r line; do [[ -n "$line" && -d "$line" ]] && runs+=("$line"); done < "$sweep/runs.txt"
+      [[ ${#runs[@]} -gt 0 ]] || die "report: no run folder of $sweep exists any more"
+      py summary "${runs[@]}" --out "${out:-$sweep/summary.md}"
+    elif [[ ${#paths[@]} -eq 1 ]]; then
+      if [[ -n "$out" ]]; then py report "${paths[0]}" --out "$out"; else py report "${paths[0]}"; fi
+    else
+      [[ -n "$out" ]] || die "report: several runs need --out FILE for their summary"
+      py summary "${paths[@]}" --out "$out"
+    fi ;;
+
+  rescore)
+    [[ $# -gt 0 ]] || die "rescore needs a RUN folder (uplift rescore --help)"
+    case "$1" in
+      -h|--help)
+        cat <<'EOF'
+uplift rescore RUN [--gates] [--models] [--code-review [--judge claude]]
+  --gates        scan the run's skills again with SkillEvaluator Tier-1 (e.g. after a Docker error)
+  --models       measure the trained models again (e.g. after updating the task's evaluator)
+  --code-review  blind review of every trial's code by --judge (default claude)
+Then rebuilds the run's reports. At least one of --gates, --models, --code-review.
+EOF
+        exit 0 ;;
+    esac
+    run="$(abspath "$1")"; shift
+    [[ -d "$run" ]] || die "rescore: no run folder $run"
+    gates=0 models=0 review=0 judge="claude"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --gates) gates=1; shift ;;
+        --models) models=1; shift ;;
+        --code-review) review=1; shift ;;
+        --judge) judge="$2"; shift 2 ;;
+        *) die "rescore: unknown option $1" ;;
+      esac
+    done
+    [[ $((gates + models + review)) -gt 0 ]] || die "rescore: say what to redo: --gates, --models or --code-review"
+    [[ $gates -eq 0 ]] || py skill-gates "$run"
+    [[ $models -eq 0 ]] || py evaluate-models "$run"
+    [[ $review -eq 0 ]] || py review-code "$run" --judge "$judge"
+    py report "$run" | grep -E '^(Summary|Full report):' || true ;;
+
+  diagnose)
+    [[ $# -gt 0 ]] || exec "$BIN/diagnose.sh" --help
+    case "$1" in -h|--help) exec "$BIN/diagnose.sh" --help ;; esac
+    run="$(abspath "$1")"; shift
+    exec "$BIN/diagnose.sh" "$run" "$@" ;;
+
+  sdk)
+    sub="${1:-}"
+    [[ $# -gt 0 ]] && shift
+    case "$sub" in
+      prepare)
+        args=()
+        while [[ $# -gt 0 ]]; do
+          case "$1" in
+            --sdk-repo) args+=(--sdk-repo "$(abspath "$2")"); shift 2 ;;
+            *) args+=("$1"); shift ;;
+          esac
+        done
+        exec "$BIN/prepare-sdk.sh" ${args[@]+"${args[@]}"} ;;
+      *) die "sdk: the only subcommand is 'prepare' (uplift sdk prepare --help)" ;;
+    esac ;;
+
+  *)
+    echo "uplift: unknown command '$cmd'" >&2
+    usage >&2
+    exit 2 ;;
+esac
