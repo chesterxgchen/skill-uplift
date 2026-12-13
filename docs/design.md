@@ -144,15 +144,99 @@ Examples from the Hugging Face tasks:
 skill-uplift runs targeted end-to-end checks where execution matters
 (conversions, routing, recipe defaults). Findings flow one way as text: an
 outcome failure found here becomes an assertion in the skill's `evals.json`,
-so the broad gate keeps guarding it. skill-uplift does not call SkillEvaluator,
-map its scores onto SkillEvaluator's dimensions, or merge reports. New tasks
+so the broad gate keeps guarding it. skill-uplift does not map SkillEvaluator's scores onto its own
+dimensions or average them in; it runs only Tier-1 (below). New tasks
 are chosen for what only execution reveals, not copied from `evals.json`.
+(That the broad gate runs publicly is not true today, so skill-uplift runs
+Tier-1 itself; see [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run).)
 
-**If a model judge is added**, it stays subordinate to execution: it grades
+**The model judge** (`--judge`) runs in its own context, even when it is the
+same agent as `--agent`: a fresh session with no tools, MCP servers, host
+settings or saved session, from an empty folder, seeing only the task prompt
+and the trials' code, never their conversations. It stays subordinate to execution: it grades
 artifacts (generated code, deployed config, logs), not the transcript; it
 answers only what a deterministic check cannot (for example, whether custom
 server code really keeps the lowest-loss model); and it is reported
 separately and never turns a failed hard check into a pass.
+
+### Skill gates: SkillEvaluator Tier-1 on every run
+
+*Why.* The division of work above assumes SkillEvaluator's gates run on every
+skill change. In open-source NVFLARE they currently do not: the Tier-1 premerge
+job added in NVFlare PR #5114 is no longer on `main`, and NVIDIA's internal
+pipeline (and the `BENCHMARK.md` snapshots it produced) is not something an
+outside contributor can run or reproduce. So skill-uplift runs SkillEvaluator's
+public, pinned Tier-1 on the skills it tests, every run.
+
+*What runs.* Tier-1 static checks only, with no LLM (`skillevaluator tier1
+SKILL --no-llm`): schema, security (SkillSpector), PII, license, code risk,
+secrets (Gitleaks), code integrity (Bandit, Semgrep), dependency audit, Unicode
+smuggling, quality, script lint and harness compatibility. Not run: the LLM
+checks (`--llm`) and Tier-3 (live agent evaluation; deferred: it generates its
+own tasks, grades with an LLM judge, takes hours per run, and overlaps with what
+skill-uplift measures by execution).
+
+*How* (`skill_uplift/skill_gates.py`, `docker/skill-gates/`):
+
+```text
+bin/sweep.sh prepare -> skill-gates --skills (once per skills build) -> tasks
+bin/run.sh   materialize -> skill-gates (in a sweep: from the preflight) -> trials -> report
+skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
+             pinned image: base by digest, SkillEvaluator 1.4.0 and SkillSpector
+             2.13.7 by commit, Semgrep by version, every Python dependency by a
+             constraints file; Gitleaks provisioned at build time
+             one container per skill, 4 at a time, as the host user
+             cache: .cache/skill-gates/<skill digest>-<image>-<date>.json, per skill
+output       RUN/skill_gates.json (a sweep's preflight: SWEEP/skill_gates.json)
+```
+
+- **Once per skills build, before the trials.** A sweep scans the prepared
+  skills once, right after `prepare` and before any task, into the sweep's
+  `skill_gates.json`. Each task takes its results from that file, scan errors
+  included, and never scans (`skill-gates RUN --from FILE`); a skill missing
+  from it or changed since is an error result, and with no preflight result the
+  runs show the gates as not run. A standalone run scans with `--reuse` before
+  its trials. No scan ever overlaps a trial, so none can slow one arm. A task
+  that excludes some skills takes only its own from the preflight. The cache
+  is per skill content, so only a changed skill is scanned again. A manual
+  `skill-gates RUN` scans again, and a result with a scanner error is never
+  cached, so a retry recovers at once. There is no lock: two standalone runs
+  on a cold cache only repeat work, and each cache write is atomic. A cold scan of nine skills takes
+  about a minute. The key includes the date, because vulnerability data
+  changes even when the skills do not.
+- **Docker, not a host install.** Sweeps already need Docker. The base image
+  is pinned by digest, the tools by commit, and their Python dependencies by
+  constraints files frozen from a working image, so two builds get the same
+  scanners. The image tag hashes these files: changing a pin builds a new image
+  and starts a new cache. To upgrade, change the pins, build, and refreeze the
+  constraints from the new image.
+- **Network.** SkillEvaluator reads the skill files and never runs them. Every
+  scanner is installed at build time, so the network is used only for
+  SkillSpector's vulnerability lookups (OSV.dev), never for packages; without
+  it, skills that declare dependencies come back incomplete.
+- **Bounded and stoppable.** The image check (1 minute), the image build (20
+  minutes) and each skill's scan (10 minutes) have deadlines. On Ctrl-C or
+  SIGTERM the scan kills its containers, starts no queued scan and exits with
+  the signal's code; `bin/run.sh` and `bin/sweep.sh` then stop before any trial.
+- **Security and quality.** Each skill gets two verdicts. Security: the
+  security scan, secrets, code risk, PII, Unicode smuggling, dependency audit
+  and code integrity. Quality: schema, the quality score (0-100 and grade),
+  script lint, license and harness compatibility.
+- **Reported, never scored.** A failed gate warns: the summary's Needs
+  attention and Skill gates sections, and a Skill gates section in each run's
+  `report.md`. Scores, pass rates and exit codes do not change. The summary
+  merges identical results; when runs disagree (a scan error, then a pass on
+  retry), it shows each result with its runs (task and run ID) and drops the
+  headline counts. Runs with no result are listed as not run, and the headline
+  says how many.
+- **Status per skill:** `passed`, `failed` (with the failed checks and the
+  critical and high findings, file and line), `incomplete` (a scanner could not
+  finish; the reason is kept, for example references the scanner could not
+  resolve), or `error` (no report).
+- **Contract.** Only `skill_gates.json` crosses the boundary: skill-uplift
+  reads SkillEvaluator's verdicts and never maps them into its own scores.
+- **Gate tokens.** None: no LLM runs. Judge tokens never count either: the
+  token comparison uses only each trial's own agent usage, as Harbor records it.
 
 ## Key decisions
 

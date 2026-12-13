@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from skill_uplift import skill_gates
 from skill_uplift.loaders.harbor import load_run
 from skill_uplift.plugins import load_plugin
 from skill_uplift.report import _delta, _fmt, graded_means, score_keys, summarize
@@ -104,6 +105,8 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "commit": str(lock.get("source", {}).get("commit", ""))[:12] or "unknown",
                 "arms": arms,
                 "weights": graded["weights"],
+                # SkillEvaluator Tier-1 on the run's skills (None when not run).
+                "gates": skill_gates.load(run_dir),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
                 "gaps": [
                     f"{plugin.label(k)} {_rate(skill, k)}"
@@ -113,6 +116,31 @@ def collect(run_dirs: list[Path]) -> list[dict]:
             }
         )
     return tasks
+
+
+def gate_sets(tasks: list[dict]) -> list[dict]:
+    """Distinct skill-gate results across the runs, each with the tasks that
+    reported it. Identical results merge; the same skills can still differ
+    (a scan error in one run, a pass in a retry), and then each result shows."""
+    by_key: dict[str, dict] = {}
+    for t in tasks:
+        gates = t.get("gates")
+        if not gates:
+            continue
+        key = json.dumps([gates.get("skills_digest"), gates.get("skills")], sort_keys=True, default=str)
+        entry = by_key.setdefault(key, {**gates, "tasks": []})
+        entry["tasks"].append(run_label(t))
+    return list(by_key.values())
+
+
+def run_label(t: dict) -> str:
+    """A task and its run ID: a sweep may hold several runs of one task."""
+    return f"{t['task']} ({t['run']})" if t.get("run") and t["run"] != t["task"] else t["task"]
+
+
+def ungated(tasks: list[dict]) -> list[str]:
+    """Runs with no skill-gate result (the scan failed, timed out or never ran)."""
+    return [run_label(t) for t in tasks if not t.get("gates")]
 
 
 def to_json(tasks: list[dict]) -> str:
@@ -174,4 +202,26 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
     if gaps:
         lines += ["", "## With-skills checks that did not always pass", "", *gaps]
+    lines += ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
+    sets = gate_sets(tasks)
+    if not sets:
+        lines.append("Not run for these runs.")
+    missing = ungated(tasks)
+    if sets and missing:
+        lines.append(f"Not run for {len(missing)} of {len(tasks)} runs: {', '.join(missing)}. "
+                     "The counts below cover only the scanned runs.")
+        lines.append("")
+    if len(sets) > 1:
+        lines.append("Gate results differ between runs; each is listed with its runs.")
+    for gates in sets:
+        if len(sets) > 1:
+            lines += ["", f"Runs: {', '.join(gates['tasks'])}"]
+        bad = skill_gates.failed(gates)
+        c = skill_gates.counts(gates)
+        lines.append(
+            f"SkillEvaluator {gates.get('version')} Tier-1, static checks with no LLM; reported, never scored. "
+            f"Security: **{c['security_passed']} of {c['skills']}** skills passed. "
+            f"Quality: **{c['quality_passed']} of {c['skills']}** passed."
+        )
+        lines += [f"- {skill_gates.describe(s)}" for s in bad]
     return "\n".join(lines) + "\n"

@@ -128,7 +128,7 @@ bin/sweep.sh --agent codex --ref 8587f97 --diagnose  # also run root-cause diagn
 bin/sweep.sh --agent codex --ref 8587f97 --judge claude  # code quality by a blind Claude review (optional)
 ```
 
-The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
+The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console), `skill_gates.json` and `skill_gates.log` (the skill gates scan, once before the tasks) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine
 earlier runs: `uv run python -m skill_uplift summary --commit 8587f97 --agent codex`.
 
 ## Inputs: where the prompt and the job folder go
@@ -262,6 +262,23 @@ re-score an older run, copy the new `model_eval/` into its `task/` folder and
 run `evaluate-models`, then `report`.
 Use `harbor view jobs/` to browse trials and agent conversations.
 
+**Skill gates.** Every run also checks the skills it injects with
+[SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier-1 (static
+checks: security, secrets, PII, license, quality and more; no LLM, no API key),
+pinned at 1.4.0 in a container, before the trials (never alongside them). Results go to
+`jobs/<run>/skill_gates.json`, a Skill gates section in `report.md`, and the
+sweep summary's Skill gates and Needs attention sections. A failed gate warns;
+it never changes scores, pass rates or exit codes. Each skill gets a **security** verdict (security scan,
+secrets, code risk, PII, Unicode smuggling, dependency audit, code integrity) and
+a **quality** verdict (schema, quality score 0-100, script lint, license, harness
+compatibility). The first run builds the gate image (a few minutes). A sweep
+scans its prepared skills once before its tasks (`sweeps/<sweep>/skill_gates.json`),
+and each run copies its results from that scan, errors included, without
+scanning. A standalone run scans before its trials (cached per skill content and
+day). Ctrl-C during a scan stops the run or sweep before any trial. To scan
+again (for example after a Docker error): `uv run python -m skill_uplift skill-gates jobs/<run>`. See
+[Skill gates](docs/design.md#skill-gates-skillevaluator-tier-1-on-every-run).
+
 ## Repository layout
 
 The repository keeps three things apart: the tool, what you ask it to run, and
@@ -279,6 +296,7 @@ sdks/<name>/          tool: one plugin per SDK
   plugin.py             report labels and per-trial summaries
 bin/                  run.sh, prepare-sdk.sh, diagnose.sh, credential discovery
 docker/investigator/  sandbox image for diagnostics
+docker/skill-gates/   SkillEvaluator Tier-1 image for skill gates
 
 tasks/<sdk>/<task>/   inputs: the task catalog (read only during runs)
 tests/                unit tests
