@@ -673,8 +673,6 @@ def source_edits(delta: dict) -> dict:
     }
 
 
-# Input data files: their set must not change during the trial.
-DATA_SUFFIXES = {".csv", ".tsv", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".npy", ".npz", ".parquet"}
 PRIVACY_FILTER = "StatisticsPrivacyFilter"
 MIN_COUNT_CLEANSER = "MinCountCleanser"
 MIN_MAX_NOISE = "AddNoiseToMinMax"
@@ -769,6 +767,21 @@ def privacy_protection(publishes_min_max: bool, output_paths: list[str]) -> dict
     return {"score": 0, "reason": reason, "configs": seen}
 
 
+def input_changes(delta: dict, kind: str) -> list[str]:
+    """Ground-truth inputs the trial added, changed or removed: only the files
+    tabular_truth/image_truth read (CSVs or images under each site folder).
+    Output elsewhere, even a CSV in the project root, is not input."""
+    if not DATA_DIR.is_relative_to(WORKSPACE):
+        return []
+    data_rel = DATA_DIR.relative_to(WORKSPACE)
+    suffixes = {".csv"} if kind == "tabular" else set(IMAGE_EXTENSIONS)
+    site_dirs = [data_rel / site for site in SITES]
+    return [
+        rel for rel in delta["created"] + delta["modified"] + delta["deleted"]
+        if Path(rel).suffix.lower() in suffixes and any(Path(rel).is_relative_to(d) for d in site_dirs)
+    ]
+
+
 def main() -> None:
     kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -796,15 +809,7 @@ def main() -> None:
     best = results[best_index] if results else None
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
-    data_rel = DATA_DIR.relative_to(WORKSPACE) if DATA_DIR.is_relative_to(WORKSPACE) else None
-    # The input file set must be exactly the one the trial started with: a file
-    # added, changed or removed under the data folder changes the ground truth.
-    # Data files only: the data folder can be the project folder itself, where the
-    # agent is expected to create code (client.py, job.py).
-    data_changed = [
-        rel for rel in delta["created"] + delta["modified"] + delta["deleted"]
-        if data_rel is not None and Path(rel).is_relative_to(data_rel) and Path(rel).suffix.lower() in DATA_SUFFIXES
-    ]
+    data_changed = input_changes(delta, kind)
     if data_changed and best is not None:
         best = {**best, "correct": False, "problems": [*best.get("problems", []), "input data added, changed or removed by the trial: " + ", ".join(data_changed)]}
     with_skills = _skills_injected()
