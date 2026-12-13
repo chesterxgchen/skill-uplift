@@ -17,9 +17,11 @@ from skill_uplift.adapters.bench import _unlinked_path
 from skill_uplift.loaders.harbor import TrialEvidence, read_bytes_no_follow
 
 SCORING_VERSION = "graded-4"
+# Result first, then how directly it was reached; code review and layout are minor.
 OVERALL_WEIGHTS = {
-    "outcome": 0.50, "code_quality": 0.15, "layout": 0.05,
-    "time": 0.075, "tokens": 0.075, "commands": 0.075, "retries": 0.075,
+    "outcome": 0.55,
+    "time": 0.09, "tokens": 0.09, "commands": 0.09, "retries": 0.09,
+    "code_quality": 0.06, "layout": 0.03,
 }
 # Skill quality: how directly the agent reached the result. A correct result
 # reached through many commands or retries still means the skills were unclear.

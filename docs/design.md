@@ -327,13 +327,13 @@ saved no loadable global model scores 0 on the part, with the reason.
 
 | Part | Weight | Measured by |
 |---|---|---|
-| Outcome | 0.50 | The outcome score (result accuracy) |
-| Code quality | 0.15 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
-| Layout | 0.05 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
-| Time | 0.075 | Agent time |
-| Tokens | 0.075 | Input plus output tokens |
-| Commands | 0.075 | Shell commands the agent ran (the bench engine's `command_count`) |
-| Retries | 0.075 | Failed commands plus job runs after the first (the engine's command-failure analysis) |
+| Outcome | 0.55 | The outcome score (result accuracy) |
+| Time | 0.09 | Agent time |
+| Tokens | 0.09 | Input plus output tokens |
+| Commands | 0.09 | Shell commands the agent ran (the bench engine's `command_count`) |
+| Retries | 0.09 | Failed commands plus job runs after the first (the engine's command-failure analysis) |
+| Code quality | 0.06 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
+| Layout | 0.03 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
 
 **Skill quality** is reported next to the outcome, from time, tokens,
 commands and retries with equal weights. The outcome measures whether the
@@ -369,7 +369,7 @@ follows the model-judge rules above:
   used where they exist), simplicity (no code the task does not need),
   readability, and correctness risks visible in the code (for example a
   swallowed exception or a hardcoded path). Each score cites a file and line.
-- **Bounded:** the review moves only the code-quality part (0.15 of the
+- **Bounded:** the review moves only the code-quality part (0.06 of the
   overall score); it never changes a gate or the outcome score. Its scores and
   reasons are saved with the run. The review is opt-in
   (`--judge claude`, separate from `--agent` so every agent is graded on the
