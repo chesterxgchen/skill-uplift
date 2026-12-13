@@ -604,9 +604,11 @@ already has:
   environment, not the skill; validation that adds many commands is noted as a
   tradeoff, not a defect. Advice on skill size uses the estimated skill text
   (characters/4 of what was read, plus its carry-over), never the whole
-  context of the turn that read it. A skill file the agent tried to read but
-  that does not exist is a skill fix only when that skill refers to the path;
-  otherwise it is listed as a failed lookup, the agent's guess.
+  context of the turn that read it, and counts only commands that read nothing
+  but skill files. A skill file the agent tried to read but that does not exist
+  is a skill fix only when that skill cites the exact path and its packaged
+  copy lacks the file; otherwise it is listed as a failed lookup (a guessed
+  path, or a shipped file read from the wrong place).
   Rules tied to a measure (validation commands, skill text, installs,
   exploration) apply only when that measure got worse with skills; defects
   (loops after following a skill, a referenced file that is missing, gate

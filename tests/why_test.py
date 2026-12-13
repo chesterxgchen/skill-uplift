@@ -200,3 +200,28 @@ def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_pat
     assert '<span class="fix"><b>Fix</b> Consider one combined validation step.</span>' in page
     assert '<b>a</b> [skill]: a skill points at a file it does not ship' in page
     assert '<a href="a/report.md">report.md (Why)</a>' in page
+
+
+def test_a_reference_must_cite_the_exact_path_of_a_file_the_skill_does_not_ship(tmp_path):
+    path = "/root/.agents/skills/nvflare-convert-pytorch/assets/job.py"
+    skill = tmp_path / "skills" / "nvflare-convert-pytorch"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Copy assets/job.py.example next to client.py.\n")
+    assert why._skill_reference(tmp_path, path) is None  # a longer name is not this path
+    (skill / "SKILL.md").write_text("Copy `assets/job.py` next to client.py.\n")
+    assert why._skill_reference(tmp_path, path) == "nvflare-convert-pytorch/SKILL.md:1"
+    (skill / "assets").mkdir()
+    (skill / "assets" / "job.py").write_text("x\n")
+    assert why._skill_reference(tmp_path, path) is None  # shipped: read from the wrong place
+
+
+@pytest.mark.parametrize("command,only", [
+    ("cat /root/.agents/skills/x/SKILL.md", True),
+    ("sed -n 1,80p /root/.agents/skills/x/references/a.md", True),
+    ("cat /root/.agents/skills/x/SKILL.md train.py", False),
+    ("cat /root/.agents/skills/x/SKILL.md ./train.py", False),
+    ("cat /root/.agents/skills/x/SKILL.md && cat train.py", False),
+    ("rg -n recipe /root/.agents/skills", False),
+])
+def test_only_unambiguous_skill_reads_count_as_skill_text(command, only):
+    assert why._only_skill_read(command) is only
