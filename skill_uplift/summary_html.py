@@ -1,5 +1,6 @@
-"""HTML version of the sweep summary: an overview first, then one section per
-category (result accuracy, skill quality, code, notes), then the runs.
+"""HTML version of the sweep summary: a verdict and headline tiles, what needs
+attention, an uplift matrix (every task against every measure), score
+dumbbells, then the exact numbers as folded tables, the weights and the runs.
 
 Built from summary.collect(), so it shows the same numbers as the markdown.
 Self-contained: inline CSS, no scripts, light and dark themes.
@@ -26,89 +27,132 @@ WEIGHT_LABELS = {
 }
 
 CSS = """
-:root { --bg:#f4f6f8; --card:#ffffff; --fg:#17202a; --muted:#5b6672; --faint:#8a94a0; --line:#e1e6eb;
-  --head:#f1f4f7; --zebra:#fafbfc; --hover:#eef4fb;
-  --base:#9aa4af; --skill:#2f6fd6; --skill-soft:#e4edfb;
-  --good:#1b7f48; --good-bg:#e2f4ea; --bad:#b23a2a; --bad-bg:#fbe5e1; --warn:#a86200; --warn-bg:#fff4e0;
-  --hero-a:#1d3b66; --hero-b:#2f6fd6; --hero-fg:#ffffff; }
+:root { --bg:#f3f1ec; --card:#fffdf9; --fg:#1b1d22; --muted:#5f6470; --faint:#9096a0; --line:#e3ded4;
+  --head:#efebe3; --zebra:#faf8f3; --hover:#f1ede4;
+  --ink:#14161b; --ink-fg:#f5f2ea; --ink-muted:#a9adb6;
+  --base:#a39e94; --skill:#1f6feb; --skill-soft:#e3ecfb;
+  --good:#127a46; --good-bg:#dff2e6; --bad:#b4321f; --bad-bg:#fae3de; --warn:#a15c00; --warn-bg:#fdf1dc;
+  --na:#e9e5dc; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg:#0f1419; --card:#171e26; --fg:#e4e9ef; --muted:#9aa6b2; --faint:#6f7b87; --line:#28323d;
-  --head:#1c2530; --zebra:#19212a; --hover:#1f2b38;
-  --base:#6f7b87; --skill:#6ea2f5; --skill-soft:#1c2c44;
-  --good:#6fd39a; --good-bg:#16301f; --bad:#f39a8a; --bad-bg:#3a1f1b; --warn:#f0b35a; --warn-bg:#33270f;
-  --hero-a:#13263f; --hero-b:#1f4d93; --hero-fg:#f2f6fb; color-scheme: dark } }
+  --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
+  --head:#1b1f27; --zebra:#181c23; --hover:#1f2430;
+  --ink:#07080a; --ink-fg:#f2efe8; --ink-muted:#8e939d;
+  --base:#757a84; --skill:#5b9bff; --skill-soft:#18253b;
+  --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410;
+  --na:#20242c; color-scheme: dark } }
 :root[data-theme="dark"] {
-  --bg:#0f1419; --card:#171e26; --fg:#e4e9ef; --muted:#9aa6b2; --faint:#6f7b87; --line:#28323d;
-  --head:#1c2530; --zebra:#19212a; --hover:#1f2b38;
-  --base:#6f7b87; --skill:#6ea2f5; --skill-soft:#1c2c44;
-  --good:#6fd39a; --good-bg:#16301f; --bad:#f39a8a; --bad-bg:#3a1f1b; --warn:#f0b35a; --warn-bg:#33270f;
-  --hero-a:#13263f; --hero-b:#1f4d93; --hero-fg:#f2f6fb; color-scheme: dark }
+  --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
+  --head:#1b1f27; --zebra:#181c23; --hover:#1f2430;
+  --ink:#07080a; --ink-fg:#f2efe8; --ink-muted:#8e939d;
+  --base:#757a84; --skill:#5b9bff; --skill-soft:#18253b;
+  --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410;
+  --na:#20242c; color-scheme: dark }
 * { box-sizing:border-box; }
 body { background:var(--bg); color:var(--fg); margin:0;
-  font:14px/1.55 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-.hero { background:linear-gradient(120deg, var(--hero-a), var(--hero-b)); color:var(--hero-fg); }
-.hero .in, main { max-width:1200px; margin:0 auto;
+  font:14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+.mono, .num { font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric:tabular-nums; }
+.hero { background:var(--ink); color:var(--ink-fg); border-bottom:3px solid var(--skill); }
+.hero .in, main { max-width:1240px; margin:0 auto;
   padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px)); }
-.hero .in { padding-block:28px 64px; }
-.hero .kicker { font-size:12px; letter-spacing:.12em; text-transform:uppercase; opacity:.8; }
-.hero h1 { font:700 30px/1.2 "Space Grotesk", Inter, sans-serif; margin:4px 0 12px; text-wrap:balance; }
-.chips { display:flex; flex-wrap:wrap; gap:8px; }
-.chip { background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.22); border-radius:999px;
-  padding:2px 10px; font-size:12px; }
-main { padding-block:0 56px; }
-.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:12px; margin-top:-44px; }
-.tile { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px;
-  box-shadow:0 1px 2px rgba(16,24,40,.06), 0 4px 12px rgba(16,24,40,.05); }
-.tile .label { color:var(--muted); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; }
-.tile .value { font:700 26px/1.2 "Space Grotesk", Inter, sans-serif; font-variant-numeric:tabular-nums; margin:4px 0 8px;
-  display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.mini { display:grid; grid-template-columns:52px 1fr; gap:3px 8px; align-items:center; font-size:11px; color:var(--muted); }
-.track { height:6px; border-radius:3px; background:var(--head); overflow:hidden; }
+.hero .in { padding-block:26px 30px; display:grid; gap:14px; }
+.meta { display:flex; flex-wrap:wrap; gap:6px 18px; font-size:12px; color:var(--ink-muted); letter-spacing:.04em; }
+.meta b { color:var(--ink-fg); font-weight:600; }
+.kicker { font-size:11px; letter-spacing:.18em; text-transform:uppercase; color:var(--skill); font-weight:700; }
+.verdict { font:650 clamp(22px, 3.2vw, 34px)/1.2 -apple-system, "Segoe UI", sans-serif; margin:0; max-width:34ch;
+  text-wrap:balance; letter-spacing:-.01em; }
+.verdict em { font-style:normal; color:var(--skill); }
+.sub { color:var(--ink-muted); font-size:14px; margin:0; }
+.sub b { color:var(--ink-fg); }
+main { padding-block:24px 56px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:1px; background:var(--line);
+  border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+.tile { background:var(--card); padding:14px 16px; min-width:0; }
+.tile .label { color:var(--muted); font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.1em; }
+.tile .value { font:600 26px/1.15 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric:tabular-nums;
+  margin:6px 0 8px; display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+.mini { display:grid; grid-template-columns:48px 1fr; gap:3px 8px; align-items:center; font-size:10.5px; color:var(--muted); }
+.track { height:5px; border-radius:3px; background:var(--head); overflow:hidden; }
 .fill { height:100%; border-radius:3px; }
 .fill.b { background:var(--base); } .fill.s { background:var(--skill); }
-.legend { display:flex; gap:16px; font-size:12px; color:var(--muted); margin:6px 0 10px; }
-.legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
-section { margin-top:36px; }
-h2 { font:600 19px/1.3 "Space Grotesk", Inter, sans-serif; margin:0 0 4px; text-wrap:balance;
-  padding-left:10px; border-left:3px solid var(--skill); }
-.note { color:var(--muted); font-size:13px; max-width:78ch; margin:4px 0 12px; }
-.card { background:var(--card); border:1px solid var(--line); border-radius:12px; }
-.chart { padding:12px 16px 4px; }
-.crow { display:grid; grid-template-columns:minmax(120px, 170px) repeat(3, minmax(0, 1fr)); gap:6px 18px;
-  align-items:center; padding:10px 0; border-bottom:1px solid var(--line); }
-.crow:last-child { border-bottom:none; }
-.crow.head { font-size:11px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; padding-top:4px; }
-.crow .task { font-weight:600; min-width:0; overflow-wrap:anywhere; }
-.pair { display:grid; grid-template-columns:1fr 38px; gap:3px 8px; align-items:center; font-size:12px;
-  font-variant-numeric:tabular-nums; }
-.pair .track { height:9px; }
-.pair .v { text-align:right; color:var(--muted); } .pair .v.s { color:var(--fg); font-weight:600; }
-@media (max-width:700px) { .crow { grid-template-columns:1fr; } .crow.head { display:none; }
-  .crow .pair::before { content:attr(data-label); grid-column:1 / -1; font-size:11px; color:var(--muted); } }
+section { margin-top:34px; }
+.sh { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:6px; }
+h2 { font:650 17px/1.3 -apple-system, "Segoe UI", sans-serif; margin:0; letter-spacing:-.005em; }
+.sh .idx { font:600 11px ui-monospace, Menlo, monospace; color:var(--skill); }
+.note { color:var(--muted); font-size:12.5px; max-width:84ch; margin:2px 0 12px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; }
 .scroll { overflow-x:auto; }
+/* uplift matrix */
+.matrix { border-collapse:separate; border-spacing:3px; width:100%; min-width:960px; }
+.matrix th { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--muted);
+  padding:4px 6px; text-align:center; white-space:nowrap; }
+.matrix th.grp { color:var(--fg); border-bottom:2px solid var(--line); }
+.matrix th.l, .matrix td.l { text-align:left; }
+.matrix td.l { font-weight:650; padding:0 10px 0 4px; white-space:nowrap; }
+.cell { border-radius:6px; padding:7px 8px 6px; text-align:center; min-width:76px;
+  background:color-mix(in srgb, var(--tone) calc(var(--a) * 42%), var(--card)); }
+.cell.good { --tone:var(--good); } .cell.bad { --tone:var(--bad); } .cell.flat { --tone:var(--base); --a:.15; }
+.cell.na { background:repeating-linear-gradient(135deg, var(--na) 0 6px, transparent 6px 10px); color:var(--faint); }
+.cell .v { font:600 14px/1.2 ui-monospace, Menlo, monospace; font-variant-numeric:tabular-nums; display:block; }
+.cell .f { font:11px/1.3 ui-monospace, Menlo, monospace; color:var(--muted); display:block; }
+.cell .f::before { content:"from "; font-family:-apple-system, sans-serif; }
+.mkey { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; font-size:11.5px; color:var(--muted); margin:10px 2px 0; }
+.ramp { display:inline-flex; gap:2px; vertical-align:middle; }
+.ramp i { width:16px; height:10px; border-radius:2px; display:inline-block; }
+/* dumbbells */
+.bells { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:14px; }
+@media (max-width:860px) { .bells { grid-template-columns:1fr; } }
+.bell { padding:14px 16px 10px; min-width:0; }
+.bell h3 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+.brow { display:grid; grid-template-columns:minmax(0, 118px) 1fr 40px; gap:8px; align-items:center; height:30px; }
+.brow .t { font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.rail { position:relative; height:16px; }
+.rail::before { content:""; position:absolute; left:0; right:0; top:50%; border-top:1px dashed var(--line); }
+.seg { position:absolute; top:calc(50% - 2px); height:4px; border-radius:2px; }
+.seg.good { background:var(--good); } .seg.bad { background:var(--bad); } .seg.flat { background:var(--base); }
+.dot { position:absolute; top:50%; width:12px; height:12px; margin:-6px 0 0 -6px; border-radius:50%;
+  border:2px solid var(--card); }
+.dot.b { background:var(--base); } .dot.s { background:var(--skill); width:14px; height:14px; margin:-7px 0 0 -7px; }
+.brow .v { font:600 12px ui-monospace, Menlo, monospace; text-align:right; }
+.brow .na { font-size:11px; color:var(--faint); }
+.axis { display:grid; grid-template-columns:minmax(0, 118px) 1fr 40px; gap:8px; font:10px ui-monospace, Menlo, monospace;
+  color:var(--faint); margin-top:2px; }
+.axis span:nth-child(2) { display:flex; justify-content:space-between; }
+.legend { display:flex; gap:16px; font-size:11.5px; color:var(--muted); margin:0 0 10px; flex-wrap:wrap; }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:-1px; }
+/* attention */
+.attn { display:grid; gap:8px; }
+.flag { display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:start; background:var(--card);
+  border:1px solid var(--line); border-left:3px solid var(--warn); border-radius:8px; padding:9px 12px; font-size:13px; }
+.flag .k { font:700 10px/1.9 ui-monospace, Menlo, monospace; color:var(--warn); background:var(--warn-bg);
+  padding:0 6px; border-radius:4px; text-transform:uppercase; letter-spacing:.06em; }
+.ok { background:var(--good-bg); border-left:3px solid var(--good); border-radius:8px; padding:10px 14px; color:var(--good); }
+/* tables */
+details.more { margin-top:10px; }
+details.more > summary { cursor:pointer; font-size:12.5px; font-weight:600; color:var(--skill); padding:6px 0; }
+details.more[open] > summary { margin-bottom:8px; }
 .scroll + .scroll { margin-top:12px; }
-table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
-th, td { padding:8px 12px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
-th { background:var(--head); font-weight:600; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
-thead tr:first-child th:first-child { border-top-left-radius:12px; } thead tr:first-child th:last-child { border-top-right-radius:12px; }
-th.group { text-align:center; border-left:1px solid var(--line); color:var(--fg); }
-td.l, th.l { text-align:left; } td.sep, th.sep { border-left:1px solid var(--line); }
-td.l { font-weight:600; }
-tbody tr:nth-child(even) td { background:var(--zebra); } tbody tr:hover td { background:var(--hover); }
-tr:last-child td { border-bottom:none; }
-td.sk { font-weight:600; }
-.d { display:inline-block; min-width:56px; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600;
-  text-align:center; font-family:Inter, sans-serif; }
-.good { color:var(--good); background:var(--good-bg); } .bad { color:var(--bad); background:var(--bad-bg); }
-.flat { color:var(--faint); background:var(--head); }
-.attn { background:var(--warn-bg); border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:12px;
-  padding:12px 16px; }
-.attn ul { margin:0; padding-left:20px; } .attn li { margin:3px 0; }
-.ok { background:var(--good-bg); border-left:4px solid var(--good); border-radius:12px; padding:12px 16px; color:var(--good); }
+table.t { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+.t th, .t td { padding:7px 11px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+.t th { background:var(--head); font-weight:700; font-size:10.5px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
+.t th.group { text-align:center; border-left:1px solid var(--line); color:var(--fg); }
+.t td.l, .t th.l { text-align:left; } .t td.sep, .t th.sep { border-left:1px solid var(--line); }
+.t td.l { font-weight:600; }
+.t tbody tr:nth-child(even) td { background:var(--zebra); } .t tbody tr:hover td { background:var(--hover); }
+.t tr:last-child td { border-bottom:none; }
+.t td.sk { font-weight:650; }
+.d { display:inline-block; min-width:52px; padding:1px 7px; border-radius:4px; font:600 11.5px ui-monospace, Menlo, monospace;
+  text-align:center; }
+.good { color:var(--good); } .bad { color:var(--bad); }
+.d.good { background:var(--good-bg); } .d.bad { background:var(--bad-bg); }
+.flat { color:var(--faint); } .d.flat { background:var(--head); }
+.cell.good, .cell.bad, .cell.flat { color:var(--fg); }
 a { color:var(--skill); font-weight:600; text-decoration:none; } a:hover { text-decoration:underline; }
-.weights { display:flex; flex-wrap:wrap; gap:8px; }
-.weights span { background:var(--card); border:1px solid var(--line); border-radius:999px; padding:3px 10px; font-size:12px; }
-.weights b { font-variant-numeric:tabular-nums; }
+.wbar { display:flex; height:28px; border-radius:6px; overflow:hidden; border:1px solid var(--line); }
+.wbar span { display:flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:600; color:#fff;
+  white-space:nowrap; overflow:hidden; min-width:0; border-right:2px solid var(--card); }
+.wkey { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; color:var(--muted); margin-top:8px; }
+.wkey i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+.wkey b { color:var(--fg); font-family:ui-monospace, Menlo, monospace; }
 """
 
 
@@ -160,7 +204,7 @@ def _pair_table(tasks: list[dict], columns: list[tuple]) -> str:
             )
         body.append("<tr>" + "".join(cells) + "</tr>")
     return (
-        f'<div class="card scroll"><table><thead><tr>{head1}</tr><tr>{head2}</tr></thead>'
+        f'<div class="card scroll"><table class="t"><thead><tr>{head1}</tr><tr>{head2}</tr></thead>'
         f"<tbody>{''.join(body)}</tbody></table></div>"
     )
 
@@ -196,24 +240,155 @@ def _tile(label: str, base, skill, kind: str, dkind: str, lower: bool = False) -
     )
 
 
-def _score_chart(tasks: list[dict]) -> str:
-    """Outcome, skill quality and overall per task, baseline and skills as bars (0-1)."""
-    metrics = (("outcome", "Outcome"), ("skill_quality", "Skill quality"), ("overall", "Overall"))
-    rows = ['<div class="crow head"><span>Task</span>' + "".join(f"<span>{m}</span>" for _, m in metrics) + "</div>"]
+# Uplift matrix: (header, key, fmt kind, lower is better, scale of a "large" change, group)
+MATRIX = (
+    ("Pass", "pass_rate", "pct", False, 0.5, "Result"),
+    ("Outcome", "outcome", "num", False, 0.4, "Result"),
+    ("Skill quality", "skill_quality", "num", False, 0.3, "Process"),
+    ("Time", "seconds", "sec", True, None, "Process"),
+    ("Tokens", "tokens", "int", True, None, "Process"),
+    ("Commands", "commands", "cnt", True, None, "Process"),
+    ("Retries", "retries", "cnt", True, 2.0, "Process"),
+    ("Cost", "cost", "usd", True, None, "Process"),
+    ("Code", "code_quality", "num", False, 0.4, "Code"),
+    ("Layout", "layout", "num", False, 0.5, "Code"),
+    ("Overall", "overall", "num", False, 0.3, "Overall"),
+)
+
+
+def _short(value, kind: str) -> str:
+    if value is None:
+        return "n/a"
+    if kind == "int":
+        return _compact(value)
+    if kind == "usd":
+        return f"${value:.2f}"
+    return _fmt(value, kind)
+
+
+def _cell(base, skill, kind: str, lower: bool, scale) -> str:
+    """One matrix cell: the skills value, the baseline under it, tinted by how much
+    skills improved (green) or worsened (red) on the baseline."""
+    if base is None or skill is None:
+        shown = _short(skill, kind)
+        return f'<td><div class="cell na"><span class="v">{_e(shown)}</span><span class="f">{_e(_short(base, kind))}</span></div></td>'
+    diff = skill - base
+    if scale is None:  # relative change for counts, time and cost: 50% is a large change
+        size = abs(diff) / base / 0.5 if base else 0.0
+    else:
+        size = abs(diff) / scale
+    better = diff < 0 if lower else diff > 0
+    tone = "flat" if size < 0.04 else ("good" if better else "bad")
+    alpha = f"{0.18 + 0.82 * min(1.0, size):.2f}"
+    label = f"{_short(skill, kind)} with skills, {_short(base, kind)} baseline"
+    return (
+        f'<td><div class="cell {tone}" style="--a:{alpha}" title="{_e(label)}">'
+        f'<span class="v">{_e(_short(skill, kind))}</span><span class="f">{_e(_short(base, kind))}</span></div></td>'
+    )
+
+
+def _matrix(tasks: list[dict]) -> str:
+    groups = []
+    for _, _, _, _, _, g in MATRIX:
+        if groups and groups[-1][0] == g:
+            groups[-1][1] += 1
+        else:
+            groups.append([g, 1])
+    head1 = '<th class="l" rowspan="2">Task</th>' + "".join(f'<th class="grp" colspan="{n}">{_e(g)}</th>' for g, n in groups)
+    head2 = "".join(f"<th>{_e(h)}</th>" for h, *_ in MATRIX)
+    rows = []
     for t in tasks:
-        cells = [f'<span class="task">{_e(t["task"])}</span>']
-        for key, label in metrics:
+        b, k = t["arms"]["baseline"], t["arms"]["with_skills"]
+        cells = "".join(_cell(b[key], k[key], kind, lower, scale) for _, key, kind, lower, scale, _ in MATRIX)
+        rows.append(f'<tr><td class="l">{_e(t["task"])}</td>{cells}</tr>')
+    ramp = "".join(
+        f'<i style="background:color-mix(in srgb, var(--{tone}) {a}%, var(--card))"></i>'
+        for tone, a in (("bad", 42), ("bad", 20), ("base", 8), ("good", 20), ("good", 42))
+    )
+    return (
+        f'<div class="card scroll" style="padding:8px"><table class="matrix"><thead><tr>{head1}</tr><tr>{head2}</tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+        f'<div class="mkey"><span>Big number: with skills; small: baseline.</span>'
+        f'<span>worse <span class="ramp">{ramp}</span> better</span>'
+        '<span>Lower is better for time, tokens, commands, retries and cost.</span>'
+        '<span><span class="ramp"><i style="background:repeating-linear-gradient(135deg, var(--na) 0 3px, transparent 3px 5px)">'
+        "</i></span> n/a in one arm</span></div>"
+    )
+
+
+def _dumbbells(tasks: list[dict]) -> str:
+    """Per score, one row per task: a grey dot (baseline) to a blue dot (skills) on 0-1."""
+    panels = []
+    for key, label in (("outcome", "Outcome"), ("skill_quality", "Skill quality"), ("overall", "Overall")):
+        rows = []
+        for t in tasks:
             b, k = t["arms"]["baseline"][key], t["arms"]["with_skills"][key]
-            cells.append(
-                f'<div class="pair" data-label="{_e(label)}" role="img" '
-                f'aria-label="{_e(label)}: skills {_e(_fmt(k))}, baseline {_e(_fmt(b))}">'
-                f'<div class="track"><div class="fill s" style="width:{_width(k, 1)}"></div></div>'
-                f'<span class="v s">{_e(_fmt(k))}</span>'
-                f'<div class="track"><div class="fill b" style="width:{_width(b, 1)}"></div></div>'
-                f'<span class="v">{_e(_fmt(b))}</span></div>'
+            name = _e(t["task"])
+            if b is None or k is None:
+                known = b if k is None else k
+                dot = "" if known is None else (
+                    f'<span class="dot {"b" if k is None else "s"}" style="left:{known * 100:.1f}%"></span>')
+                rows.append(f'<div class="brow"><span class="t" title="{name}">{name}</span><div class="rail">{dot}</div>'
+                            f'<span class="v na">n/a</span></div>')
+                continue
+            lo, hi = sorted((b, k))
+            tone = "flat" if abs(k - b) < 0.005 else ("good" if k > b else "bad")
+            rows.append(
+                f'<div class="brow" role="img" aria-label="{name} {_e(label)}: baseline {b:.2f}, skills {k:.2f}">'
+                f'<span class="t" title="{name}">{name}</span><div class="rail">'
+                f'<span class="seg {tone}" style="left:{lo * 100:.1f}%;width:{(hi - lo) * 100:.1f}%"></span>'
+                f'<span class="dot b" style="left:{b * 100:.1f}%"></span><span class="dot s" style="left:{k * 100:.1f}%"></span>'
+                f'</div><span class="v">{k:.2f}</span></div>'
             )
-        rows.append('<div class="crow">' + "".join(cells) + "</div>")
-    return '<div class="card chart">' + "".join(rows) + "</div>"
+        axis = '<div class="axis"><span></span><span><span>0</span><span>0.5</span><span>1</span></span><span></span></div>'
+        panels.append(f'<div class="card bell"><h3>{_e(label)}</h3>{"".join(rows)}{axis}</div>')
+    return '<div class="bells">' + "".join(panels) + "</div>"
+
+
+WEIGHT_COLORS = {
+    "outcome": "#1f6feb", "time": "#0f8a7e", "tokens": "#2ea39a", "commands": "#7a5af5", "retries": "#9b7df7",
+    "code_quality": "#c47a12", "source_unmodified": "#8c8f96", "layout": "#a8abb2",
+}
+
+
+def _weights(weights: dict) -> str:
+    total = sum(weights.values()) or 1
+    bar = "".join(
+        f'<span style="flex:{w / total:.4f};background:{WEIGHT_COLORS.get(n, "#8c8f96")}" title="{_e(WEIGHT_LABELS.get(n, n))} {w:g}">'
+        f'{_e(WEIGHT_LABELS.get(n, n)) if w / total >= 0.08 else ""}</span>'
+        for n, w in weights.items()
+    )
+    key = "".join(
+        f'<span><i style="background:{WEIGHT_COLORS.get(n, "#8c8f96")}"></i>{_e(WEIGHT_LABELS.get(n, n))} <b>{w:g}</b></span>'
+        for n, w in weights.items()
+    )
+    return f'<div class="wbar">{bar}</div><div class="wkey">{key}</div>'
+
+
+def _verdict(tasks: list[dict], pass_b, pass_s, overall, tokens, cost) -> tuple[str, str]:
+    """A one-line answer from the numbers, and the supporting figures."""
+    trials = {arm: sum(t["arms"][arm]["trials"] for t in tasks) for arm in ARMS}
+    passed = {
+        arm: sum(round((t["arms"][arm]["pass_rate"] or 0) * t["arms"][arm]["trials"]) for t in tasks) for arm in ARMS
+    }
+    if pass_b is None or pass_s is None:
+        head = "Skill uplift"
+    elif pass_s > pass_b:
+        head = (f'With skills, <em>{passed["with_skills"]} of {trials["with_skills"]}</em> trials passed, '
+                f'against {passed["baseline"]} of {trials["baseline"]} without.')
+    elif pass_s < pass_b:
+        head = (f'With skills, fewer trials passed: {passed["with_skills"]} of {trials["with_skills"]}, '
+                f'against {passed["baseline"]} of {trials["baseline"]} without.')
+    else:
+        head = f'Both arms passed {passed["with_skills"]} of {trials["with_skills"]} trials.'
+    bits = []
+    if None not in overall:
+        bits.append(f"overall <b>{overall[0]:.2f} → {overall[1]:.2f}</b>")
+    if None not in tokens and tokens[0]:
+        bits.append(f"tokens <b>{(tokens[1] - tokens[0]) / tokens[0] * 100:+.0f}%</b>")
+    if None not in cost:
+        bits.append(f"cost <b>{cost[1] - cost[0]:+.2f} USD</b> per trial")
+    return head, " · ".join(bits)
 
 
 def _attention(tasks: list[dict]) -> list[str]:
@@ -287,20 +462,11 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
     )
     attention = _attention(tasks)
     attention_html = (
-        '<div class="attn"><ul>' + "".join(f"<li>{i}</li>" for i in attention) + "</ul></div>"
+        '<div class="attn">' + "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in attention) + "</div>"
         if attention
         else '<div class="ok">Nothing flagged by the attention checks.</div>'
     )
 
-    overview = _pair_table(
-        tasks,
-        [
-            ("Pass", "pass_rate", "pct", "pct", False),
-            ("Outcome", "outcome", "num", "score", False),
-            ("Skill quality", "skill_quality", "num", "score", False),
-            ("Overall", "overall", "num", "score", False),
-        ],
-    )
     accuracy = _pair_table(
         tasks,
         [
@@ -350,9 +516,9 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
         f'{_link(out_dir, t["run_dir"] / "bench" / "metrics_report.html", "engine report")}</td></tr>'
         for t in tasks
     )
-    weight_chips = "".join(f"<span>{_e(WEIGHT_LABELS.get(n, n))} <b>{w:g}</b></span>" for n, w in weights.items())
-    legend = '<div class="legend"><span><i style="background:var(--skill)"></i>With skills</span>' \
-        '<span><i style="background:var(--base)"></i>Baseline</span></div>'
+
+    head, sub = _verdict(tasks, *pass_rates(), paired("overall"), paired("tokens"), paired("cost"))
+    n_trials = max((t["arms"]["with_skills"]["trials"] for t in tasks), default=0)
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -360,60 +526,60 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
 <title>Skill Uplift Summary</title>
 <style>{CSS}</style></head><body>
 <header class="hero"><div class="in">
-<div class="kicker">Skill uplift</div>
-<h1>Do the skills help the agent?</h1>
-<div class="chips"><span class="chip">Agent {_e(agents)}</span><span class="chip">SDK commit {_e(commits)}</span>
-<span class="chip">{len(tasks)} task(s)</span><span class="chip">Baseline vs with skills</span></div>
+<div class="kicker">Skill uplift · baseline vs with skills</div>
+<p class="verdict">{head}</p>
+<p class="sub">{sub}</p>
+<div class="meta"><span>agent <b>{_e(agents)}</b></span><span>SDK commit <b class="mono">{_e(commits)}</b></span>
+<span>tasks <b>{len(tasks)}</b></span><span>trials per arm <b>{n_trials}</b></span></div>
 </div></header>
 <main>
 <div class="tiles">{tiles}</div>
-<p class="note">Large numbers show the with-skills arm; the badge is the change from baseline
-(green better, red worse; for time, tokens, commands and retries lower is better). Each headline compares
-the same tasks in both arms: those measured in both.</p>
+<p class="note">Large numbers: with skills; the badge is the change from baseline (green better, red worse; for
+time, tokens, commands and retries lower is better). Each headline compares the tasks measured in both arms.</p>
 
-<section><h2>Needs attention</h2>
+<section><div class="sh"><span class="idx">01</span><h2>Needs attention</h2></div>
 {attention_html}</section>
 
-<section><h2>Scores by task</h2>
-<p class="note">Outcome is result accuracy; skill quality is how directly the agent got there; overall weighs both,
-plus code quality, source edits and layout. All on a 0-1 scale.</p>
-{legend}
-{_score_chart(tasks)}</section>
+<section><div class="sh"><span class="idx">02</span><h2>Uplift matrix</h2></div>
+<p class="note">Every task against every measure at a glance. Result: did it work. Process: how directly the agent got
+there (skill quality combines time, tokens, commands and retries). Code: the judge's review or code metrics, and file
+layout. The tint grows with the size of the change.</p>
+{_matrix(tasks)}</section>
 
-<section><h2>Overview</h2>
-{overview}</section>
+<section><div class="sh"><span class="idx">03</span><h2>Scores by task</h2></div>
+<div class="legend"><span><i style="background:var(--base)"></i>Baseline</span>
+<span><i style="background:var(--skill)"></i>With skills</span>
+<span><i style="background:var(--good);border-radius:2px"></i>gain</span>
+<span><i style="background:var(--bad);border-radius:2px"></i>loss</span></div>
+{_dumbbells(tasks)}</section>
 
-<section><h2>Result accuracy</h2>
-<p class="note">Pass: trials that passed every check. Outcome: the graded result (0-1): the task's gates, then
-its graded parts such as model quality, best-model selection, correct statistics and privacy.</p>
+<section><div class="sh"><span class="idx">04</span><h2>Exact numbers</h2></div>
+<p class="note">The same measures as tables, baseline, skills and change side by side.</p>
+<details class="more"><summary>Result accuracy</summary>
+<p class="note">Pass: trials that passed every check. Outcome: the graded result (0-1): the task's gates, then its
+graded parts such as model quality, best-model selection, correct statistics and privacy.</p>
 {accuracy}
-{gaps}</section>
-
-<section><h2>Skill quality</h2>
-<p class="note">How directly the agent reached the result. Time, tokens and commands are scored against the
-best trial in the run that passed every gate; each retry (a job run after the first, or a failed non-job command) costs 0.1.
-A right result reached through many retries still means unclear skills, and skills that need more tokens than
-the baseline have a problem.</p>
-{skill_quality}</section>
-
-<section><h2>Code quality and layout</h2>
+{gaps}</details>
+<details class="more"><summary>Skill quality</summary>
+<p class="note">Time, tokens and commands are scored against the best trial in the run that passed every gate; each
+retry (a job run after the first, or a failed non-job command) costs 0.1.</p>
+{skill_quality}</details>
+<details class="more"><summary>Code quality and layout</summary>
 <p class="note">Code quality: the judge's blind review of the code each trial created (or deterministic metrics
 without a judge). Layout: standard file names and places.</p>
-{code}</section>
-
-<section><h2>Notes</h2>
+{code}</details>
+<details class="more"><summary>Cost, source edits and failures</summary>
 <p class="note">Source modified never changes the outcome; it costs the small "source unmodified" part of the overall
-score, and "source unmodified" stays a pass/fail check.</p>
-{notes}</section>
+score.</p>
+{notes}</details></section>
 
-<section><h2>Runs</h2>
-<div class="card scroll"><table><thead><tr><th class="l">Task</th><th class="l">Agent</th><th class="l">Run</th>
+<section><div class="sh"><span class="idx">05</span><h2>How overall is weighted</h2></div>
+<p class="note">docs/design.md, "Graded scores". Skill quality combines time, tokens, commands and retries in the same ratio.</p>
+{_weights(weights)}</section>
+
+<section><div class="sh"><span class="idx">06</span><h2>Runs</h2></div>
+<div class="card scroll"><table class="t"><thead><tr><th class="l">Task</th><th class="l">Agent</th><th class="l">Run</th>
 <th class="l">Reports</th></tr></thead><tbody>{run_rows}</tbody></table></div></section>
-
-<section><h2>Scoring</h2>
-<p class="note">Overall weights (docs/design.md, "Graded scores"). Skill quality combines time, tokens, commands
-and retries in the same ratio.</p>
-<div class="weights">{weight_chips}</div></section>
 </main>
 </body></html>
 """
