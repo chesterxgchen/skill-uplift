@@ -179,8 +179,8 @@ skill-uplift measures by execution).
 *How* (`skill_uplift/skill_gates.py`, `docker/skill-gates/`):
 
 ```text
-bin/sweep.sh prepare -> skill-gates --skills (once per skills build) -> tasks
-bin/run.sh   materialize -> skill-gates (in a sweep: from the preflight) -> trials -> report
+uplift sweep prepare -> skill-gates --skills (once per skills build) -> tasks
+uplift run   materialize -> skill-gates (in a sweep: from the preflight) -> trials -> report
 skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
              pinned image: base by digest, SkillEvaluator 1.4.0 and SkillSpector
              2.13.7 by commit, Semgrep by version, every Python dependency by a
@@ -217,7 +217,7 @@ output       RUN/skill_gates.json (a sweep's preflight: SWEEP/skill_gates.json)
 - **Bounded and stoppable.** The image check (1 minute), the image build (20
   minutes) and each skill's scan (10 minutes) have deadlines. On Ctrl-C or
   SIGTERM the scan kills its containers, starts no queued scan and exits with
-  the signal's code; `bin/run.sh` and `bin/sweep.sh` then stop before any trial.
+  the signal's code; `uplift run` and `uplift sweep` then stop before any trial.
 - **Security and quality.** Each skill gets two verdicts. Security: the
   security scan, secrets, code risk, PII, Unicode smuggling, dependency audit
   and code integrity. Quality: schema, the quality score (0-100 and grade),
@@ -239,6 +239,36 @@ output       RUN/skill_gates.json (a sweep's preflight: SWEEP/skill_gates.json)
   token comparison uses only each trial's own agent usage, as Harbor records it.
 
 ## Key decisions
+
+### One command: `uplift`
+
+Users type one command, `uplift`, with six subcommands named for what they
+do: `run`, `sweep`, `report`, `rescore`, `diagnose` and `sdk prepare`. It
+replaces four shell scripts and eight Python subcommands that had grown one at a
+time, each named differently.
+
+- **Two nouns.** A *run* is one task, both arms (a folder under `jobs/`); a
+  *sweep* is several tasks (a folder under `sweeps/`). Every command takes one
+  of them, a task, or nothing.
+- **Grouped by intent.** Run experiments (`run`, `sweep`); rebuild reports
+  (`report`, for a run, a sweep, or several runs); redo one measurement of a
+  run (`rescore --gates|--models|--code-review`, which then rebuilds the
+  reports); investigate (`diagnose`); build an SDK revision ahead of time
+  (`sdk prepare`).
+- **Same option, same meaning.** `--agent`, `--ref`, `--attempts` and `--judge`
+  mean the same wherever they appear.
+- **From any folder.** Paths are resolved where the user types them; outputs go
+  under the repository. A task can be named (`convert-pytorch`) or given as a
+  path.
+- **Internal steps stay internal.** `bin/uplift` is a dispatcher. The scripts
+  (`bin/run.sh`, `bin/sweep.sh`, `bin/diagnose.sh`, `bin/prepare-sdk.sh`) and
+  the Python CLI (`python -m skill_uplift`, including `materialize` and the
+  sweep's preflight scan) are its implementation; they still work, but the
+  documentation and messages name only `uplift`.
+
+The name is short and says what the tool measures. `skill_uplift` was
+awkward to type, and `skills` would collide with the agent-skills installer of
+the same name.
 
 ### Three layers: tool, inputs, runs
 
@@ -391,7 +421,7 @@ own copy of the project's model, tokenizer and metric code, imports nothing
 from the trial's project, and loads the checkpoint as data (`weights_only`).
 Model quality is measured on the host, not in the trial's container (the
 trial could have changed the Python packages there): the verifier saves the
-final global model, and `skill_uplift evaluate-models` evaluates it in a fresh
+final global model, and the model evaluation (`uplift rescore RUN --models` to redo it) evaluates it in a fresh
 container built from the task image. A score counts only if the host produced
 it. The held-out split and the evaluators live in the template's `model_eval/`,
 never uploaded to the trial container
@@ -719,7 +749,7 @@ Done:
   [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator):
   a blind review of every trial's code, in its own context, for code quality
   only; outcomes stay deterministic, and judge tokens never count.
-- **Sweeps:** `bin/sweep.sh` runs several tasks against one SDK build and
+- **Sweeps:** `uplift sweep` runs several tasks against one SDK build and
   writes one summary (`summary.md`, `summary.html`, `summary.json`): verdict,
   uplift matrix, score dumbbells, needs-attention list.
 - **Full report:** agent-skills-bench's report from Harbor runs, with an All

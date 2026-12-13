@@ -14,7 +14,7 @@ flowchart LR
     direction TB
     T1["task.toml<br/>source · checks"] ~~~ T2["prompt.md"]
   end
-  PLUGIN --> RUN["bin/run.sh tasks/{sdk}/{task}<br/>or bin/run.sh pair --sdk {sdk} …"]
+  PLUGIN --> RUN["uplift run tasks/{sdk}/{task}<br/>or uplift run pair --sdk {sdk} …"]
   TASKS --> RUN
 ```
 
@@ -55,7 +55,7 @@ wheels = ["~/dist/mysdk-1.2.0-py3-none-any.whl"]
 skills = "~/src/mysdk/skills"
 ```
 
-Check it with `bin/prepare-sdk.sh --sdk mysdk`, which prints the `lock.json`.
+Check it with `uplift sdk prepare --sdk mysdk`, which prints the `lock.json`.
 
 ## 2. Template: how every task of this SDK runs
 
@@ -182,9 +182,9 @@ Add task inputs under `tasks/<name>/` as described in
 ## 5. Check it
 
 ```bash
-bin/prepare-sdk.sh --sdk mysdk
-bin/run.sh tasks/mysdk/first-task --agent nop          # image build + verifier, no agent
-bin/run.sh tasks/mysdk/first-task --agent claude --attempts 1
+uplift sdk prepare --sdk mysdk
+uplift run tasks/mysdk/first-task --agent nop          # image build + verifier, no agent
+uplift run tasks/mysdk/first-task --agent claude --attempts 1
 ```
 
 A no-op run should build the image, run the verifier, and score 0 on

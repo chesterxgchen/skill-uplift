@@ -237,7 +237,7 @@ def gates_section(run_dir: Path) -> list[str]:
     data = skill_gates.load(run_dir)
     lines = ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
     if data is None:
-        return lines + ["Not run for this run (`uv run python -m skill_uplift skill-gates RUN_DIR`)."]
+        return lines + ["Not run for this run (`uplift rescore RUN --gates`)."]
     c = skill_gates.counts(data)
     lines.append(
         f"SkillEvaluator {data.get('version')} Tier-1, static checks with no LLM, on the {c['skills']} skills this "
