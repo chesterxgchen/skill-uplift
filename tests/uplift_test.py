@@ -73,3 +73,44 @@ def test_report_of_a_sweep_without_finished_runs_says_so(tmp_path):
     (sweep / "sweep.json").write_text("{}")
     done = _uplift("report", "sweep", cwd=tmp_path)
     assert done.returncode == 2 and "no runs.txt" in done.stderr
+
+
+def _fake_uv(tmp_path: Path, report_rc: int = 0) -> dict:
+    """A `uv` on PATH that records its arguments and fails `report` with report_rc."""
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    log = tmp_path / "uv.log"
+    uv = bin_dir / "uv"
+    uv.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{log}"\n'
+                  f'for a in "$@"; do [[ "$a" == report ]] && exit {report_rc}; done\nexit 0\n')
+    uv.chmod(0o755)
+    import os
+
+    return {"env": {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, "log": log}
+
+
+def test_rescore_fails_when_rebuilding_the_reports_fails(tmp_path):
+    fake = _fake_uv(tmp_path, report_rc=9)
+    (tmp_path / "run").mkdir()
+    done = subprocess.run([str(UPLIFT), "rescore", "run", "--models"], cwd=tmp_path, env=fake["env"],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 9 and "rebuilding the reports" in done.stderr
+    assert "evaluate-models" in fake["log"].read_text()
+
+
+def test_a_relative_sdk_repo_is_resolved_from_the_callers_folder(tmp_path):
+    fake = _fake_uv(tmp_path)
+    (tmp_path / "local-sdk").mkdir()
+    done = subprocess.run([str(UPLIFT), "sdk", "prepare", "--sdk-repo", "local-sdk"], cwd=tmp_path, env=fake["env"],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert f"--sdk-repo {tmp_path.resolve() / 'local-sdk'}" in fake["log"].read_text()
+
+
+def test_report_of_a_sweep_reads_run_names_under_the_repositorys_jobs(tmp_path):
+    sweep = tmp_path / "sweep"
+    sweep.mkdir()
+    (sweep / "sweep.json").write_text("{}")
+    (sweep / "runs.txt").write_text("20991231_000000-not-a-run\n")
+    done = _uplift("report", "sweep", cwd=tmp_path)
+    assert done.returncode == 2 and "no run folder of" in done.stderr

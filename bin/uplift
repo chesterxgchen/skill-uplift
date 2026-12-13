@@ -32,6 +32,19 @@ abspath() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")
 # The Python CLI, run in the repository's environment; path arguments are made absolute first.
 py() { (cd "$ROOT" && uv run --quiet python -m skill_uplift "$@"); }
 
+# Options whose value is a path the scripts use after changing into the
+# repository (--sdk-repo, --out): made absolute from the caller's folder.
+ARGS=()
+path_opts() {
+  ARGS=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --sdk-repo|--out) [[ $# -ge 2 ]] || die "$1 needs a value"; ARGS+=("$1" "$(abspath "$2")"); shift 2 ;;
+      *) ARGS+=("$1"); shift ;;
+    esac
+  done
+}
+
 # A task name -> its folder (tasks/<sdk>/NAME), unless it is already a path.
 task_path() {
   local t="$1" sdk="${2:-nvflare}"
@@ -50,13 +63,16 @@ case "$cmd" in
   run)
     [[ $# -gt 0 ]] || exec "$BIN/run.sh" --help
     case "$1" in
-      -h|--help|pair) exec "$BIN/run.sh" "$@" ;;
+      -h|--help) exec "$BIN/run.sh" "$@" ;;
+      pair) shift; path_opts "$@"; exec "$BIN/run.sh" pair ${ARGS[@]+"${ARGS[@]}"} ;;
     esac
     task="$(task_path "$1")"; shift
-    exec "$BIN/run.sh" "$task" "$@" ;;
+    path_opts "$@"
+    exec "$BIN/run.sh" "$task" ${ARGS[@]+"${ARGS[@]}"} ;;
 
   sweep)
-    exec "$BIN/sweep.sh" "$@" ;;
+    path_opts "$@"
+    exec "$BIN/sweep.sh" ${ARGS[@]+"${ARGS[@]}"} ;;
 
   report)
     [[ $# -gt 0 ]] || die "report needs a RUN folder, a SWEEP folder, or several RUN folders (uplift report --help)"
@@ -82,7 +98,12 @@ EOF
       sweep="${paths[0]}"
       [[ -f "$sweep/runs.txt" ]] || die "report: $sweep has no runs.txt (no run finished)"
       runs=()
-      while IFS= read -r line; do [[ -n "$line" && -d "$line" ]] && runs+=("$line"); done < "$sweep/runs.txt"
+      # runs.txt holds run folder names under the repository's jobs/ (one per line).
+      while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        [[ "$name" == /* ]] || name="$ROOT/jobs/$name"
+        [[ -d "$name" ]] && runs+=("$name")
+      done < <(sort -u "$sweep/runs.txt")
       [[ ${#runs[@]} -gt 0 ]] || die "report: no run folder of $sweep exists any more"
       py summary "${runs[@]}" --out "${out:-$sweep/summary.md}"
     elif [[ ${#paths[@]} -eq 1 ]]; then
@@ -121,7 +142,9 @@ EOF
     [[ $gates -eq 0 ]] || py skill-gates "$run"
     [[ $models -eq 0 ]] || py evaluate-models "$run"
     [[ $review -eq 0 ]] || py review-code "$run" --judge "$judge"
-    py report "$run" | grep -E '^(Summary|Full report):' || true ;;
+    # The rebuilt reports are the point of a rescore: a failed report fails the command.
+    report_out="$(py report "$run")" || { rc=$?; echo "uplift: rescore: rebuilding the reports of $run failed" >&2; exit "$rc"; }
+    grep -E '^(Summary|Full report):' <<<"$report_out" || true ;;
 
   diagnose)
     [[ $# -gt 0 ]] || exec "$BIN/diagnose.sh" --help
@@ -133,15 +156,7 @@ EOF
     sub="${1:-}"
     [[ $# -gt 0 ]] && shift
     case "$sub" in
-      prepare)
-        args=()
-        while [[ $# -gt 0 ]]; do
-          case "$1" in
-            --sdk-repo) args+=(--sdk-repo "$(abspath "$2")"); shift 2 ;;
-            *) args+=("$1"); shift ;;
-          esac
-        done
-        exec "$BIN/prepare-sdk.sh" ${args[@]+"${args[@]}"} ;;
+      prepare) path_opts "$@"; exec "$BIN/prepare-sdk.sh" ${ARGS[@]+"${ARGS[@]}"} ;;
       *) die "sdk: the only subcommand is 'prepare' (uplift sdk prepare --help)" ;;
     esac ;;
 
