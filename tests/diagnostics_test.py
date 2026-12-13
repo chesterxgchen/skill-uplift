@@ -270,7 +270,7 @@ def test_out_is_rejected_in_a_report_being_built_but_not_elsewhere(tmp_path, mon
     other.mkdir()
     (other / "run_plan.json").write_text("{}")
     rendered = []
-    monkeypatch.setattr(cli, "render", lambda run_dir: rendered.append(run_dir) or "summary")
+    monkeypatch.setattr(cli, "render", lambda run_dir, **_: rendered.append(run_dir) or "summary")
     monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(run), "--out", str(other / "summary.md"), "--no-bench"])
     cli.main()
     assert (other / "summary.md").read_text() == "summary"
@@ -737,7 +737,7 @@ def test_report_builds_engine_records_before_the_short_report(tmp_path, monkeypa
 
     order = []
     monkeypatch.setattr(cli, "_write_bench_report", lambda run_dir: order.append("engine"))
-    monkeypatch.setattr(cli, "render", lambda run_dir: order.append("report") or "text")
+    monkeypatch.setattr(cli, "render", lambda run_dir, **_: order.append("report") or "text")
     monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path), "--out", str(tmp_path / "out.md")])
     cli.main()
     assert order == ["engine", "report"]
@@ -750,7 +750,7 @@ def test_short_report_is_written_when_the_engine_build_fails(tmp_path, monkeypat
         raise SystemExit("task/fedstats/instruction.md is missing")  # as build_result_root does
 
     monkeypatch.setattr(cli, "_write_bench_report", broken)
-    monkeypatch.setattr(cli, "render", lambda run_dir: "short report")
+    monkeypatch.setattr(cli, "render", lambda run_dir, **_: "short report")
     out = tmp_path / "out.md"
     monkeypatch.setattr("sys.argv", ["skill_uplift", "report", str(tmp_path), "--out", str(out)])
     cli.main()
