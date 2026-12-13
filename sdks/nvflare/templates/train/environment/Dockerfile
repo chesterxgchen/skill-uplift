@@ -71,7 +71,7 @@ EOF
 ENV PIP_CONSTRAINT=/opt/sdk/constraints.txt UV_CONSTRAINT=/opt/sdk/constraints.txt
 
 # Data fetcher a task's setup may call (the AMES projects).
-COPY download_ames.sh /opt/task/download_ames.sh
+COPY download_ames.sh ames_holdout_ids.txt /opt/task/
 
 # The task's setup command (e.g. a data generator), run in the project folder
 # before the baseline manifest so its output counts as the starting state.

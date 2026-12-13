@@ -207,8 +207,21 @@ jobs/20261206_153000-convert-pytorch-claude/
 └── with_skills/
 ```
 
-`report.md` shows, for each arm: the success rate of each check, agent time,
-tokens, cost, and errors, followed by a one-line summary of every trial.
+`report.md` shows, for each arm: the success rate of each check, the mean
+graded outcome and overall scores (0-1), agent time, tokens, cost, and errors,
+followed by a one-line summary of every trial and each trial's graded parts
+with the reason for every deduction (for example "privacy: no
+StatisticsPrivacyFilter on statistics results"). See
+[Graded scores](docs/design.md#graded-scores-outcome-first-then-cost-and-code).
+
+Code quality in the overall score comes from deterministic metrics unless a
+blind agent review was recorded for the run; to add one (it reads only the
+code each trial created, with arms hidden and order shuffled), run
+
+```bash
+uv run python -m skill_uplift review-code jobs/<run>      # writes jobs/<run>/code_review.json
+uv run python -m skill_uplift report jobs/<run> --no-bench # refresh report.md
+```
 
 `bench/benchmark_insights.md` is the full report, produced by the analysis
 carried over from agent-skills-bench: run identity and status, which skills

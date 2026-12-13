@@ -1,0 +1,130 @@
+"""Blind agent review of the code each trial created (docs/design.md, "Graded scores").
+
+All trials of a run go to one reviewer session, shuffled and renamed S1..Sn so
+the reviewer never sees the arm, the transcript or the skills. The reviewer
+scores each solution 0-1 on a fixed rubric, citing file:line, and the result is
+saved as RUN_DIR/code_review.json, which scoring.py reads for the code-quality
+part. It never changes a gate or the outcome score.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import subprocess
+from pathlib import Path
+
+from skill_uplift.loaders.harbor import load_run
+from skill_uplift.scoring import CODE_REVIEW_FILE, code_metrics, created_files
+
+RUBRIC = ("framework_fit", "simplicity", "readability", "correctness_risks")
+REVIEWERS = {
+    # Fixed reviewer commands; the model is part of the scoring version.
+    "claude": ["claude", "-p", "--model", "claude-opus-5-5", "--disallowedTools", "Bash,Edit,Write,Read,Glob,Grep"],
+    "codex": ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
+}
+REVIEW_VERSION = "review-1"
+MAX_FILE_CHARS = 20_000
+PROMPT = """You review code written by different solvers for the same task. The solvers are
+anonymous (S1, S2, ...) and listed in random order. Compare them against each other.
+
+Score every solution from 0 to 1 on each criterion:
+- framework_fit: uses the SDK's built-in components and recipes where they exist,
+  instead of re-implementing controllers, executors or aggregators.
+- simplicity: no code, files or configuration the task does not need.
+- readability: clear names and structure; easy for a maintainer to follow.
+- correctness_risks: 1 when no risk is visible; lower for swallowed exceptions,
+  hardcoded paths, silent fallbacks, or logic that only works for this data.
+
+Every score below 1 must cite at least one file:line. Judge only the code shown.
+Reply with JSON only, no prose, in this shape:
+{"S1": {"framework_fit": {"score": 0.0, "cite": "file:line", "why": "..."}, ...,
+        "summary": "one sentence"}, ...}
+
+TASK PROMPT:
+<<<
+{task}
+>>>
+
+SOLUTIONS:
+{solutions}
+"""
+
+
+def _solution(label: str, files: list[Path], root: Path, metrics: dict) -> str:
+    parts = [f"=== {label} ===", f"metrics: {json.dumps(metrics)}"]
+    for path in files:
+        try:
+            text = path.read_text(errors="replace")[:MAX_FILE_CHARS]
+        except OSError:
+            continue
+        rel = path.relative_to(root) if path.is_relative_to(root) else path.name
+        numbered = "\n".join(f"{i:4d} {line}" for i, line in enumerate(text.splitlines(), 1))
+        parts.append(f"--- {rel} ---\n{numbered}")
+    return "\n".join(parts)
+
+
+def _task_prompt(run_dir: Path) -> str:
+    for path in (run_dir / "task" / "instruction.md", *run_dir.glob("task/*/instruction.md")):
+        if path.is_file():
+            return path.read_text()
+    return "(task prompt unavailable)"
+
+
+def parse_reply(text: str) -> dict:
+    """The JSON object in the reviewer's reply (it may be wrapped in a code fence)."""
+    match = re.search(r"\{.*\}", text, re.S)
+    if not match:
+        raise ValueError("reviewer reply has no JSON object")
+    return json.loads(match.group(0))
+
+
+def score_solution(review: dict) -> float | None:
+    values = []
+    for key in RUBRIC:
+        item = review.get(key)
+        value = item.get("score") if isinstance(item, dict) else item
+        if not isinstance(value, (int, float)):
+            return None
+        values.append(min(1.0, max(0.0, float(value))))
+    return round(sum(values) / len(values), 3)
+
+
+def review_run(run_dir: Path, reviewer: str = "claude", seed: int | None = None) -> Path:
+    trials = [t for t in load_run(run_dir) if created_files(t)]
+    if not trials:
+        raise SystemExit(f"No trial in {run_dir} created code to review")
+    seed = random.randrange(1 << 30) if seed is None else seed
+    order = list(trials)
+    random.Random(seed).shuffle(order)
+    labels = {t.trial: f"S{i}" for i, t in enumerate(order, 1)}
+    solutions = []
+    for t in order:
+        files = created_files(t)
+        root = t.trial_dir / "verifier" / "evidence" / "workspace"
+        solutions.append(_solution(labels[t.trial], files, root, code_metrics(files)))
+    prompt = PROMPT.replace("{task}", _task_prompt(run_dir)).replace("{solutions}", "\n\n".join(solutions))
+    command = REVIEWERS[reviewer]
+    done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=1800)
+    if done.returncode != 0:
+        raise SystemExit(f"Reviewer {reviewer} failed ({done.returncode}): {done.stderr[-2000:]}")
+    reply = parse_reply(done.stdout)
+    result = {
+        "review_version": REVIEW_VERSION,
+        "reviewer": " ".join(command[:4]) if reviewer == "claude" else " ".join(command[:2]),
+        "rubric": list(RUBRIC),
+        "seed": seed,
+        "trials": {},
+    }
+    for t in order:
+        review = reply.get(labels[t.trial], {})
+        result["trials"][t.trial] = {
+            "label": labels[t.trial],
+            "score": score_solution(review),
+            "summary": review.get("summary", ""),
+            "rubric": {k: review.get(k) for k in RUBRIC},
+        }
+    out = run_dir / CODE_REVIEW_FILE
+    out.write_text(json.dumps(result, indent=2) + "\n")
+    return out

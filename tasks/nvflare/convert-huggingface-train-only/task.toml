@@ -12,6 +12,8 @@ description = "Convert a train-only Hugging Face Trainer project (no evaluation 
 source = "./source"
 
 [checks]
+# Train only: model quality and best-model selection do not apply.
+model_quality = "none"
 sites = 3
 rounds = 3
 local_epochs = 2  # reported in checks.json and the report, not scored

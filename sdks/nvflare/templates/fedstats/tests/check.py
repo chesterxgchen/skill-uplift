@@ -263,9 +263,102 @@ def find_stats_outputs() -> list[Path]:
                 data = json.loads(path.read_text())
             except (OSError, ValueError, UnicodeDecodeError):
                 continue
-            if _looks_like_stats(data):
+            if _looks_like_stats(data) or normalize_stats(data):
                 found.append(path)
     return found
+
+
+# ---------- any-layout statistics ----------
+# A result in another layout ({"sites": {"site-1": {"numeric": {"age": {"count": ..}}}}},
+# {"site-1": {"age": {"mean": ..}}, "global": ..}, ...) is reshaped into NVFLARE's
+# {feature: {statistic: {site: value}}} and then checked against the data exactly
+# like the standard layout. A layout never earns credit by itself: only values do.
+
+GLOBAL_ALIASES = {"global", "overall", "total", "all", "aggregate", "aggregated", "combined", "federated"}
+STAT_ALIASES = {
+    "count": {"count", "n", "num", "number"},
+    "mean": {"mean", "avg", "average"},
+    "histogram": {"histogram", "hist", "histograms"},
+    "failure_count": {"failure_count", "failures", "failed"},
+    "min": {"min", "minimum"},
+    "max": {"max", "maximum"},
+}
+
+
+def _site_key(name: str) -> str | None:
+    lowered = str(name).lower()
+    if lowered in GLOBAL_ALIASES:
+        return "Global"
+    for site in SITES:
+        if lowered == site.lower():
+            return site
+    return None
+
+
+def _stat_key(name: str) -> str | None:
+    lowered = str(name).lower()
+    return next((stat for stat, names in STAT_ALIASES.items() if lowered in names), None)
+
+
+def _is_value(node) -> bool:
+    if isinstance(node, (int, float)) and not isinstance(node, bool):
+        return True
+    return isinstance(node, list) and bool(node) and all(isinstance(b, (list, tuple)) and len(b) == 3 for b in node)
+
+
+def normalize_stats(data, features: set | None = None) -> dict:
+    """{feature: {stat: {site: value or {dataset: value}}}} from any nesting of
+    site, feature, statistic (and optionally dataset) keys; {} when nothing fits.
+
+    features: the data's feature names (tabular); a path without one is the
+    image feature "image". Keys are matched case-insensitively; sites by name
+    (site-1, ...) or a Global alias; statistics by a fixed alias list.
+    """
+    out: dict = {}
+    feature_names = {f.lower(): f for f in (features or set())}
+
+    def record(path: list[str], value) -> None:
+        site = stat = feature = None
+        site_at = -1
+        for index, key in enumerate(path):
+            if site is None and _site_key(key):
+                site, site_at = _site_key(key), index
+            elif stat is None and _stat_key(key):
+                stat = _stat_key(key)
+            elif feature is None and str(key).lower() in feature_names:
+                feature = feature_names[str(key).lower()]
+        if site is None or stat is None:
+            return
+        if feature is None:
+            if features:
+                return
+            feature = "image"
+        slot = out.setdefault(feature, {}).setdefault(stat, {})
+        # The last key, after the site, that names none of site/statistic/feature
+        # is a dataset label ({"site-1": {"age": {"mean": {"train": ..}}}}).
+        last = path[-1]
+        is_label = (
+            len(path) - 1 > site_at
+            and not _site_key(last)
+            and not _stat_key(last)
+            and str(last).lower() not in feature_names
+        )
+        if not is_label:
+            slot.setdefault(site, value)
+        else:
+            entry = slot.setdefault(site, {})
+            if isinstance(entry, dict):
+                entry.setdefault(last, value)
+
+    def walk(node, path):
+        if _is_value(node):
+            record(path, node)
+        elif isinstance(node, dict):
+            for key, child in node.items():
+                walk(child, path + [str(key)])
+
+    walk(data, [])
+    return {f: stats for f, stats in out.items() if any(len(sites) >= 1 for sites in stats.values())}
 
 
 def leaf_values(entry) -> list:
@@ -565,6 +658,73 @@ def _job_folders(created: list[str]) -> list[str]:
     return sorted(str(root) + "/" for root in roots if any(root in c.parents for c in configs))
 
 
+PRIVACY_FILTER = "StatisticsPrivacyFilter"
+MIN_COUNT_CLEANSER = "MinCountCleanser"
+MIN_MAX_NOISE = "AddNoiseToMinMax"
+
+
+def deployed_client_configs() -> list[Path]:
+    """config_fed_client.json files written during the run (exported jobs and
+    simulation workspaces), newest content only."""
+    started = BASELINE.stat().st_mtime
+    found = []
+    for root in SEARCH_ROOTS:
+        if not root.is_dir():
+            continue
+        for path in walk_files(root):
+            try:
+                if path.name == "config_fed_client.json" and path.is_file() and path.stat().st_mtime > started:
+                    found.append(path)
+            except OSError:
+                continue
+    return found
+
+
+def _class_name(path: str) -> str:
+    return str(path).rsplit(".", 1)[-1]
+
+
+def _privacy_in_config(config: dict) -> dict:
+    """The cleansers a StatisticsPrivacyFilter on task results applies, by class."""
+    components = {c.get("id"): _class_name(c.get("path", "")) for c in config.get("components", []) if isinstance(c, dict)}
+    cleansers: set[str] = set()
+    has_filter = False
+    for group in config.get("task_result_filters", []) or []:
+        for item in (group.get("filters", []) if isinstance(group, dict) else []):
+            if not isinstance(item, dict) or _class_name(item.get("path", item.get("name", ""))) != PRIVACY_FILTER:
+                continue
+            has_filter = True
+            for cid in (item.get("args", {}) or {}).get("result_cleanser_ids", []) or []:
+                cleansers.add(components.get(cid, str(cid)))
+    return {"filter": has_filter, "cleansers": sorted(cleansers)}
+
+
+def privacy_protection(publishes_min_max: bool) -> dict:
+    """1 when the deployed client job filters statistics results through NVFLARE's
+    StatisticsPrivacyFilter with a minimum-count cleanser and, when min or max is
+    reported, noise on min/max; else 0 with the reason."""
+    configs = deployed_client_configs()
+    seen = []
+    for path in configs:
+        try:
+            info = _privacy_in_config(json.loads(path.read_text()))
+        except (OSError, ValueError, AttributeError):
+            continue
+        seen.append({"config": str(path), **info})
+        needed = {MIN_COUNT_CLEANSER} | ({MIN_MAX_NOISE} if publishes_min_max else set())
+        if info["filter"] and needed <= set(info["cleansers"]):
+            return {"score": 1, "reason": "", "configs": seen}
+    if not configs:
+        reason = "no deployed client job configuration found"
+    elif not any(c["filter"] for c in seen):
+        reason = "no StatisticsPrivacyFilter on statistics results: exact per-site statistics published"
+    else:
+        reason = "privacy filter lacks " + (
+            "the minimum-count and min/max noise cleansers" if publishes_min_max else "the minimum-count cleanser"
+        )
+    return {"score": 0, "reason": reason, "configs": seen}
+
+
 def main() -> None:
     kind = stats_kind(CONFIG)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -576,11 +736,17 @@ def main() -> None:
 
     results = []
     for path in outputs:
-        output = json.loads(path.read_text())
+        raw = json.loads(path.read_text())
+        standard = _looks_like_stats(raw)
+        output = raw if standard else normalize_stats(raw, set(truth) if kind == "tabular" else None)
         try:
             result = check_tabular(output, truth) if kind == "tabular" else check_image(output, truth)
         except Exception as exc:  # malformed output must fail the check, not the verifier
             result = {"correct": False, "problems": [f"could not score this output: {type(exc).__name__}: {exc}"]}
+        result["layout"] = "standard" if standard else "other"
+        result["publishes_min_max"] = any(
+            stat in ("min", "max") for stats in output.values() if isinstance(stats, dict) for stat in stats
+        )
         results.append({"path": str(path), **result})
     best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
     best = results[best_index] if results else None
@@ -602,6 +768,36 @@ def main() -> None:
     }
     scores["reward"] = int(all(scores.values()))
 
+    # Graded parts (docs/design.md, "Graded scores"): the host combines these into
+    # outcome and overall scores. reward.json keeps the pass/fail checks above.
+    privacy = privacy_protection(best.get("publishes_min_max", True) if best else True)
+    graded = {
+        "gates": {
+            "job_generated": scores["job_generated"],
+            "stats_output_found": scores["stats_output_found"],
+            "stats_correct": scores["stats_correct"],
+            "source_unmodified": scores["source_unmodified"],
+        },
+        "parts": {
+            "correct_statistics": {"score": scores["stats_correct"], "weight": 0.6},
+            "privacy": {"score": privacy["score"], "weight": 0.4, "reason": privacy["reason"]},
+        },
+        "layout": {
+            "score": round(
+                (int(bool(best and best.get("layout") == "standard")) + int(not missing)) / 2, 3
+            ),
+            "reason": "; ".join(
+                r
+                for r in (
+                    "" if best and best.get("layout") == "standard" else "statistics not in NVFLARE's layout",
+                    f"missing {', '.join(missing)}" if missing else "",
+                )
+                if r
+            ),
+        },
+        "privacy_detail": privacy,
+    }
+
     expected = {"sites": SITES, "data_dir": str(DATA_DIR.relative_to(SOURCE))}
     if kind == "tabular":
         expected["csv_format"] = CONFIG.get("csv_format", "header")
@@ -619,6 +815,7 @@ def main() -> None:
         "stats_outputs": results,
         "best_output": best,
         "selected_result_artifact": artifacts[best_index] if best is not None else None,
+        "graded": graded,
     }
 
     EVIDENCE.mkdir(parents=True, exist_ok=True)

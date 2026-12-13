@@ -1,0 +1,220 @@
+"""Graded outcome and overall scores (docs/design.md, "Graded scores").
+
+The verifier writes the task's gates and graded parts to checks.json under
+"graded"; this module combines them with run-level measurements (time,
+tokens, code quality) into two 0-1 scores per trial. reward.json stays the
+pass/fail record; "success" still means every check passed.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from skill_uplift.loaders.harbor import TrialEvidence
+
+SCORING_VERSION = "graded-1"
+OVERALL_WEIGHTS = {"outcome": 0.60, "code_quality": 0.15, "time": 0.10, "tokens": 0.10, "layout": 0.05}
+CODE_REVIEW_FILE = "code_review.json"
+# Base classes whose custom subclass replaces a built-in NVFLARE component. (A
+# Statistics subclass is the task's own data adapter, so it is not listed.)
+FRAMEWORK_BASES = {"Controller", "ModelController", "Executor", "Aggregator", "ModelAggregator"}
+
+
+@dataclass
+class TrialScore:
+    trial: str
+    arm: str
+    outcome: float | None
+    outcome_reason: str = ""
+    gates_passed: bool = False
+    parts: dict = field(default_factory=dict)  # name -> {"score", "weight", "reason"}
+    overall: float | None = None
+    overall_parts: dict = field(default_factory=dict)
+    dropped: list = field(default_factory=list)
+    reasons: list = field(default_factory=list)
+
+
+def _combine(parts: dict) -> tuple[float | None, list[str], list[str]]:
+    """Weighted mean of parts. A part with "applies": False is dropped and the
+    rest rescaled; a required part without a score makes the result None."""
+    used = {n: p for n, p in parts.items() if p.get("applies", True)}
+    dropped = [n for n in parts if n not in used]
+    missing = [n for n, p in used.items() if p.get("score") is None]
+    if missing or not used:
+        return None, dropped, [f"{n}: {used[n].get('reason') or 'not measured'}" for n in missing]
+    total = sum(p["weight"] for p in used.values())
+    score = sum(p["score"] * p["weight"] for p in used.values()) / total
+    return round(score, 3), dropped, []
+
+
+def outcome(t: TrialEvidence) -> TrialScore:
+    """Gates first, then weighted parts. Without graded output (older verifiers
+    or a trial that never reached the verifier) the outcome is the binary reward."""
+    score = TrialScore(trial=t.trial, arm=t.arm, outcome=None)
+    graded = (t.checks or {}).get("graded")
+    if not t.valid_rewards:
+        score.outcome, score.outcome_reason = 0.0, t.exception or "no valid verifier score"
+        return score
+    if not graded:
+        score.outcome = float(t.valid_rewards.get("reward", 0) >= 1)
+        score.gates_passed = bool(score.outcome)
+        score.outcome_reason = "" if score.outcome else "pass/fail only: verifier wrote no graded parts"
+        return score
+    failed = [name for name, ok in graded.get("gates", {}).items() if not ok]
+    score.parts = graded.get("parts", {})
+    if failed:
+        score.outcome, score.outcome_reason = 0.0, "gate failed: " + ", ".join(failed)
+        return score
+    score.gates_passed = True
+    value, score.dropped, missing = _combine(score.parts)
+    score.outcome = value
+    score.reasons = [f"{n}: {p['reason']}" for n, p in score.parts.items() if p.get("reason") and p.get("score") != 1]
+    score.outcome_reason = "; ".join(missing) if missing else ""
+    return score
+
+
+# --- deterministic code metrics ---------------------------------------------------------
+
+
+def created_files(t: TrialEvidence) -> list[Path]:
+    """Files the agent created or changed, as copied into the verifier evidence."""
+    if not t.trial_dir:
+        return []
+    root = t.trial_dir / "verifier" / "evidence" / "workspace"
+    delta = (t.checks or {}).get("workspace_delta", {})
+    rels = list(delta.get("created", [])) + list(delta.get("modified", []))
+    return [root / rel for rel in rels if (root / rel).is_file()]
+
+
+def _complexity(func: ast.AST) -> int:
+    branches = (ast.If, ast.For, ast.While, ast.Try, ast.With, ast.BoolOp, ast.IfExp, ast.comprehension, ast.Match)
+    return 1 + sum(isinstance(node, branches) for node in ast.walk(func))
+
+
+def code_metrics(files: list[Path]) -> dict:
+    lines, complexity, subclasses = 0, 0, []
+    for path in files:
+        if path.suffix != ".py":
+            continue
+        text = path.read_text(errors="replace")
+        lines += sum(1 for line in text.splitlines() if line.strip() and not line.strip().startswith("#"))
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                complexity = max(complexity, _complexity(node))
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
+                    if name in FRAMEWORK_BASES:
+                        subclasses.append(f"{path.name}:{node.lineno} {node.name}({name})")
+    return {"python_lines": lines, "max_complexity": complexity, "framework_subclasses": subclasses}
+
+
+# --- overall -----------------------------------------------------------------------------
+
+
+def _relative(value, benchmark, qualified: bool, what: str) -> tuple[float, str]:
+    if not qualified:
+        return 0.0, f"{what}: outcome gate failed"
+    if not value or value <= 0:
+        return 0.0, f"{what}: not measured"
+    return round(min(1.0, benchmark / value), 3), ""
+
+
+def _tokens(t: TrialEvidence) -> float | None:
+    if t.input_tokens is None and t.output_tokens is None:
+        return None
+    return (t.input_tokens or 0) + (t.output_tokens or 0)
+
+
+def _deterministic_code(metrics: dict, bench: dict) -> float:
+    ratios = []
+    for key in ("python_lines", "max_complexity"):
+        value = metrics[key]
+        ratios.append(1.0 if value <= 0 else min(1.0, bench[key] / value) if bench[key] else 1.0)
+    # A custom subclass of a framework component halves the score: the built-in one exists.
+    return round(sum(ratios) / len(ratios) * (0.5 if metrics["framework_subclasses"] else 1.0), 3)
+
+
+def load_review(run_dir: Path) -> dict:
+    path = run_dir / CODE_REVIEW_FILE
+    try:
+        return json.loads(path.read_text()) if path.is_file() else {}
+    except ValueError:
+        return {}
+
+
+def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
+    """Outcome and overall scores for every trial of one run."""
+    scores = [outcome(t) for t in trials]
+    review = load_review(run_dir) if run_dir else {}
+    reviewed = review.get("trials", {})
+    qualified = [(t, s) for t, s in zip(trials, scores) if s.gates_passed]
+    metrics = {t.trial: code_metrics(created_files(t)) for t in trials}
+
+    def best(values):
+        values = [v for v in values if v and v > 0]
+        return min(values) if values else None
+
+    bench_time = best(t.agent_seconds for t, _ in qualified)
+    bench_tokens = best(_tokens(t) for t, _ in qualified)
+    bench_code = {
+        key: best(metrics[t.trial][key] for t, _ in qualified) or 0 for key in ("python_lines", "max_complexity")
+    }
+
+    for t, s in zip(trials, scores):
+        ok = s.gates_passed
+        graded = (t.checks or {}).get("graded") or {}
+        parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
+        for name, value, bench in (("time", t.agent_seconds, bench_time), ("tokens", _tokens(t), bench_tokens)):
+            if bench is None:
+                parts[name] = {"applies": False, "weight": OVERALL_WEIGHTS[name], "reason": "no trial passed the gates"}
+            else:
+                v, reason = _relative(value, bench, ok, name)
+                parts[name] = {"score": v, "weight": OVERALL_WEIGHTS[name], "reason": reason}
+        m = metrics[t.trial]
+        if t.trial in reviewed:
+            r = reviewed[t.trial]
+            parts["code_quality"] = {
+                "score": r.get("score"),
+                "weight": OVERALL_WEIGHTS["code_quality"],
+                "reason": r.get("summary", ""),
+                "source": "agent review",
+            }
+        elif not created_files(t):
+            parts["code_quality"] = {"score": 0.0, "weight": OVERALL_WEIGHTS["code_quality"], "reason": "no code created"}
+        else:
+            reason = "deterministic metrics (no agent review)"
+            if m["framework_subclasses"]:
+                reason += "; custom framework subclasses: " + ", ".join(m["framework_subclasses"])
+            parts["code_quality"] = {
+                "score": _deterministic_code(m, bench_code),
+                "weight": OVERALL_WEIGHTS["code_quality"],
+                "reason": reason,
+                "source": "metrics",
+            }
+        layout = graded.get("layout")
+        if layout:
+            parts["layout"] = {"score": layout["score"], "weight": OVERALL_WEIGHTS["layout"], "reason": layout.get("reason", "")}
+        else:
+            parts["layout"] = {"applies": False, "weight": OVERALL_WEIGHTS["layout"], "reason": "verifier wrote no layout"}
+        s.overall, dropped, missing = _combine(parts)
+        s.overall_parts = parts
+        if missing:
+            s.reasons.append("overall n/a: " + "; ".join(missing))
+        s.reasons += [f"{n}: {p['reason']}" for n, p in parts.items() if n != "outcome" and p.get("reason") and p.get("score", 1) != 1]
+        s.dropped = sorted(set(s.dropped) | set(dropped))
+
+    return {
+        "scoring_version": SCORING_VERSION,
+        "weights": OVERALL_WEIGHTS,
+        "code_review": {k: v for k, v in review.items() if k != "trials"} or None,
+        "metrics": metrics,
+        "trials": scores,
+    }

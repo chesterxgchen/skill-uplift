@@ -810,3 +810,66 @@ def test_best_rounds_come_from_one_attempt(train):
     )
     first, second = train.fedavg_attempts(log)
     assert first["best_model_rounds"] == [0] and second["best_model_rounds"] == []
+
+
+def test_nonstandard_layout_is_normalized_and_scored(fedstats):
+    truth = fedstats.tabular_truth()
+    raw = {
+        "sites": {
+            "site-1": {"numeric": {"age": {"count": 3, "mean": 14 / 3}}},
+            "site-2": {"numeric": {"age": {"count": 3, "mean": 55 / 3}}},
+        },
+        "global": {"age": {"count": 6, "mean": 69 / 6}},
+    }
+    assert not fedstats._looks_like_stats(raw)
+    assert fedstats.check_tabular(fedstats.normalize_stats(raw, set(truth)), truth)["correct"]
+
+
+def test_privacy_filter_needs_min_count_and_minmax_noise(fedstats):
+    config = {
+        "components": [
+            {"id": "mc", "path": "nvflare.app_common.statistics.min_count_cleanser.MinCountCleanser"},
+            {"id": "noise", "path": "nvflare.app_common.statistics.min_max_cleanser.AddNoiseToMinMax"},
+        ],
+        "task_result_filters": [
+            {
+                "tasks": ["fed_stats"],
+                "filters": [
+                    {
+                        "path": "nvflare.app_common.filters.statistics_privacy_filter.StatisticsPrivacyFilter",
+                        "args": {"result_cleanser_ids": ["mc", "noise"]},
+                    }
+                ],
+            }
+        ],
+    }
+    info = fedstats._privacy_in_config(config)
+    assert info == {"filter": True, "cleansers": ["AddNoiseToMinMax", "MinCountCleanser"]}
+    assert fedstats._privacy_in_config({"task_result_filters": []}) == {"filter": False, "cleansers": []}
+
+
+@pytest.mark.parametrize(
+    ("value", "score"),
+    [(0.80, 1.0), (0.785, 1.0), (0.776, 0.833), (0.73, 0.0)],
+)
+def test_model_quality_scores_against_the_oracle_reference(train, tmp_path, monkeypatch, value, score):
+    tests = tmp_path / "verifier-tests"
+    (tests / "ames").mkdir(parents=True)
+    (tests / "ames" / "evaluate.py").write_text(
+        f"import json; print(json.dumps({{'metric': 'auroc', 'direction': 'max', 'value': {value}}}))\n"
+    )
+    (tests / "task").mkdir()
+    reference = tests / "task" / "reference.json"
+    reference.write_text(json.dumps({"metric": "auroc", "direction": "max", "value": 0.80}))
+    sim = tmp_path / "sim"
+    (sim / "server" / "simulate_job").mkdir(parents=True)
+    (sim / "server" / "simulate_job" / "FL_global_model.pt").write_bytes(b"x")
+    monkeypatch.setattr(train, "MODEL_QUALITY", "ames")
+    monkeypatch.setattr(train, "TESTS", tests)
+    monkeypatch.setattr(train, "REFERENCE", reference)
+    assert train.model_quality(sim)["score"] == score
+
+
+def test_model_quality_without_reference_is_unmeasured_not_zero(train, tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "MODEL_QUALITY", None)
+    assert train.model_quality(tmp_path)["score"] is None
