@@ -226,25 +226,38 @@ def gates_section(run_dir: Path) -> list[str]:
     lines = ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
     if data is None:
         return lines + ["Not run for this run (`uv run python -m skill_uplift skill-gates RUN_DIR`)."]
-    bad = skill_gates.failed(data)
+    c = skill_gates.counts(data)
     lines.append(
-        f"SkillEvaluator {data.get('version')}, static checks with no LLM, on the {len(data['skills'])} skills this run "
-        "injected. A failed gate never changes the scores above. "
-        + (f"**{len(bad)} skill(s) did not pass.**" if bad else "All passed.")
+        f"SkillEvaluator {data.get('version')} Tier-1, static checks with no LLM, on the {c['skills']} skills this "
+        "run injected. **Security** covers the security scan, secrets, code risk, PII, Unicode smuggling, dependency "
+        "audit and code integrity; **quality** covers schema, the quality score, script lint, license and harness "
+        "compatibility. Gates are reported, never scored."
     )
-    lines += ["", "| Skill | Status | Critical | High | Medium | Failed checks |", "|---|---|---:|---:|---:|---|"]
+    lines += [
+        "",
+        f"- Security: **{c['security_passed']} of {c['skills']}** skills passed",
+        f"- Quality: **{c['quality_passed']} of {c['skills']}** skills passed",
+        "",
+        "| Skill | Security | Quality | Quality score | Critical | High | Medium | Notes |",
+        "|---|---|---|---:|---:|---:|---:|---|",
+    ]
     for skill in data["skills"]:
-        counts = skill.get("severity_counts") or {}
+        sev = skill.get("severity_counts") or {}
+        q = skill.get("quality") or {}
+        score = f"{q['score']:.0f} ({q.get('grade') or '-'})" if isinstance(q.get("score"), (int, float)) else "n/a"
+        failed_checks = (skill.get("security") or {}).get("failed_checks", []) + q.get("failed_checks", [])
+        note = ", ".join(failed_checks or skill.get("failed_checks") or []) or skill_gates.short_reason(skill)
         lines.append(
-            f"| {skill['name']} | {skill['status']} | {counts.get('critical', 0)} | {counts.get('high', 0)} "
-            f"| {counts.get('medium', 0)} | {', '.join(skill.get('failed_checks') or []) or skill_gates.short_reason(skill)} |"
+            f"| {skill['name']} | {skill_gates.area_status(skill, 'security')} | {skill_gates.area_status(skill, 'quality')} "
+            f"| {score} | {sev.get('critical', 0)} | {sev.get('high', 0)} | {sev.get('medium', 0)} | {note} |"
         )
     findings = [(s["name"], f) for s in data["skills"] for f in s.get("top_findings") or [] if f["severity"] in ("critical", "high")]
     if findings:
         lines += ["", "Critical and high findings:", ""]
         for name, f in findings:
             where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
-            lines.append(f"- **{name}** ({f['severity']}) {f['check']}: {f['message']} (`{where}`)")
+            area = f" {f['area']}" if f.get("area") else ""
+            lines.append(f"- **{name}** ({f['severity']}{area}) {f['check']}: {f['message']} (`{where}`)")
     return lines
 
 

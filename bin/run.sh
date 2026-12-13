@@ -164,8 +164,12 @@ fi
 # Skill gates (SkillEvaluator Tier-1, keyless, cached per skills content) run in
 # the background while the trials run; the report waits for them. A failed gate
 # is reported, never scored (docs/design.md, "Skill gates").
-(cd "$ROOT" && uv run --quiet python -m skill_uplift skill-gates "$RUN_DIR") >"$RUN_DIR/skill_gates.log" 2>&1 &
+# The worker bounds its own waits (image build, another run's scan, each skill);
+# if this run exits early (a Harbor failure, Ctrl-C) it is stopped with its containers.
+(cd "$ROOT" && exec uv run --quiet python -m skill_uplift skill-gates "$RUN_DIR" --reuse) >"$RUN_DIR/skill_gates.log" 2>&1 &
 GATES_PID=$!
+stop_gates() { kill -TERM "$GATES_PID" 2>/dev/null || true; }
+trap stop_gates EXIT
 
 common=(run -p "$HARBOR_TASK" -k "$ATTEMPTS" -n "$CONCURRENT" --env "$ENV_TYPE" -o "$RUN_DIR" "${agent_args[@]}")
 
@@ -200,7 +204,7 @@ elif [[ "$JUDGE" != "none" ]]; then
   (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --judge "$JUDGE") \
     || echo "Code review failed; code quality uses deterministic metrics" >&2
 fi
-if wait "$GATES_PID"; then grep -E '^Skill gates:' "$RUN_DIR/skill_gates.log" || true
+if wait "$GATES_PID"; then trap - EXIT; grep -E '^Skill gates:' "$RUN_DIR/skill_gates.log" || true
 else echo "Skill gates failed to run (see $RUN_DIR/skill_gates.log); the report shows them as not run" >&2; fi
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
 

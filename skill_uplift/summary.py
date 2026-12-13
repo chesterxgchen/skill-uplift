@@ -195,9 +195,11 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         lines.append("Not run for these runs.")
     for gates in sets:
         bad = skill_gates.failed(gates)
+        c = skill_gates.counts(gates)
         lines.append(
-            f"SkillEvaluator {gates.get('version')}, static checks with no LLM, on {len(gates['skills'])} skills; "
-            "reported, never scored. " + (f"**{len(bad)} did not pass:**" if bad else "All passed.")
+            f"SkillEvaluator {gates.get('version')} Tier-1, static checks with no LLM; reported, never scored. "
+            f"Security: **{c['security_passed']} of {c['skills']}** skills passed. "
+            f"Quality: **{c['quality_passed']} of {c['skills']}** passed."
         )
         lines += [f"- {skill_gates.describe(s)}" for s in bad]
     return "\n".join(lines) + "\n"
