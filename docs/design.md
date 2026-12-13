@@ -272,11 +272,20 @@ that contradicts its own contract:
 
 | Task | Gates | Graded parts (weight) |
 |---|---|---|
-| Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site; source unmodified | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
-| Federated statistics, image | Job generated; statistics found in any layout; count and pixel-intensity histogram correct per site; source unmodified (failure count stays informational, as the task prompt does not require it) | Correct statistics (0.6); privacy protection (0.4) |
-| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed; source unmodified | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
+| Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
+| Federated statistics, image | Job generated; statistics found in any layout; count and pixel-intensity histogram correct per site (failure count stays informational, as the task prompt does not require it) | Correct statistics (0.6); privacy protection (0.4) |
+| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
+
+*Edits to the user's project* are a deduction, not a gate: the pass/fail
+check "source unmodified" stays in `reward.json`, but a trial that changed
+project files is still graded, and its outcome score is reduced by 10% when
+only documentation changed (`.md`, `.rst`, `.txt` other than requirements
+files) and by 30% when code or requirements changed or a file was deleted.
+Model quality is then measured with the project as the trial left it. (Scoring
+version `graded-2`; runs verified under `graded-1` that failed the former gate
+show "re-run needed".)
 
 *When a part does not apply* because the task does not require it (declared
 in the task, as for train-only's model quality), it is dropped and the

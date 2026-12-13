@@ -873,3 +873,11 @@ def test_model_quality_scores_against_the_oracle_reference(train, tmp_path, monk
 def test_model_quality_without_reference_is_unmeasured_not_zero(train, tmp_path, monkeypatch):
     monkeypatch.setattr(train, "MODEL_QUALITY", None)
     assert train.model_quality(tmp_path)["score"] is None
+
+
+def test_source_edits_penalize_code_more_than_docs(train):
+    assert train.source_edits({"modified": [], "deleted": []})["penalty"] == 0
+    assert train.source_edits({"modified": ["source/README.md"], "deleted": []})["penalty"] == 0.1
+    assert train.source_edits({"modified": ["source/README.md", "source/train.py"], "deleted": []})["penalty"] == 0.3
+    assert train.source_edits({"modified": ["source/requirements.txt"], "deleted": []})["penalty"] == 0.3
+    assert train.source_edits({"modified": [], "deleted": ["source/NOTES.md"]})["penalty"] == 0.3

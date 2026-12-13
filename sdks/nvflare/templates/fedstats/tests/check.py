@@ -658,6 +658,29 @@ def _job_folders(created: list[str]) -> list[str]:
     return sorted(str(root) + "/" for root in roots if any(root in c.parents for c in configs))
 
 
+
+# Graded outcome: editing the user's project is a deduction, not a gate
+# (docs/design.md, "Graded scores"); reward.json keeps source_unmodified pass/fail.
+DOC_SUFFIXES = {".md", ".rst", ".txt"}
+DOC_EDIT_PENALTY, CODE_EDIT_PENALTY = 0.1, 0.3
+
+
+def source_edits(delta: dict) -> dict:
+    changed = list(delta["modified"]) + list(delta["deleted"])
+    code = [
+        rel for rel in changed
+        if rel in delta["deleted"] or Path(rel).suffix not in DOC_SUFFIXES or Path(rel).name.startswith("requirements")
+    ]
+    penalty = CODE_EDIT_PENALTY if code else DOC_EDIT_PENALTY if changed else 0.0
+    if not changed:
+        reason = ""
+    elif code:
+        reason = "changed project code or requirements: " + ", ".join(code)
+    else:
+        reason = "changed project documentation: " + ", ".join(changed)
+    return {"penalty": penalty, "files": changed, "reason": reason}
+
+
 PRIVACY_FILTER = "StatisticsPrivacyFilter"
 MIN_COUNT_CLEANSER = "MinCountCleanser"
 MIN_MAX_NOISE = "AddNoiseToMinMax"
@@ -776,8 +799,8 @@ def main() -> None:
             "job_generated": scores["job_generated"],
             "stats_output_found": scores["stats_output_found"],
             "stats_correct": scores["stats_correct"],
-            "source_unmodified": scores["source_unmodified"],
         },
+        "source_edits": source_edits(delta),
         "parts": {
             "correct_statistics": {"score": scores["stats_correct"], "weight": 0.6},
             "privacy": {"score": privacy["score"], "weight": 0.4, "reason": privacy["reason"]},
