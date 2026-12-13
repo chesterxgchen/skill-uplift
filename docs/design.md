@@ -278,13 +278,14 @@ that contradicts its own contract:
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
-*Edits to the user's project* are a deduction, not a gate, the same in both
-arms so the comparison stays fair: the pass/fail check "source unmodified"
-stays in `reward.json`, but a trial that modified or deleted project files is
-still graded, and 0.1 is subtracted from its outcome score. Model quality is
-then measured with the project as the trial left it. (Scoring version
-`graded-3`; trials verified before it that failed the former gate show
-"re-run needed".)
+*Edits to the user's project* are not a gate and never change the outcome,
+the same in both arms so the comparison stays fair; they only cost the small
+"source unmodified" part of the overall score (below): the pass/fail check "source
+unmodified" stays in `reward.json`, and a trial that modified or deleted
+project files is graded as usual, with the edited files named in the report
+and counted per arm in the summary. Model quality is measured with the
+project as the trial left it. (Since scoring version `graded-4`; trials
+verified before `graded-3` that failed the former gate show "re-run needed".)
 
 *When a part does not apply* because the task does not require it (declared
 in the task, as for train-only's model quality), it is dropped and the
@@ -327,21 +328,32 @@ saved no loadable global model scores 0 on the part, with the reason.
 
 | Part | Weight | Measured by |
 |---|---|---|
-| Outcome | 0.60 | The outcome score |
-| Code quality | 0.15 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
+| Outcome | 0.55 | The outcome score (result accuracy) |
 | Time | 0.10 | Agent time |
 | Tokens | 0.10 | Input plus output tokens |
-| Layout | 0.05 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
+| Commands | 0.08 | Shell commands the agent ran (the bench engine's `command_count`) |
+| Retries | 0.08 | Job runs after the first, plus failed commands that are not job runs (the engine's command-failure analysis; a failed job run counts once, through its rerun); a deduction only |
+| Code quality | 0.06 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
+| Source unmodified | 0.02 | 1 if the trial left the user's project unchanged, 0 if it modified or deleted project files; never part of the outcome |
+| Layout | 0.01 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
 
-Time and tokens have no fixed budget, since they depend on the dataset and the
-number of rounds. Each is scored against a benchmark from the same run: the
-best (lowest, positive) value among trials, in either arm, that passed every
-outcome gate. A qualifying trial scores benchmark ÷ its own value; a trial
-that failed a gate scores 0 on time and tokens, so a fast failure earns
-nothing and never sets the benchmark. A measurement that is missing or not
-positive also scores 0, with the reason. A run with no qualifying trial drops
-both parts (rescaled as above). Scores are therefore comparable within a run,
-and across runs only through their outcome parts.
+**Skill quality** is reported next to the outcome, from time, tokens,
+commands and retries in the same ratio as their overall weights. The outcome measures whether the
+result is right; skill quality measures how directly the agent got there.
+Poor skills show either way: a poor result, or a good result reached through
+many commands and random retries, which means the skills were not clear.
+
+*Retries* only take away: a trial with no retries scores 1, and each retry
+costs 0.1 (down to 0). Time, tokens and commands have no fixed budget, since
+they depend on the dataset and the number of rounds. Each is scored against a
+benchmark from the same run: the best (lowest, positive) value among trials,
+in either arm, that passed every outcome gate. A qualifying trial scores
+benchmark ÷ its own value; a trial that failed a gate scores 0 on all four, so a fast
+failure earns nothing and never sets the benchmark. A measurement that is
+missing or not positive also scores 0, with the reason. A run with no
+qualifying trial, or no bench-engine records, drops these parts (rescaled as
+above). Scores are therefore comparable within a run, and across runs only
+through their outcome parts.
 
 *Code quality* is judged by an agent, because no person reviews every trial's
 code and line counts alone cannot tell necessary code from clutter. It
@@ -359,7 +371,7 @@ follows the model-judge rules above:
   used where they exist), simplicity (no code the task does not need),
   readability, and correctness risks visible in the code (for example a
   swallowed exception or a hardcoded path). Each score cites a file and line.
-- **Bounded:** the review moves only the code-quality part (0.15 of the
+- **Bounded:** the review moves only the code-quality part (0.06 of the
   overall score); it never changes a gate or the outcome score. Its scores and
   reasons are saved with the run. The review is opt-in
   (`--judge claude`, separate from `--agent` so every agent is graded on the
@@ -377,7 +389,8 @@ follows the model-judge rules above:
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
 report still means every check passed (outcome 1). The report adds the mean
-outcome and overall scores per arm and, per trial, each part's score and the
+outcome, skill quality and overall scores per arm, mean commands and retries,
+trials that modified the source, and, per trial, each part's score and the
 reason for any deduction (for example "privacy: exact per-site min/max
 published").
 

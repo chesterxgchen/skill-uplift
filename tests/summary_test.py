@@ -39,7 +39,10 @@ def test_table_reports_pass_rates_time_and_with_skills_gaps(tmp_path, monkeypatc
     row = next(line for line in text.splitlines() if line.startswith("| fedstats-tabular"))
     # The trials carry no graded evidence: pass rates stay, graded outcome is n/a.
     assert row.startswith("| fedstats-tabular | codex | 0/1 | 1/2 | +50 pts | n/a | n/a |")
-    assert "| 300s | 210s | -90s | +600 |" in row
+    # No bench-engine records: commands and retries are n/a.
+    assert "| 300s | 210s | -90s | n/a | n/a | n/a | n/a | 1,000 | 1,600 | +60% |" in row
+    # More tokens with skills than without is flagged as a skill problem.
+    assert "**fedstats-tabular**: 1,600 tokens with skills vs 1,000 baseline (+60%)" in text.split("more tokens than baseline")[1]
     assert "8587f97b7abc" in text
     assert "**fedstats-tabular**:" in text and "1/2" in text.split("did not always pass")[1]
 
@@ -63,3 +66,58 @@ def test_an_arm_with_no_scored_trials_shows_zero_and_keeps_other_rows(tmp_path, 
     assert rows[0].startswith("| fedstats-tabular | codex | 0/1 | 0/1 | +0 pts |")  # the failed run, not a crash
     assert rows[0].endswith("| 2 | 20261212_1-fedstats-image-codex-aaaa |")  # both failures counted
     assert "| 0/1 | 1/1 | +100 pts |" in rows[1]
+
+
+def test_html_summary_has_overview_and_category_sections(tmp_path, monkeypatch):
+    from skill_uplift.summary_html import render_html
+
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-codex-aaaa", "8587f97b7abc")
+    trials = [
+        _trial("baseline", 0, 300, 1000, {"job_generated": 0}),
+        _trial("with_skills", 1, 200, 1500, {"job_generated": 1}),
+    ]
+    monkeypatch.setattr(summary, "load_run", lambda _: trials)
+    page = render_html(summary.collect([run]), tmp_path)
+    for heading in ("Needs attention", "Overview", "Result accuracy", "Skill quality", "Code quality and layout", "Notes"):
+        assert f"<h2>{heading}</h2>" in page
+    assert "skills used more tokens than baseline" in page and "<script" not in page
+
+
+def test_summary_json_lists_each_task_and_its_run(tmp_path, monkeypatch):
+    import json
+
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-codex-aaaa", "8587f97b7abc")
+    monkeypatch.setattr(summary, "load_run", lambda _: [_trial("with_skills", 1, 200, 1500, {"job_generated": 1})])
+    data = json.loads(summary.to_json(summary.collect([run])))
+    task = data["tasks"][0]
+    assert task["task"] == "fedstats-tabular" and task["run_dir"].endswith("20261212_1-fedstats-tabular-codex-aaaa")
+    assert task["arms"]["with_skills"]["pass"] == "1/1"
+
+
+def test_html_token_headline_is_na_without_measurements(tmp_path, monkeypatch):
+    from skill_uplift.summary_html import render_html
+
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-oracle-aaaa", "8587f97b7abc")
+    trials = [_trial("baseline", 1, 30, None, {"job_generated": 1}), _trial("with_skills", 1, 30, None, {"job_generated": 1})]
+    monkeypatch.setattr(summary, "load_run", lambda _: trials)
+    page = render_html(summary.collect([run]), tmp_path)
+    tile = page.split("Tokens per task")[1].split("</div></div>")[0]
+    assert "n/a" in tile and ">0 " not in tile
+
+
+def test_html_headline_compares_only_tasks_measured_in_both_arms(tmp_path):
+    from skill_uplift.summary_html import render_html
+
+    def task(name, base, skill):
+        arm = lambda overall: {  # noqa: E731
+            "trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
+            "code_quality": None, "layout": None, "failures": 0, "outcome": overall, "skill_quality": overall,
+            "overall": overall, "commands": None, "retries": None, "source_modified": 0,
+        }
+        return {"task": name, "agent": "codex", "run": name, "run_dir": tmp_path / name, "commit": "c",
+                "arms": {"baseline": arm(base), "with_skills": arm(skill)}, "weights": {}, "gaps": []}
+
+    page = render_html([task("a", 0.5, 0.8), task("b", None, 0.2)], tmp_path)
+    tile = page.split('<div class="label">Overall</div>')[1].split('class="tile"')[0]
+    # Only task a counts: 0.80 vs 0.50, not a skills mean pulled down by task b.
+    assert "0.80" in tile and "+0.30" in tile and "baseline 0.50" in tile
