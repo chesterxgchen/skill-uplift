@@ -286,16 +286,40 @@ scores 0 on it, with the reason.
 | Part | Weight | Measured by |
 |---|---|---|
 | Outcome | 0.60 | The outcome score |
-| Code quality | 0.15 | Deterministic, over the Python files the agent created: non-blank, non-comment lines; the highest branching complexity of any function; custom framework subclasses (`Controller`, `Executor`, ...) where a built-in component exists |
+| Code quality | 0.15 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
 | Time | 0.10 | Agent time |
 | Tokens | 0.10 | Input plus output tokens |
 | Layout | 0.05 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
 
-Time, tokens, and the size and complexity parts of code quality have no fixed
-budget, since those depend on the dataset and the number of rounds. Each is
-scored against the best trial of the same run, across both arms: the best
-gets 1, any other gets best ÷ its own. Scores are therefore comparable within
-a run, and across runs only through their outcome parts.
+Time and tokens have no fixed budget, since they depend on the dataset and the
+number of rounds. Each is scored against the best trial of the same run,
+across both arms: the best gets 1, any other gets best ÷ its own. Scores are
+therefore comparable within a run, and across runs only through their outcome
+parts.
+
+*Code quality* is judged by an agent, because no person reviews every trial's
+code and line counts alone cannot tell necessary code from clutter. It
+follows the model-judge rules above:
+
+- **Input:** only the files the agent created or changed, plus the task
+  prompt and the deterministic metrics: non-blank, non-comment lines; the
+  highest branching complexity of any function; custom framework subclasses
+  (`Controller`, `Executor`, ...) where a built-in component exists. Never the
+  transcript, the arm, or the skills.
+- **Blind and paired:** all trials of a run are reviewed in one session with
+  arm names hidden and order shuffled, so the reviewer compares solutions to
+  the same task rather than judging each alone.
+- **Rubric, 0–1 each, averaged:** fit to the framework (built-in components
+  used where they exist), simplicity (no code the task does not need),
+  readability, and correctness risks visible in the code (for example a
+  swallowed exception or a hardcoded path). Each score cites a file and line.
+- **Bounded:** the review moves only the code-quality part (0.15 of the
+  overall score); it never changes a gate or the outcome score. Its scores and
+  reasons are saved with the trial's evidence, and a run without the reviewer
+  (no credentials, or turned off) scores code quality from the deterministic
+  metrics alone, scored against the run's best trial, and says so.
+- **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
+  in the scoring version.
 
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
@@ -375,9 +399,9 @@ rather than from each agent's own output:
 9. **Graded scores**, as designed in
    [Graded scores](#graded-scores-outcome-first-then-cost-and-code), in three
    steps: the scoring framework with federated statistics (any-layout
-   statistics, privacy); ML model quality with oracle references; code-quality
-   metrics. A model judge (item 7) may later add what deterministic metrics
-   cannot see, such as readability.
+   statistics, privacy); ML model quality with oracle references; the
+   code-quality review (the first use of item 7's model judge, building on the
+   existing agent code-quality evaluation in `bin/diagnose.sh`).
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 Hugging Face conversion tasks for factory-built Trainers and for best-model
