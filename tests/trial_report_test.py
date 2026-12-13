@@ -20,7 +20,7 @@ def test_passes_follow_the_verifier_and_averages_skip_unrecorded(tmp_path, monke
         _trial("t2", "with_skills", 1, seconds=100.0),
     ]
     score = lambda t: SimpleNamespace(  # noqa: E731
-        trial=t.trial, outcome=1.0, outcome_reason="", parts={}, graded={}, skill_quality=None, overall=None,
+        trial=t.trial, arm=t.arm, outcome=1.0 if t.trial == "t2" else None, outcome_reason="", parts={}, graded={}, skill_quality=None, overall=None,
         process={}, source_modified=False,
     )
     monkeypatch.setattr(loaders.harbor, "load_run", lambda _: trials)
@@ -29,6 +29,7 @@ def test_passes_follow_the_verifier_and_averages_skip_unrecorded(tmp_path, monke
     data = trial_report.collect(tmp_path)
     arm = data["arms"]["with_skills"]
     assert arm["passed"] == 2  # verifier reward 1 passes, as in report.md
+    assert arm["outcome"] is None  # one n/a outcome: n/a for the arm, as in report.md
     assert arm["seconds"] == 100.0  # the unrecorded trial is skipped, not n/a for the arm
     timed_out = next(r for r in data["trials"] if r["trial"] == "t1")
     assert any("AgentTimeoutError" in w for w in timed_out["why"])
