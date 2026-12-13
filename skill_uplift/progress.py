@@ -72,6 +72,7 @@ def main() -> None:
     parser.add_argument("jobs_dir", type=Path)
     parser.add_argument("runs", nargs="*")
     parser.add_argument("--attempts", type=int, default=3)
+    parser.add_argument("--elapsed", default="", help="time since the sweep started, shown in the header")
     args = parser.parse_args()
     out = []
     for run in args.runs:
@@ -79,7 +80,7 @@ def main() -> None:
         if (run_dir / "sdk.lock.json").is_file():
             out += describe(run_dir, args.attempts)
     if out:
-        print(f"[{time.strftime('%H:%M')}] progress")
+        print(f"[{time.strftime('%H:%M')}] progress" + (f", elapsed {args.elapsed}" if args.elapsed else ""))
         print("\n".join(f"  {line}" for line in out))
 
 

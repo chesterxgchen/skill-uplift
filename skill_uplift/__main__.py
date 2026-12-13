@@ -148,6 +148,7 @@ def main() -> None:
 
                 page = args.out.with_suffix(".html")
                 page.write_text(render_html(tasks, page.parent.resolve()))
+                args.out.with_suffix(".json").write_text(summary.to_json(tasks))
                 print(f"HTML summary: {page}")
         print(text)
         if text.startswith("No runs"):
