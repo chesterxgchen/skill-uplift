@@ -279,7 +279,7 @@ its graded parts such as model quality, best-model selection, correct statistics
 
 <h2>Skill quality</h2>
 <p class="note">How directly the agent reached the result. Time, tokens and commands are scored against the
-best trial in the run that passed every gate; each retry (a failed command or a job run after the first) costs 0.1.
+best trial in the run that passed every gate; each retry (a job run after the first, or a failed non-job command) costs 0.1.
 A right result reached through many retries still means unclear skills, and skills that need more tokens than
 the baseline have a problem.</p>
 {skill_quality}
