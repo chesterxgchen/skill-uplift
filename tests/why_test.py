@@ -346,3 +346,20 @@ def test_a_breakdown_that_cannot_be_rebuilt_is_removed_and_never_judged(tmp_path
         pass
     assert not (run / why.RESULT_FILE).exists() and not asked
     assert "no current breakdown" in capsys.readouterr().out
+
+
+def test_a_report_that_could_not_rebuild_the_breakdown_omits_earlier_model_suggestions(tmp_path, monkeypatch):
+    from skill_uplift import code_review, why_judge
+    from skill_uplift.report import why_section
+
+    run = _judged_run(tmp_path)
+    reply = {"suggestions": [{"target": "task", "title": "old advice", "text": "x", "evidence": ["e"]}]}
+
+    class Done:
+        returncode, stdout, stderr = 0, json.dumps(reply), ""
+
+    monkeypatch.setattr(code_review, "REVIEWERS", {"claude": ["fake-judge"]})
+    monkeypatch.setattr(why_judge.subprocess, "run", lambda cmd, **k: Done())
+    why_judge.judge(run, "claude")
+    assert "old advice" in "\n".join(why_section(run, why_current=True))
+    assert "old advice" not in "\n".join(why_section(run, why_current=False))
