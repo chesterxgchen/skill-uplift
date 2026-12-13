@@ -59,49 +59,90 @@ def _change_pct(base: float | None, skill: float | None) -> str:
     return f"{(skill - base) / base * 100:+.0f}%" if base and skill is not None else ""
 
 
-def render(run_dirs: list[Path]) -> str:
-    rows, gaps, commits, token_flags = [], [], set(), []
+def _part_mean(graded: dict, arm: str, name: str) -> float | None:
+    values = [
+        (s.overall_parts.get(name) or {}).get("score")
+        for s in graded["trials"]
+        if s.arm == arm and (s.overall_parts.get(name) or {}).get("applies", True)
+    ]
+    return sum(values) / len(values) if values and None not in values else None
+
+
+def collect(run_dirs: list[Path]) -> list[dict]:
+    """Per task: everything the markdown and HTML summaries show."""
+    tasks = []
     for run_dir in run_dirs:
         trials = load_run(run_dir)
         if not trials:
             continue
         lock = _lock(run_dir)
-        commits.add(str(lock.get("source", {}).get("commit", ""))[:12] or "unknown")
         plugin = load_plugin(lock.get("sdk"))
         s = summarize(trials)
         base, skill = s["baseline"], s["with_skills"]
-        task = trials[0].task
-        m = graded_means(score_run(trials, run_dir))
-        base_tokens, skill_tokens = _tokens(base), _tokens(skill)
-        if base_tokens and skill_tokens and skill_tokens > base_tokens:
-            token_flags.append(
-                f"- **{task}**: {_fmt(skill_tokens, 'int')} tokens with skills vs {_fmt(base_tokens, 'int')} "
-                f"baseline ({_change_pct(base_tokens, skill_tokens)})"
-            )
-        failures = sum(arm[k] for arm in (base, skill) for k in ("agent_failures", "infrastructure_failures"))
-        rows.append(
-            f"| {task} | {trials[0].agent} "
-            f"| {_rate(base, 'reward')} | {_rate(skill, 'reward')} | {_delta(_pass_rate(base, 'reward'), _pass_rate(skill, 'reward'), 'pct')} "
-            f"| {_fmt(m[('baseline', 'outcome')])} | {_fmt(m[('with_skills', 'outcome')])} "
-            f"| {_fmt(m[('baseline', 'skill_quality')])} | {_fmt(m[('with_skills', 'skill_quality')])} "
-            f"| {_fmt(m[('baseline', 'overall')])} | {_fmt(m[('with_skills', 'overall')])} "
-            f"| {_fmt(base['agent_seconds'], 'sec')} | {_fmt(skill['agent_seconds'], 'sec')} "
-            f"| {_delta(base['agent_seconds'], skill['agent_seconds'], 'sec')} "
-            f"| {_fmt(m[('baseline', 'commands')], 'cnt')} | {_fmt(m[('with_skills', 'commands')], 'cnt')} "
-            f"| {_fmt(m[('baseline', 'retries')], 'cnt')} | {_fmt(m[('with_skills', 'retries')], 'cnt')} "
-            f"| {_fmt(base_tokens, 'int')} | {_fmt(skill_tokens, 'int')} | {_change_pct(base_tokens, skill_tokens)} "
-            f"| {_delta(base['cost_usd'], skill['cost_usd'], 'usd')} "
-            f"| {m[('baseline', 'source_modified')]}/{base['trials']} | {m[('with_skills', 'source_modified')]}/{skill['trials']} "
-            f"| {failures} | {run_dir.name} |"
+        graded = score_run(trials, run_dir)
+        m = graded_means(graded)
+        arms = {}
+        for arm, data in (("baseline", base), ("with_skills", skill)):
+            arms[arm] = {
+                "trials": data["trials"],
+                "pass": _rate(data, "reward"),
+                "pass_rate": _pass_rate(data, "reward"),
+                "seconds": data["agent_seconds"],
+                "tokens": _tokens(data),
+                "cost": data["cost_usd"],
+                "code_quality": _part_mean(graded, arm, "code_quality"),
+                "layout": _part_mean(graded, arm, "layout"),
+                "failures": data["agent_failures"] + data["infrastructure_failures"],
+                **{k: m[(arm, k)] for k in ("outcome", "skill_quality", "overall", "commands", "retries", "source_modified")},
+            }
+        tasks.append(
+            {
+                "task": trials[0].task,
+                "agent": trials[0].agent,
+                "run": run_dir.name,
+                "run_dir": run_dir,
+                "commit": str(lock.get("source", {}).get("commit", ""))[:12] or "unknown",
+                "arms": arms,
+                "weights": graded["weights"],
+                # Effectiveness gaps: with-skills checks that did not pass in every trial.
+                "gaps": [
+                    f"{plugin.label(k)} {_rate(skill, k)}"
+                    for k in score_keys(trials)
+                    if k != "reward" and skill["trials"] and skill.get(f"{k}_passes", 0) < skill["trials"]
+                ],
+            }
         )
-        # Effectiveness gaps: with-skills checks that did not pass in every trial.
-        missed = [
-            f"{plugin.label(k)} {_rate(skill, k)}"
-            for k in score_keys(trials)
-            if k != "reward" and skill["trials"] and skill.get(f"{k}_passes", 0) < skill["trials"]
-        ]
-        if missed:
-            gaps.append(f"- **{task}**: " + "; ".join(missed))
+    return tasks
+
+
+def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
+    tasks = collect(run_dirs) if tasks is None else tasks
+    rows, gaps, token_flags = [], [], []
+    commits = {t["commit"] for t in tasks}
+    for t in tasks:
+        b, k, task = t["arms"]["baseline"], t["arms"]["with_skills"], t["task"]
+        if b["tokens"] and k["tokens"] and k["tokens"] > b["tokens"]:
+            token_flags.append(
+                f"- **{task}**: {_fmt(k['tokens'], 'int')} tokens with skills vs {_fmt(b['tokens'], 'int')} "
+                f"baseline ({_change_pct(b['tokens'], k['tokens'])})"
+            )
+        rows.append(
+            f"| {task} | {t['agent']} "
+            f"| {b['pass']} | {k['pass']} | {_delta(b['pass_rate'], k['pass_rate'], 'pct')} "
+            f"| {_fmt(b['outcome'])} | {_fmt(k['outcome'])} "
+            f"| {_fmt(b['skill_quality'])} | {_fmt(k['skill_quality'])} "
+            f"| {_fmt(b['overall'])} | {_fmt(k['overall'])} "
+            f"| {_fmt(b['seconds'], 'sec')} | {_fmt(k['seconds'], 'sec')} "
+            f"| {_delta(b['seconds'], k['seconds'], 'sec')} "
+            f"| {_fmt(b['commands'], 'cnt')} | {_fmt(k['commands'], 'cnt')} "
+            f"| {_fmt(b['retries'], 'cnt')} | {_fmt(k['retries'], 'cnt')} "
+            f"| {_fmt(b['tokens'], 'int')} | {_fmt(k['tokens'], 'int')} | {_change_pct(b['tokens'], k['tokens'])} "
+            f"| {_delta(b['cost'], k['cost'], 'usd')} "
+            f"| {b['source_modified']}/{b['trials']} | {k['source_modified']}/{k['trials']} "
+            f"| {b['failures'] + k['failures']} | {t['run']} |"
+        )
+        if t["gaps"]:
+            gaps.append(f"- **{task}**: " + "; ".join(t["gaps"]))
 
     if not rows:
         return "No runs with trials found.\n"

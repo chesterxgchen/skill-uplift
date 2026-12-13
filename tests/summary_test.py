@@ -66,3 +66,18 @@ def test_an_arm_with_no_scored_trials_shows_zero_and_keeps_other_rows(tmp_path, 
     assert rows[0].startswith("| fedstats-tabular | codex | 0/1 | 0/1 | +0 pts |")  # the failed run, not a crash
     assert rows[0].endswith("| 2 | 20261212_1-fedstats-image-codex-aaaa |")  # both failures counted
     assert "| 0/1 | 1/1 | +100 pts |" in rows[1]
+
+
+def test_html_summary_has_overview_and_category_sections(tmp_path, monkeypatch):
+    from skill_uplift.summary_html import render_html
+
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-codex-aaaa", "8587f97b7abc")
+    trials = [
+        _trial("baseline", 0, 300, 1000, {"job_generated": 0}),
+        _trial("with_skills", 1, 200, 1500, {"job_generated": 1}),
+    ]
+    monkeypatch.setattr(summary, "load_run", lambda _: trials)
+    page = render_html(summary.collect([run]), tmp_path)
+    for heading in ("Needs attention", "Overview", "Result accuracy", "Skill quality", "Code quality and layout", "Notes"):
+        assert f"<h2>{heading}</h2>" in page
+    assert "skills used more tokens than baseline" in page and "<script" not in page
