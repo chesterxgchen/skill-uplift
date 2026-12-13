@@ -215,6 +215,9 @@ def render(run_dir: Path) -> str:
         )
     lines += _graded_section(graded)
     lines += gates_section(run_dir)
+    from skill_uplift import why
+
+    lines += why.markdown(why.load(run_dir))
     return "\n".join(lines) + "\n"
 
 
@@ -258,6 +261,8 @@ def gates_section(run_dir: Path) -> list[str]:
             where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
             area = f" {f['area']}" if f.get("area") else ""
             lines.append(f"- **{name}** ({f['severity']}{area}) {f['check']}: {f['message']} (`{where}`)")
+            if f.get("suggestion"):
+                lines.append(f"  - Suggested fix (SkillEvaluator): {skill_gates.short_suggestion(f['suggestion'])}")
     return lines
 
 

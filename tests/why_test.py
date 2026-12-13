@@ -1,0 +1,258 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+import json
+from pathlib import Path
+
+import pytest
+
+from skill_uplift import why
+
+
+@pytest.mark.parametrize(
+    "command, phase",
+    [
+        ("cat /root/.agents/skills/nvflare-convert-pytorch/SKILL.md", "read skills"),
+        ("python -m pip install torch==2.4", "install"),
+        ("PYTHONDONTWRITEBYTECODE=1 python -u federated_job.py --sites 3", "run and validate"),
+        ("tr '\\r' '\\n' < /tmp/run.log | tail -20", "run and validate"),
+        ("python -B - <<'PY'\nfrom pathlib import Path\nPath('job.py').write_text('x')\nPY", "write"),
+        ("python -B - <<'PY'\nfor f in ('job.py',):\n    compile(open(f).read(), f, 'exec')\nPY", "run and validate"),
+        ("python -B - <<'PY'\nimport inspect\nfrom nvflare.recipe import SimEnv\nprint(inspect.signature(SimEnv))\nPY",
+         "explore"),
+        ("rg -n 'def main' --glob '*.py'", "explore"),
+        ("nvflare agent inspect source /workspace/source --format json", "explore"),
+        ("mktemp -d /tmp/x.XXXX", "other"),
+    ],
+)
+def test_phase_rules(command, phase):
+    assert why.phase_of(command) == phase
+
+
+def test_tool_calls_and_polls_take_a_phase():
+    assert why.tool_phase("Read", {"file_path": "/root/.claude/skills/x/SKILL.md"}) == "read skills"
+    assert why.tool_phase("Edit", {"file_path": "job.py"}) == "write"
+    assert why.tool_phase("Grep", {"pattern": "main"}) == "explore"
+    assert why.tool_phase("write_stdin", {"chars": ""}) is None  # a poll keeps the running command's phase
+
+
+def _events(steps):
+    """Engine agent events: each step is (command, exit code, output)."""
+    lines = []
+    for i, (command, code, output) in enumerate(steps):
+        stamp = f"2026-12-13T10:00:{i * 5:02d}.000Z"
+        lines.append({"event_type": "assistant", "timestamp": stamp, "message": {
+            "role": "assistant", "usage": {"input_tokens": 1000, "cache_read_input_tokens": 9000, "output_tokens": 100},
+            "content": [{"type": "tool_use", "id": f"c{i}", "name": "Bash", "input": {"command": command}}]}})
+        lines.append({"event_type": "user", "timestamp": stamp, "tool_use_result": {"exit_code": code}, "message": {
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": f"c{i}", "content": output,
+                                         "is_error": code != 0}]}})
+    return "\n".join(json.dumps(x) for x in lines) + "\n"
+
+
+def _record(root: Path, arm: str, trial: str, steps) -> None:
+    rec = root / "bench" / "records" / f"repeat={trial}" / f"mode={arm}"
+    rec.mkdir(parents=True)
+    (rec / "agent_events.jsonl").write_text(_events(steps))
+    (rec / "harbor_source.json").write_text(json.dumps({"trial_dir": f"/x/{arm}/{trial}"}))
+
+
+SKILL_READ = ("cat /root/.agents/skills/nvflare-convert-pytorch/SKILL.md", 0, "# Convert\n" + "step " * 400)
+MISSING = ("cat /root/.agents/skills/nvflare-convert-pytorch/assets/job.py", 1,
+           "cat: /root/.agents/skills/nvflare-convert-pytorch/assets/job.py: No such file or directory")
+EXPLORE = ("rg -n 'def main' --glob '*.py'", 0, "train.py:10:def main():")
+RUN_FAIL = ("python -u federated_job.py", 1, "Traceback\nFileNotFoundError: [Errno 2] No such file: 'config.json'")
+RUN_OK = ("python -u federated_job.py", 0, "Finished FedAvg.\nsimulation completed")
+
+
+def test_a_run_explains_what_got_worse_by_phase_and_suggests_fixes(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE] * 2 + [RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, MISSING, EXPLORE, RUN_FAIL, RUN_OK])
+    data = why.analyze(tmp_path)
+    b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
+    assert b["phases"]["explore"]["commands"] == 2 and s["phases"]["read skills"]["commands"] == 2
+    # Totals are the summary's counts: every Bash call; the rerun of the job is the retry.
+    assert b["totals"]["commands"] == 3 and s["totals"]["commands"] == 5
+    assert s["phases"]["recover"]["commands"] >= 1 and s["totals"]["retries"] >= 1
+    commands = next(x for x in data["why"] if x["measure"] == "commands")
+    assert commands["delta"] == 2 and commands["drivers"][0] == {"phase": "read skills", "delta": 2.0}
+    loop = data["loops"]["with_skills"][0]
+    assert loop["trigger"] == "missing file" and loop["fixed"] and loop["after_skills"] and loop["phase"] == "run and validate"
+    titles = [x["title"] for x in data["suggestions"]]
+    assert "missing file after following the skills" in titles
+    assert all(x["target"] in why.TARGETS and x.get("action") for x in data["suggestions"])
+    text = "\n".join(why.markdown(data))
+    assert "## Why the arms differ" in text and "### Suggested fixes" in text and "**Fix:**" in text
+    assert why.summary_line(data).startswith("commands +2.0 (+2.0 read skills")
+
+
+def test_only_what_got_worse_with_skills_is_explained(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE] * 6 + [RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, RUN_OK])
+    data = why.analyze(tmp_path)
+    assert not any(x["measure"] == "commands" for x in data["why"])  # fewer commands with skills
+
+
+def test_a_guessed_skill_path_is_a_failed_lookup_not_a_skill_fix(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, MISSING, RUN_OK])
+    skill = tmp_path / "skills" / "nvflare-convert-pytorch"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Convert\nGenerate `job.py` next to client.py.\n")
+    other = tmp_path / "skills" / "nvflare-convert-huggingface"
+    other.mkdir()
+    (other / "SKILL.md").write_text("Copy assets/job.py.\n")  # another skill's file is not this skill's reference
+    data = why.analyze(tmp_path)
+    assert "a skill points at a file it does not ship" not in [x["title"] for x in data["suggestions"]]
+    assert "Failed skill-file lookups" in "\n".join(why.markdown(data))
+    # The same lookup, when the skill does refer to the path, is a skill fix with the reference as evidence.
+    (skill / "SKILL.md").write_text("# Convert\nCopy assets/job.py next to client.py.\n")
+    fix = why.analyze(tmp_path)["suggestions"][0]
+    assert fix["title"] == "a skill points at a file it does not ship"
+    assert fix["evidence"][0].startswith("nvflare-convert-pytorch/SKILL.md:2")
+
+
+def test_measured_difference_shows_what_the_phases_leave_out(tmp_path, monkeypatch):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, EXPLORE, RUN_OK])
+    monkeypatch.setattr(why, "_measured", lambda run_dir: {"without_skills": {"seconds": 100.0, "tokens": 1000},
+                                                           "with_skills": {"seconds": 300.0, "tokens": 5000}})
+    data = why.analyze(tmp_path)
+    time = next(x for x in data["why"] if x["measure"] == "time")
+    assert time["delta"] == 200 and time["delta"] == time["phases_delta"] + time["unattributed"]
+    assert "outside the tool actions" in "\n".join(why.why_lines(data))
+
+
+def test_skill_text_advice_uses_the_text_estimate_not_the_turn_context(tmp_path):
+    big_turn = 200_000  # the whole context of the turn that read a one-line skill
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [("cat /root/.agents/skills/x/SKILL.md", 0, "# one line"), EXPLORE, RUN_OK])
+    data = why.analyze(tmp_path)
+    data["arms"]["with_skills"]["phases"]["read skills"]["tokens"] = big_turn
+    assert "skill text is a large share of tokens" not in [x["title"] for x in why.suggest(data)]
+
+
+def test_an_error_the_baseline_also_hits_points_at_the_task(tmp_path):
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_FAIL, RUN_OK])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, RUN_FAIL, RUN_OK])
+    found = {x["title"]: x for x in why.analyze(tmp_path)["suggestions"]}
+    assert found["missing file: also in the baseline"]["target"] == "task"
+    assert "missing file after following the skills" not in found
+
+
+def test_write_and_load_round_trip_and_refuse_links(tmp_path):
+    _record(tmp_path, "without_skills", "a", [EXPLORE, RUN_OK])
+    _record(tmp_path, "with_skills", "a", [SKILL_READ, RUN_OK])
+    out = why.write(tmp_path)
+    assert why.load(tmp_path)["arms"]["with_skills"]["trials"] == 1
+    target = tmp_path / "planted.json"
+    target.write_text(out.read_text())
+    out.unlink()
+    out.symlink_to(target)
+    assert why.load(tmp_path) is None
+    with pytest.raises(SystemExit):
+        why.write(tmp_path)
+
+
+def test_no_records_for_an_arm_means_no_why(tmp_path):
+    _record(tmp_path, "without_skills", "a", [EXPLORE])
+    assert why.analyze(tmp_path) is None
+    assert "Not available" in "\n".join(why.markdown(None))
+
+
+def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_path):
+    from skill_uplift.summary_html import render_html
+
+    arm = {"trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
+           "code_quality": None, "layout": None, "failures": 0, "outcome": 1.0, "skill_quality": None,
+           "overall": None, "commands": None, "retries": None, "source_modified": 0}
+    fix = {"target": "skill", "title": "validation adds commands", "text": "Run and validate adds 9.0 commands.",
+           "action": "Consider one combined validation step.", "evidence": []}
+    lone = {"target": "skill", "title": "a skill points at a file it does not ship", "text": "x is missing.",
+            "action": "Add `x` to the skill.", "evidence": []}
+
+    def task(name, fixes):
+        run = tmp_path / name
+        run.mkdir()
+        (run / "report.md").write_text("# r\n")
+        return {"task": name, "agent": "codex", "run": name, "run_dir": run, "commit": "c",
+                "arms": {"baseline": arm, "with_skills": arm}, "weights": {}, "gaps": [],
+                "why": {"why": [], "suggestions": fixes}}
+
+    page = render_html([task("a", [fix, lone]), task("b", [fix])], tmp_path)
+    assert "<b>2 tasks</b> [skill]: validation adds commands (a, b)" in page  # one item for a repeated fix
+    assert '<span class="fix"><b>Fix</b> Consider one combined validation step.</span>' in page
+    assert '<b>a</b> [skill]: a skill points at a file it does not ship' in page
+    assert '<a href="a/report.md">report.md (Why)</a>' in page
+
+
+def test_a_reference_must_cite_the_exact_path_of_a_file_the_skill_does_not_ship(tmp_path):
+    path = "/root/.agents/skills/nvflare-convert-pytorch/assets/job.py"
+    skill = tmp_path / "skills" / "nvflare-convert-pytorch"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Copy assets/job.py.example next to client.py.\n")
+    assert why._skill_reference(tmp_path, path) is None  # a longer name is not this path
+    (skill / "SKILL.md").write_text("Copy `assets/job.py` next to client.py.\n")
+    assert why._skill_reference(tmp_path, path) == "nvflare-convert-pytorch/SKILL.md:1"
+    (skill / "assets").mkdir()
+    (skill / "assets" / "job.py").write_text("x\n")
+    assert why._skill_reference(tmp_path, path) is None  # shipped: read from the wrong place
+
+
+@pytest.mark.parametrize("command,only", [
+    ("cat /root/.agents/skills/x/SKILL.md", True),
+    ("sed -n 1,80p /root/.agents/skills/x/references/a.md", True),
+    ("cat /root/.agents/skills/x/SKILL.md train.py", False),
+    ("cat /root/.agents/skills/x/SKILL.md ./train.py", False),
+    ("cat /root/.agents/skills/x/SKILL.md && cat train.py", False),
+    ("rg -n recipe /root/.agents/skills", False),
+])
+def test_only_unambiguous_skill_reads_count_as_skill_text(command, only):
+    assert why._only_skill_read(command) is only
+
+
+# --- phase bar (full report) -------------------------------------------------
+def test_phase_bar_is_as_long_as_the_trials_share_of_the_longest_and_names_every_phase():
+    from skill_uplift.trial_report import phase_bar, phase_text
+
+    phases = {"explore": {"commands": 6, "seconds": 40.0}, "recover": {"commands": 2, "seconds": 9.0}}
+    bar = phase_bar(phases, most=16)
+    assert 'style="width:50%"' in bar and bar.count('class="pb-seg"') == 2
+    assert 'title="explore: 6 commands, 40s"' in bar
+    assert phase_text(phases) == "explore 6, recover 2"
+    assert "n/a" in phase_bar(None) and phase_text(None) == "n/a"
+
+
+@pytest.mark.parametrize("text", ["See ./assets/job.py.", "Copy ../assets/job.py here.", "Use assets/job.py"])
+def test_a_relative_reference_from_the_citing_file_counts(tmp_path, text):
+    path = "/root/.agents/skills/nvflare-convert-pytorch/assets/job.py"
+    skill = tmp_path / "skills" / "nvflare-convert-pytorch"
+    where = skill / "references" if text.startswith("Copy ../") else skill
+    where.mkdir(parents=True)
+    (where / "guide.md").write_text(text + "\n")
+    assert why._skill_reference(tmp_path, path).endswith("guide.md:1")
+
+
+def test_mixed_reads_count_toward_neither_skill_text_nor_carry_over(tmp_path):
+    mixed = ("cat /root/.agents/skills/x/SKILL.md train.py", 0, "# one line\n" + "code " * 4000)
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, RUN_OK])
+        _record(tmp_path, "with_skills", t, [mixed, EXPLORE, RUN_OK])
+    s = why.analyze(tmp_path)["arms"]["with_skills"]
+    assert s["skill_text_tokens"] == 0 and s["carry_tokens"] == 0

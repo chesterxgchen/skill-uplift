@@ -95,7 +95,7 @@ flowchart LR
 | **Try a prompt on a project right now** | Create a task folder first | `run.sh pair --prompt FILE JOB_DIR` |
 | **Know whether the SDK result is real** | Write a verifier per task | A reusable SDK verifier (for NVFLARE: source untouched, an NVFLARE job created, simulation finished with N sites and R rounds, found wherever the agent put it), configured per task, plus evidence capture for the report |
 | **Compare the arms** | Two separate job summaries. Pairing trials, computing deltas, and comparing time, tokens, and cost is up to you | `report` pairs the arms and shows success per check, time, tokens, cost, and errors side by side, labelled for the SDK |
-| **Explain why an arm did better** | Raw agent logs per trial | Evidence captured for SDK-aware analysis; a phase breakdown of every trial is designed ([Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial)) |
+| **Explain why an arm did better** | Raw agent logs per trial | Evidence captured for SDK-aware analysis; a phase breakdown of every trial, with suggested fixes ([Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial)) |
 | **Decide whether a skill ships** | Not covered | Ship/keep rule over repeated attempts (roadmap) |
 | **Run with the login you already have** | Export credentials yourself. A Claude subscription login lives in the macOS Keychain as JSON; Codex needs an explicit model and, for ChatGPT workspace accounts, policy cache files Harbor does not upload | Credential discovery from the agents' normal sign-in; Codex default model from `config.toml`; a small Codex agent subclass that adds the cache files |
 | **Reproduce or audit a run later** | Harbor records the agent and trial results, not which SDK build or skill set went in | Each run folder keeps the generated task, the task input, and the SDK lock file |
@@ -532,57 +532,118 @@ rather than from each agent's own output:
 
 ### Why an arm differs: a phase breakdown of every trial
 
-*Status: designed, not built (roadmap).*
+*Status: built (`skill_uplift/why.py`, `trial_report.py`), except model-written
+suggestions (see Roadmap).*
 
 The first question (do skills help) has a number; the second (why or why
-not) needs one too. Today the full report gives totals and their deltas for
-one trial per arm (time, tokens, commands, cost), a tool-use table, and each
-failed command with its error. It can say that the with-skills arm took longer,
-used more tokens, ran more commands or retried more, but not where that went.
+not) needs one too. Before this, the full report gave totals and their deltas
+for one trial per arm (time, tokens, commands, cost), a tool-use table, and
+each failed command with its error. It could say that the with-skills arm took
+longer, used more tokens, ran more commands or retried more, but not where that
+went.
 
-Each Harbor trajectory records, per step, a timestamp, token usage (new input,
-cached input, output) and the tool calls with their results. That is enough
-to attribute time, tokens and commands to what the agent was doing, in every
-trial, without a model.
+The engine's agent events record, per step, a timestamp, token usage (new
+input, cached input, output) and the tool calls with their results. That is
+enough to attribute time, tokens and commands to what the agent was doing, in
+every trial, without a model.
 
-*Phases.* Every agent step is assigned to one phase, by deterministic rules
-on its tool calls (paths and commands), with per-SDK hints in the SDK profile:
+*Phases.* Every agent action is assigned to one phase by deterministic rules
+on its tool call (paths, programs, and for inline scripts their content):
 
 | Phase | Examples (NVFLARE) |
 |---|---|
-| Read skills | reads under the skills folder (`SKILL.md`, references, templates), the Skill tool |
-| Explore | reads and searches of the project and the installed SDK, `--help`, inspection commands |
+| Read skills | reads under a skills folder (`SKILL.md`, references, assets), the Skill tool |
+| Explore | reads and searches of the project and the installed SDK, `--help`, environment checks |
 | Install | `pip`, `uv`, `apt` |
-| Write | file edits and generated files |
-| Run and validate | `job.py`, the simulator, compile checks, tests |
-| Recover | from a failed command until the later command that succeeds in its place |
+| Write | file edits, heredocs and inline scripts that write files |
+| Run and validate | job runs, the simulator, compile checks, tests, inline checks of results and logs |
+| Recover | the summary's retries: a failed command that is not a job run, and every job run after the first |
 | Other | everything else |
 
-Per phase and trial: elapsed time, tokens (new input, cached input, output),
-commands, and failed commands.
+Agents check results with inline scripts (`python - <<'PY'`), so an inline
+script is classified by its content: writing files is write; compile checks,
+asserts and reading run outputs or logs are run and validate; inspecting the
+SDK or the environment is explore. A poll of a running command takes the phase
+of the command it polls. Commands and retries use the summary's own counting
+(the same engine helpers), so the phases add up to the summary's commands and
+retries.
 
-*Why, per measure.* For each measure the arms differ on (time, tokens,
-commands, retries, cost), the "Why" names the phases that account for the
-difference, from medians over all trials of each arm. For example: "With
-skills ran 14 more commands: +9 run and validate (3 extra simulator runs), +6
-recover (2 loops after a missing `federated_config.json`); 4 fewer explore."
+Per phase and trial: time (until the next action), tokens (of the turn that
+issued the action: new input, cached input, output), commands and retries.
+Time and tokens per phase cover only the tool actions; the time before the
+first action and after the last, and the tokens of the final answer, belong to
+no phase.
 
-- **Context carry-over.** Skill text read early is sent again with every later
-  turn. Input tokens are split into the phase that first loaded the text and
-  the turns that carried it, because carry-over is often why skills cost more
-  tokens without more work.
-- **Recovery loops.** Each loop gets its trigger (the error class from the
-  existing failure classifier), the command that ended it, and its time,
-  tokens and commands. A loop is marked when the skills were read before the
-  error, which points at the skill's guidance rather than the agent.
-- **Failures.** The failed checks, the last unrecovered error, and whether the
-  arm read the relevant skill before it failed.
+*Why, per measure.* Only what got worse with skills is explained: more time,
+tokens, commands or retries. Improvements need no explanation. For each such
+measure, the "Why" gives the difference in means per trial and the phases that
+account for it. For time and tokens it leads with the summary's measured
+difference, then how much the phases account for and how much is outside the
+tool actions. Retries are broken down by error class. For example, from the
+Lightning run of a five-task Codex sweep: "Commands +5.0 per trial with skills:
+-15.7 explore, +10.3 read skills, +9.7 run and validate, +1.0 recover."
 
-*Where it shows.* A "Why" section in each run's `report.md`, a phase bar per
-trial in the full report, and one line per task in the sweep summary next to
-the time and token flags. Deterministic and reported beside the scores, never
-in them; built from Harbor's trajectories in skill-uplift's own module, so the
-copied report engine stays unchanged.
+- **Skill text carried.** Skill text read early is sent again with every later
+  turn. The "Why" estimates it (characters/4 of what was read, re-sent by each
+  later turn up to that turn's input) and reports it on its own, because it is
+  often why skills cost more tokens without more work.
+- **Recovery loops.** A failed job run, write or install opens a loop that
+  ends at the next success of the same kind (a job run for a job run,
+  otherwise the same program) within 12 commands. Each loop has its error class,
+  last error line, command, and its time, tokens and commands. A loop is marked
+  when the skills were read before the error, which points at the skill's
+  guidance rather than the agent. A failed probe while exploring is a counted
+  retry, not a loop.
+- **Failed skill-file lookups.** Reads under a skills folder that end in "No
+  such file or directory" are listed, with the trials.
+- **Failures.** The failed checks and unrecovered errors of each trial are in
+  the full report's All Trials section; the "Why" does not repeat them.
+
+*Suggested fixes.* The "Why" ends with fixes for the issues it found, in the
+manner of SkillEvaluator's Tier-3 suggestions, from evidence skill-uplift
+already has. Each fix names a target (`skill`, `sdk`, `task` for the task or
+its environment, or `harness`), a short action, and its evidence.
+
+- **Rules, every run (no model).**
+  - The same error after following the skills in at least half the trials
+    points at the skill step; an error the baseline also hit in at least half
+    its trials points at the task or environment, not the skill. One trial's
+    loop is not a pattern.
+  - A missing skill file is a skill fix only when that skill cites the exact
+    path (from the skill folder, or relative to the citing file such as
+    `../assets/job.py`) and its packaged copy lacks the file. Otherwise it is a failed lookup:
+    a guessed path, or a shipped file read from the wrong place.
+  - Tied to a measure that got worse: validation that adds five or more
+    commands (a tradeoff, not a defect); skill text at 25% or more of
+    with-skills tokens, from the skill-text and carry-over estimates, both over
+    commands that read only skill files (never the whole context of the turn that read it); exploration
+    not reduced; installs added.
+- **Skill gates.** Tier-1 gives a `suggestion` with almost every finding
+  (security and quality, no model). `skill_gates.json` keeps it, the reports
+  show a short form, and critical and high findings join the suggested fixes
+  with target `skill`.
+- **Model-written suggestions** (not built; see Roadmap). They would follow
+  SkillEvaluator's Tier-3 rules: each suggestion cites evidence; one whose
+  cause is not established starts with "Hypothesis:"; environment problems are
+  not skill defects; a check is never loosened so an agent passes; at most
+  four; shown apart from the rule-based fixes; judge tokens never count.
+
+Suggestions are text in the reports. skill-uplift never edits the skills and
+never opens pull requests to them: the suggestions are input for skill changes
+made separately, in the SDK's own repository.
+
+*Where it shows.*
+- Each run's `report.md`: a "Why the arms differ" section with the phase
+  table, recovery loops, failed lookups and suggested fixes; `why.json` holds
+  the data.
+- The full report's All Trials table: a bar per trial of its commands by
+  phase, scaled to the run's longest trial, with commands and time per phase.
+- The sweep summary: one line per task, and Needs attention items that say
+  what to do and link to the task's report and gate card; a fix seen in
+  several tasks shows once, with the tasks under it.
+
+Reported beside the scores, never in them, and deterministic. Built from the engine's agent events in
+skill-uplift's own modules, so the copied report engine stays unchanged.
 
 ## Roadmap
 
@@ -607,7 +668,9 @@ Open:
 6. **Why an arm differs**, as designed in
    [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
    a phase breakdown of every trial, and the phases behind each difference in
-   time, tokens, commands, retries and cost.
+   time, tokens, commands, retries and cost, with suggested fixes. Built (see
+   Done), except model-written suggestions: how they are requested (which
+   command and option) and which judge models they may use are open.
 7. **Ship/keep rule** over repeated attempts (Problem, question 3).
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
@@ -619,6 +682,12 @@ Open:
 
 Done:
 
+- **Why an arm differs:** every agent action of every trial in one phase
+  (commands and retries match the summary); for each measure that got worse
+  with skills, the phases behind it, with the measured difference and what the
+  phases leave unattributed; recovery loops; rule-based suggested fixes and Tier-1
+  gate suggestions; a phase bar per
+  trial in the full report; actionable Needs attention items in the summary.
 - **Paired runs** with Claude Code and Codex, from task folders or an ad hoc
   pair; repeats (pass@k, paired deltas) from `--attempts`.
 - **Tasks:** PyTorch, Lightning and Hugging Face conversions (including
