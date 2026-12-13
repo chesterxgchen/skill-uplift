@@ -11,11 +11,11 @@
 #   --parallel N   tasks run at the same time (default: 2). Each task also runs
 #                  up to --concurrent trials per arm, so containers = N x that.
 #   --sdk NAME     task folder group under tasks/ (default: nvflare)
-#   --out FILE     summary file (default: jobs/sweep-<stamp>.md)
+#   --out FILE     summary file (default: jobs/sweep-<stamp>-<id>.md)
 #   Any other option (--agent, --model, --ref, --attempts, --concurrent, ...)
 #   is passed to bin/run.sh for every task.
 #
-# Each task's log goes to jobs/sweep-<stamp>-logs/<task>.log. A failed task
+# Each task's log goes to jobs/sweep-<stamp>-<id>/<task>.log. A failed task
 # does not stop the others; the summary covers every run that produced trials,
 # and the sweep exits nonzero if any task failed or no run produced trials.
 #
@@ -50,11 +50,13 @@ if [[ ${#tasks[@]} -eq 0 ]]; then
   tasks=(fedstats-tabular fedstats-image convert-pytorch convert-lightning convert-huggingface)
 fi
 
-STAMP="$(date +%Y%m%d_%H%M%S)"
+# One unique ID per sweep (mktemp creates the log folder atomically), used for
+# its log folder, run registry and default summary, so two sweeps started in
+# the same second never share any of them.
 JOBS="$ROOT/jobs"
-LOGS="$JOBS/sweep-$STAMP-logs"
-OUT="${OUT:-$JOBS/sweep-$STAMP.md}"
-mkdir -p "$LOGS"
+mkdir -p "$JOBS"
+LOGS="$(mktemp -d "$JOBS/sweep-$(date +%Y%m%d_%H%M%S)-XXXX")"
+OUT="${OUT:-$LOGS.md}"
 
 task_dirs=()
 for t in "${tasks[@]}"; do
