@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -37,7 +38,7 @@ BUILD_TIMEOUT_SECONDS = 1200  # the image build
 INSPECT_TIMEOUT_SECONDS = 60  # checking whether the image exists
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
-SCHEMA = 3
+SCHEMA = 4
 # SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
 # These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
 # an upgrade, compare them with a real report's results[].validator, or a
@@ -107,6 +108,8 @@ def summarize(name: str, report: dict | None, error: str = "") -> dict:
             "message": str(group.get("message") or "")[:300],
             "file": where.get("file_path") or where.get("file") or "",
             "line": where.get("line_number") or where.get("line"),
+            # SkillEvaluator's own fix suggestion for the finding (no model); None when it gives none.
+            "suggestion": str(group["suggestion"])[:2000] if group.get("suggestion") else None,
         })
     findings.sort(key=lambda f: (_SEVERITY_ORDER.get(f["severity"], 9), f["area"] != "security"))
     incomplete = report.get("incomplete_scans") or []
@@ -345,6 +348,20 @@ def short_reason(skill: dict) -> str:
     return reason[:160]
 
 
+_PATTERN_LIST = re.compile(r"\s*\((?:[a-z0-9_]+,\s*)+[a-z0-9_]+\)")
+
+
+def short_suggestion(text: str | None, limit: int = 220) -> str:
+    """A finding's fix suggestion for a report line: scanner pattern lists
+    dropped, cut at a sentence end near the limit (the full text stays in
+    skill_gates.json)."""
+    text = _PATTERN_LIST.sub("", " ".join((text or "").split()))
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(". ", 0, limit)
+    return text[: cut + 1] if cut > 40 else text[:limit].rstrip() + "..."
+
+
 def describe(skill: dict) -> str:
     """One line: status, the failed checks and the first high finding."""
     text = f"{skill['name']}: security {area_status(skill, 'security')}, quality {area_status(skill, 'quality')}"
@@ -355,6 +372,8 @@ def describe(skill: dict) -> str:
         where = f"{top['file']}:{top['line']}" if top.get("line") else top.get("file", "")
         area = f" {top['area']}" if top.get("area") else ""
         text += f"; {top['severity']}{area}: {top['check']}: {top['message']} ({where})"
+        if top.get("suggestion"):
+            text += f"; fix: {short_suggestion(top['suggestion'])}"
     elif skill.get("reason"):
         text += f"; {short_reason(skill)}"
     return text

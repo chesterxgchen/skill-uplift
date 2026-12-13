@@ -15,7 +15,8 @@ REPORT = {
     "finding_groups": [
         {"severity": "low", "check_name": "SC1", "message": "unpinned", "occurrences": [{"file_path": "r.txt"}]},
         {"severity": "high", "check_name": "PE3", "message": "read private key",
-         "occurrences": [{"file_path": "SKILL.md", "line_number": 82}], "validators": ["Security Scan"]},
+         "occurrences": [{"file_path": "SKILL.md", "line_number": 82}], "validators": ["Security Scan"],
+         "suggestion": "Do not read private keys. Ask the user for the credential instead."},
     ],
     "results": [{"validator": "Security Scan", "status": "failed", "summary": {"high_count": 1}},
                 {"validator": "PII Scan", "status": "passed"}, {"validator": "QUALITY", "status": "passed"}],
@@ -27,13 +28,15 @@ def test_summarize_keeps_failed_checks_and_high_findings_first():
     s = skill_gates.summarize("diag", REPORT)
     assert s["status"] == "failed" and s["failed_checks"] == ["Security Scan"]
     assert s["top_findings"][0] == {"area": "security", "severity": "high", "check": "PE3",
-                                    "message": "read private key", "file": "SKILL.md", "line": 82}
+                                    "message": "read private key", "file": "SKILL.md", "line": 82,
+                                    "suggestion": "Do not read private keys. Ask the user for the credential instead."}
     assert s["quality"]["score"] == 92.5 and s["quality"]["grade"] == "A"
     assert all(f["severity"] != "low" for f in s["top_findings"])
     assert s["security"]["status"] == "failed" and s["security"]["failed_checks"] == ["Security Scan"]
     assert s["quality"]["status"] == "passed"
     assert skill_gates.describe(s) == ("diag: security failed, quality passed (Security Scan); "
-                                       "high security: PE3: read private key (SKILL.md:82)")
+                                       "high security: PE3: read private key (SKILL.md:82); "
+                                       "fix: Do not read private keys. Ask the user for the credential instead.")
 
 
 def test_incomplete_scan_is_not_a_pass_and_says_why():
@@ -248,3 +251,21 @@ def test_a_stop_signal_exits_with_the_signal_code(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         skill_gates._stop_containers(2)
     assert stop.value.code == 130  # bin/run.sh and bin/sweep.sh stop on >= 128 instead of starting trials
+
+
+def test_gate_fix_suggestions_reach_the_reports(tmp_path):
+    from skill_uplift.report import gates_section
+
+    long = ("Referenced artifact x.py was not completely inspected (partial). obfuscated_instruction_text "
+            "(static_patterns_a, static_patterns_b, static_patterns_c): Obfuscated instruction text could not be "
+            "fully evaluated by the deterministic layer. Review the target's analysis-completeness ledger and "
+            "resolve all limitations. Keep required references; incomplete analysis is not proof of evasion.")
+    short = skill_gates.short_suggestion(long)
+    assert "static_patterns" not in short and len(short) <= 221 and short.endswith(".")
+    run = tmp_path / "run"
+    run.mkdir()
+    data = {"version": "1.4.0", "skills_digest": "k", "skills": [skill_gates.summarize("diag", REPORT)]}
+    (run / skill_gates.RESULT_FILE).write_text(json.dumps(data))
+    text = "\n".join(gates_section(run))
+    assert "  - Suggested fix (SkillEvaluator): Do not read private keys. Ask the user for the credential instead." in text
+    assert "fix: Do not read private keys." in skill_gates.describe(data["skills"][0])

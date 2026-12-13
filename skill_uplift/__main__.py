@@ -157,6 +157,13 @@ def main() -> None:
             except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
                 # build_result_root exits (SystemExit) on a malformed run folder.
                 print(f"Full report: failed ({type(error).__name__}: {error}); commands and retries are unavailable")
+        # Why the arms differ: from the same engine records (reported, never scored).
+        from skill_uplift import why
+
+        try:
+            why.write(args.run_dir)
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
+            print(f"Why: failed ({type(error).__name__}: {error})")
         text = render(args.run_dir)
         out.write_text(text)
         print(text)
