@@ -61,7 +61,7 @@ from skill_uplift.analysis.harness.records import (
 from skill_uplift.analysis.harness.sdks.capture_spec import resolve_capture_spec
 from skill_uplift.analysis.harness.container.agent_run import resolve_runtime_output_roots
 from skill_uplift.analysis.harness.timing import LifecycleEpochs, finalize_timing
-from skill_uplift.loaders.harbor import rewards_valid
+from skill_uplift.loaders.harbor import read_json_in, rewards_valid
 from skill_uplift.sdk import CACHE_DIR, Profile, load_profile
 
 VERIFIER_CHECKS_SCRIPT = Path(__file__).with_name("verifier_checks.py")
@@ -150,7 +150,7 @@ def write_agent_events(agent: str, trial_dir: Path, record_dir: Path, start: dat
     # when it cannot be saved).
     events = trajectory_events(
         _unlinked_path(trial_dir, "agent/trajectory.json"),
-        _load(trial_dir / "result.json", {}) or {},
+        read_json_in(trial_dir, "result.json") or {},
         trial_extension(trial_dir),
     )
     raw_times = [_parse_ts(e.get("timestamp")) for e in events]
@@ -250,8 +250,8 @@ def _selected_result_artifact(checks: dict) -> str | None:
 
 
 def _read_verifier_checks(trial_dir: Path) -> dict:
-    path = _unlinked_path(trial_dir, "verifier/checks.json")
-    checks = _load(path) if path is not None and path.is_file() else None
+    """checks.json through the bounded, link-safe reader (the trial can write it)."""
+    checks = read_json_in(trial_dir, "verifier/checks.json")
     return checks if isinstance(checks, dict) else {}
 
 
@@ -415,7 +415,7 @@ def arm_trials(run_dir: Path, arm: str) -> list[Path]:
             trials.append(trial)
 
     def started(trial: Path) -> str:
-        return str((_load(trial / "result.json", {}) or {}).get("started_at") or "")
+        return str((read_json_in(trial, "result.json") or {}).get("started_at") or "")
 
     return sorted(trials, key=lambda t: (started(t), t.name))
 
@@ -462,7 +462,7 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
         _write(record_dir / "host_case_error.json", {"error": f"no attempt {attempt + 1} under {run_dir / arm}"})
         return {"mode": mode, "trial": None}
     trial = trials[attempt]
-    result = _load(trial / "result.json", {}) or {}
+    result = read_json_in(trial, "result.json") or {}
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     reward_valid = rewards_valid(result)
     _write(record_dir / "sdk_wheel_metadata.json", identity)
@@ -470,9 +470,10 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
     # the facts behind each score, and the scores Harbor recorded. A reward Harbor
     # marked invalid is left out, so nothing compares it as an outcome.
     (record_dir / "verifier").mkdir(exist_ok=True)
-    checks = _unlinked_path(trial, "verifier/checks.json")
-    if checks is not None and checks.is_file():
-        shutil.copyfile(checks, record_dir / "verifier" / "checks.json")
+    # Copy the validated content, not the file: bounded, link-safe, JSON only.
+    checks = read_json_in(trial, "verifier/checks.json")
+    if isinstance(checks, dict):
+        _write(record_dir / "verifier" / "checks.json", checks)
     if reward_valid and rewards:
         _write(record_dir / "verifier" / "reward.json", rewards)
     staged_rules = result_root / "_criteria" / "evaluation_rules"

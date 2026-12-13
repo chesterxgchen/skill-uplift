@@ -207,8 +207,27 @@ jobs/20261206_153000-convert-pytorch-claude/
 └── with_skills/
 ```
 
-`report.md` shows, for each arm: the success rate of each check, agent time,
-tokens, cost, and errors, followed by a one-line summary of every trial.
+`report.md` shows, for each arm: the success rate of each check, the mean
+graded outcome and overall scores (0-1), agent time, tokens, cost, and errors,
+followed by a one-line summary of every trial and each trial's graded parts
+with the reason for every deduction (for example "privacy: no
+StatisticsPrivacyFilter on statistics results"). See
+[Graded scores](docs/design.md#graded-scores-outcome-first-then-cost-and-code).
+
+Code quality in the overall score comes from deterministic metrics (lines,
+branching complexity, custom framework subclasses) unless a blind agent review
+is recorded. The review is opt-in because it sends the task prompt and every
+trial's code to the judge: add `--judge claude` to `bin/run.sh` or
+`bin/sweep.sh` (the judge is separate from `--agent`, so every agent is graded
+on the same scale), or run it on a finished run. Claude runs it
+with no tools, MCP servers or host settings, from an empty folder. Codex is not
+offered as a reviewer: it has no mode without tools or host file reads, and the
+trials' code in the prompt is untrusted.
+
+```bash
+uv run python -m skill_uplift review-code jobs/<run> --judge claude  # writes jobs/<run>/code_review.json
+uv run python -m skill_uplift report jobs/<run> --no-bench # refresh report.md
+```
 
 `bench/benchmark_insights.md` is the full report, produced by the analysis
 carried over from agent-skills-bench: run identity and status, which skills

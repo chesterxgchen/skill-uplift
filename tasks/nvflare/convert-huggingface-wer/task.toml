@@ -14,6 +14,8 @@ description = "Convert a Hugging Face Trainer project whose evaluation reports w
 source = "./source"
 
 [checks]
+# Model quality: model_eval/hf-wer/evaluate.py, run on the host, on a verifier-only holdout, against tests/reference.json.
+model_quality = "hf-wer"
 sites = 3
 rounds = 3
 local_epochs = 2          # reported in checks.json and the report, not scored

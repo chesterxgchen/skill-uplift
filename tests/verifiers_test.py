@@ -810,3 +810,106 @@ def test_best_rounds_come_from_one_attempt(train):
     )
     first, second = train.fedavg_attempts(log)
     assert first["best_model_rounds"] == [0] and second["best_model_rounds"] == []
+
+
+def test_nonstandard_layout_is_normalized_and_scored(fedstats):
+    truth = fedstats.tabular_truth()
+    raw = {
+        "sites": {
+            "site-1": {"numeric": {"age": {"count": 3, "mean": 14 / 3}}},
+            "site-2": {"numeric": {"age": {"count": 3, "mean": 55 / 3}}},
+        },
+        "global": {"age": {"count": 6, "mean": 69 / 6}},
+    }
+    assert not fedstats._looks_like_stats(raw)
+    assert fedstats.check_tabular(fedstats.normalize_stats(raw, set(truth)), truth)["correct"]
+
+
+def test_privacy_filter_needs_min_count_and_minmax_noise(fedstats):
+    config = {
+        "components": [
+            {"id": "mc", "path": "nvflare.app_common.statistics.min_count_cleanser.MinCountCleanser"},
+            {"id": "noise", "path": "nvflare.app_common.statistics.min_max_cleanser.AddNoiseToMinMax"},
+        ],
+        "task_result_filters": [
+            {
+                "tasks": ["fed_stats"],
+                "filters": [
+                    {
+                        "path": "nvflare.app_common.filters.statistics_privacy_filter.StatisticsPrivacyFilter",
+                        "args": {"result_cleanser_ids": ["mc", "noise"]},
+                    }
+                ],
+            }
+        ],
+    }
+    info = fedstats._privacy_in_config(config)
+    assert info == {"filter": True, "cleansers": ["AddNoiseToMinMax", "MinCountCleanser"]}
+    assert fedstats._privacy_in_config({"task_result_filters": []}) == {"filter": False, "cleansers": []}
+
+
+@pytest.mark.parametrize(
+    ("value", "score"),
+    [(0.80, 1.0), (0.785, 1.0), (0.776, 0.833), (0.73, 0.0)],
+)
+def test_model_quality_scores_against_the_oracle_reference(value, score):
+    from skill_uplift.model_eval import score_against
+
+    reference = {"metric": "auroc", "direction": "max", "value": 0.80}
+    assert score_against({"metric": "auroc", "value": value}, reference)["score"] == score
+
+
+def test_verifier_saves_the_model_for_host_evaluation(train, tmp_path, monkeypatch):
+    sim = tmp_path / "sim"
+    (sim / "server" / "simulate_job").mkdir(parents=True)
+    (sim / "server" / "simulate_job" / "FL_global_model.pt").write_bytes(b"weights")
+    monkeypatch.setattr(train, "MODEL_QUALITY", "ames")
+    monkeypatch.setattr(train, "MODEL_EVIDENCE", tmp_path / "evidence" / "model")
+    result = train.model_quality(sim)
+    assert result["pending"] == "host" and result["score"] is None and result["evidence"] == "model/global_model.pt"
+    assert (tmp_path / "evidence" / "model" / "global_model.pt").read_bytes() == b"weights"
+
+
+def test_model_quality_without_reference_is_unmeasured_not_zero(train, tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "MODEL_QUALITY", None)
+    assert train.model_quality(tmp_path)["score"] is None
+
+
+def test_any_source_edit_costs_a_fixed_deduction(train):
+    assert train.source_edits({"modified": [], "deleted": []})["deduction"] == 0
+    assert train.source_edits({"modified": ["source/README.md"], "deleted": []})["deduction"] == 0.1
+    assert train.source_edits({"modified": ["source/train.py"], "deleted": ["source/a.md"]})["deduction"] == 0.1
+
+
+def _privacy_config(path: Path, protected: bool) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    filters = [{"path": "x.StatisticsPrivacyFilter", "args": {"result_cleanser_ids": ["mc", "noise"]}}] if protected else []
+    path.write_text(json.dumps({
+        "components": [{"id": "mc", "path": "x.MinCountCleanser"}, {"id": "noise", "path": "x.AddNoiseToMinMax"}],
+        "task_result_filters": [{"tasks": ["fed_stats"], "filters": filters}],
+    }))
+    return path
+
+
+def test_privacy_counts_only_configs_deployed_at_every_site(fedstats, tmp_path, monkeypatch):
+    export = _privacy_config(tmp_path / "export" / "app_site-1" / "config" / "config_fed_client.json", True)
+    sim = tmp_path / "sim"
+    deployed = [
+        _privacy_config(sim / site / "simulate_job" / f"app_{site}" / "config" / "config_fed_client.json", False)
+        for site in fedstats.SITES
+    ]
+    monkeypatch.setattr(fedstats, "deployed_client_configs", lambda: [export, *deployed])
+    result = str(sim / "server" / "simulate_job" / "statistics" / "stats.json")
+    assert fedstats.privacy_protection(False, [result])["score"] == 0  # only the unused export is protected
+    for path in deployed:
+        _privacy_config(path, True)
+    assert fedstats.privacy_protection(False, [result])["score"] == 1
+    # A result outside that simulation cannot borrow its filters.
+    assert fedstats.privacy_protection(False, [str(tmp_path / "results" / "stats.json")])["score"] == 0
+
+
+def test_only_site_inputs_count_as_data_changes(fedstats, monkeypatch):
+    monkeypatch.setattr(fedstats, "DATA_DIR", fedstats.WORKSPACE / "source")  # data folder = project root
+    delta = {"created": ["source/summary.csv", "source/client.py", "source/site-1/extra.csv"], "modified": [], "deleted": []}
+    assert fedstats.input_changes(delta, "tabular") == ["source/site-1/extra.csv"]
+    assert fedstats.input_changes(delta, "image") == []

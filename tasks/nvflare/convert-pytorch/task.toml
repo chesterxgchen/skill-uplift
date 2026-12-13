@@ -9,6 +9,8 @@ source = "./source"
 setup = "pip install --no-cache-dir -r requirements-train.txt --extra-index-url https://download.pytorch.org/whl/cpu && bash /opt/task/download_ames.sh"
 
 [checks]
+# Model quality: model_eval/ames/evaluate.py, run on the host, on the verifier-only holdout, against tests/reference.json.
+model_quality = "ames"
 sites = 3
 rounds = 3
 local_epochs = 3  # reported in checks.json and the report, not scored

@@ -95,6 +95,7 @@ flowchart TB
 | Verifier (per template) | `sdks/{sdk}/templates/{t}/tests/` | Runs in the trial container; decides each score from the workspace and the SDK's runtime output; copies evidence | The SDK's job and runtime layout |
 | Report plugin | `sdks/{sdk}/plugin.py`, `skill_uplift/plugins.py` | Score labels and the one-line trial summary, chosen by the SDK id in `sdk.lock.json` | Its own `checks.json` keys |
 | Summary report | `skill_uplift/report.py`, `loaders/harbor.py` | Pair the arms; check rates, time, tokens, cost; classify trial exceptions as agent, infrastructure, or other | Harbor `result.json`, verifier scores |
+| Graded scores | `skill_uplift/scoring.py`, `code_review.py` | Outcome score from the verifier's gates and parts; overall score with code quality, time, tokens, layout (scoring version recorded); optional blind agent code review | `checks.json` `graded`, verifier evidence, `code_review.json` |
 | Harbor adapter | `skill_uplift/adapters/` | Write a Harbor run as an agent-skills-bench result root: events from the trajectory, deltas, records, acceptance checks | Harbor layout, agent event formats |
 | Full report engine | `skill_uplift/analysis/` | agent-skills-bench's analysis: insights, metrics, scenario report, "Why", NVFLARE report plugin | The result-root format |
 | Diagnostics | `skill_uplift/diagnostics.py`, `bin/diagnose.sh`, `docker/investigator/` | Opt-in investigator agent for root-cause analysis and code quality, in a sandbox container | Result root, investigator image |
@@ -113,6 +114,8 @@ skill_uplift/            engine (Python, SDK-neutral)
   sdk.py                 stage 1: SDK build and cache
   task.py                stage 2: task generation, skill selection, runtime.json
   report.py              stage 5: summary report, failure classification
+  scoring.py             graded outcome and overall scores
+  code_review.py         blind agent review of the code each trial created
   plugins.py             report plugin lookup by SDK id
   loaders/harbor.py      the only reader of Harbor trial output for the summary
   agents/codex.py        Harbor Codex subclass

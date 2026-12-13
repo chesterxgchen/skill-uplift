@@ -272,11 +272,19 @@ that contradicts its own contract:
 
 | Task | Gates | Graded parts (weight) |
 |---|---|---|
-| Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site; source unmodified | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
-| Federated statistics, image | Job generated; statistics found in any layout; count and pixel-intensity histogram correct per site; source unmodified (failure count stays informational, as the task prompt does not require it) | Correct statistics (0.6); privacy protection (0.4) |
-| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed; source unmodified | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
+| Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
+| Federated statistics, image | Job generated; statistics found in any layout; count and pixel-intensity histogram correct per site (failure count stays informational, as the task prompt does not require it) | Correct statistics (0.6); privacy protection (0.4) |
+| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
+
+*Edits to the user's project* are a deduction, not a gate, the same in both
+arms so the comparison stays fair: the pass/fail check "source unmodified"
+stays in `reward.json`, but a trial that modified or deleted project files is
+still graded, and 0.1 is subtracted from its outcome score. Model quality is
+then measured with the project as the trial left it. (Scoring version
+`graded-3`; trials verified before it that failed the former gate show
+"re-run needed".)
 
 *When a part does not apply* because the task does not require it (declared
 in the task, as for train-only's model quality), it is dropped and the
@@ -292,11 +300,20 @@ are still reported. The overall score follows the same rules.
 code reports: the agent's code may log a metric under the same name at a
 different stage (for example the incoming global model before local training,
 or a client's model after it). The task supplies an evaluation script
-(`tests/evaluate.py`) that loads a global model and evaluates it on a held-out
-split that only the verifier has: it ships with the verifier under `tests/`,
-never in the project the agent sees, so it cannot have influenced training or
-tuning. (Data the project already carries, such as a labelled validation set,
-may be used by the agent and is not a fair test.) The verifier runs it on the final global model
+(`model_eval/<name>/evaluate.py`) that loads a global model and evaluates it on
+a held-out split that only the grader has. The script is grader-owned: it carries its
+own copy of the project's model, tokenizer and metric code, imports nothing
+from the trial's project, and loads the checkpoint as data (`weights_only`).
+Model quality is measured on the host, not in the trial's container (the
+trial could have changed the Python packages there): the verifier saves the
+final global model, and `skill_uplift evaluate-models` evaluates it in a fresh
+container built from the task image. A score counts only if the host produced
+it. The held-out split and the evaluators live in the template's `model_eval/`,
+never uploaded to the trial container
+and never in the project the agent sees, so they cannot have influenced
+training or tuning. (Data the project already carries, such as a labelled
+validation set, may be used by the agent and is not a fair test.) The
+evaluation uses the final global model
 saved by the same completed simulation the other checks used (the persistor's
 output in that simulation's server workspace). The reference is the same
 evaluation, on the same verifier-only split, of the oracle run's final global
@@ -344,9 +361,16 @@ follows the model-judge rules above:
   swallowed exception or a hardcoded path). Each score cites a file and line.
 - **Bounded:** the review moves only the code-quality part (0.15 of the
   overall score); it never changes a gate or the outcome score. Its scores and
-  reasons are saved with the trial's evidence, and a run without the reviewer
-  (no credentials, or turned off) scores code quality from the deterministic
-  metrics alone, scored with the same benchmark rule as time and tokens, and says so.
+  reasons are saved with the run. The review is opt-in
+  (`--judge claude`, separate from `--agent` so every agent is graded on the
+  same scale; Codex is not offered, as it cannot run
+  without tools or host file reads), since it sends the task
+  prompt and every trial's code to the named provider; without it, or if it
+  fails or omits a rubric item for a trial, code quality comes from the
+  deterministic metrics alone, scored with the same benchmark rule as time and
+  tokens, and the report says so. Claude reviews with no tools, MCP servers or
+  host settings, from an empty folder; file contents come only from evidence
+  paths checked for links in every component.
 - **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
   in the scoring version.
 
@@ -426,11 +450,15 @@ rather than from each agent's own output:
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
 9. **Graded scores**, as designed in
-   [Graded scores](#graded-scores-outcome-first-then-cost-and-code), in three
-   steps: the scoring framework with federated statistics (any-layout
-   statistics, privacy); ML model quality with oracle references; the
-   code-quality review (the first use of item 7's model judge, building on the
-   existing agent code-quality evaluation in `bin/diagnose.sh`).
+   [Graded scores](#graded-scores-outcome-first-then-cost-and-code). Done:
+   gates and parts from the fed-stats and train verifiers (`checks.json`,
+   `graded`), the scoring module (`skill_uplift/scoring.py`, scoring version
+   `graded-1`), the blind code review (`skill_uplift review-code`), and model
+   quality for the AMES tasks (`model_eval/ames/evaluate.py`, a verifier-only half
+   of the scaffold test split, oracle references in each task's
+   `tests/reference.json`), and for the Hugging Face tasks (`model_eval/sst2/`: 300
+   SST-2 validation sentences outside the project's data; `model_eval/hf-loss/`,
+   `model_eval/hf-wer/`: the project's generator with a verifier-only seed).
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 Hugging Face conversion tasks for factory-built Trainers and for best-model

@@ -1,0 +1,6 @@
+{
+  "metric": "accuracy",
+  "direction": "max",
+  "value": 0.74,
+  "source": "oracle solution/solve.sh, NVFLARE 8587f97, verifier-only holdout (model_eval/sst2)"
+}

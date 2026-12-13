@@ -66,3 +66,33 @@ def _describe_stats(checks: dict, jobs: str) -> str:
         return f"{jobs}; {checks['kind']} statistics match the data"
     more = f" (+{len(problems) - 2} more)" if len(problems) > 2 else ""
     return f"{jobs}; mismatches: {'; '.join(problems[:2])}{more}"
+
+
+def graded_spec(template: str, checks: dict) -> dict | None:
+    """Gates and graded parts per template (docs/design.md, "Graded scores"),
+    from the run's own task settings. The verifier supplies only pass/fail and
+    0-1 values for these names; weights and applicability are fixed here.
+    "host" marks a part only the host's model evaluation may score."""
+    if template == "fedstats":
+        return {
+            "gates": ["job_generated", "stats_output_found", "stats_correct"],
+            "parts": {"correct_statistics": {"weight": 0.6}, "privacy": {"weight": 0.4}},
+        }
+    if template == "train":
+        gates = ["job_generated", "simulation_completed"]
+        if checks.get("custom_aggregator"):
+            gates.append("custom_aggregator")
+        quality = checks.get("model_quality")
+        if quality == "none":
+            if "key_metric" in checks:
+                gates.append("key_metric")  # no part measures selection here
+            return {"gates": gates, "parts": {"training_completed": {"weight": 1.0}}}
+        return {
+            "gates": gates,
+            "parts": {
+                # Unset model_quality: no evaluation yet, so the part is unmeasured (n/a).
+                "model_quality": {"weight": 0.7, "host": bool(quality)},
+                "best_model_selection": {"weight": 0.3, "applies": "key_metric" in checks},
+            },
+        }
+    return None
