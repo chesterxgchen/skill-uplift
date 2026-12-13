@@ -147,12 +147,73 @@ outcome failure found here becomes an assertion in the skill's `evals.json`,
 so the broad gate keeps guarding it. skill-uplift does not call SkillEvaluator,
 map its scores onto SkillEvaluator's dimensions, or merge reports. New tasks
 are chosen for what only execution reveals, not copied from `evals.json`.
+(That the broad gate runs publicly is not true today; see
+[Deferred: skill gates](#deferred-skill-gates-from-skillevaluator-tier-1-and-skillcritics).)
 
 **If a model judge is added**, it stays subordinate to execution: it grades
 artifacts (generated code, deployed config, logs), not the transcript; it
 answers only what a deterministic check cannot (for example, whether custom
 server code really keeps the lowest-loss model); and it is reported
 separately and never turns a failed hard check into a pass.
+
+### Deferred: skill gates from SkillEvaluator (Tier-1 and SkillCritics)
+
+Status: designed, not built. Recorded so the reasoning is not lost.
+
+*Why it came up.* The division of work above assumes SkillEvaluator's gates run
+on every skill change. In open-source NVFLARE they currently do not: the Tier-1
+premerge job added in NVFlare PR #5114 is no longer on `main`, and NVIDIA's
+internal pipeline (and the `BENCHMARK.md` snapshots it produced) is not
+something an outside contributor can run or reproduce. So nothing public checks
+skill safety and quality at a given commit.
+
+*Why it is deferred.* Leveraging SkillEvaluator adds more moving parts than its
+value justifies right now: a pinned scanner image, provider credentials that
+agent sign-in logins may not cover, a second model to pin, and gate-failure
+policy. Tier-3 (live agent evaluation) is out of scope even when this is built:
+it generates its own tasks and grades with an LLM judge, takes hours per run,
+and overlaps with what skill-uplift measures by execution.
+
+*Design, if built.* The gates examine the skill files, not the trials, so they
+attach to the SDK build, not to each task:
+
+```text
+prepare (exists)       wheel + skills at --ref   ->  SDK cache for that commit
+skill gates (new)      once per skills commit, cached next to the wheel
+  container            pinned skillevaluator[security] + skillspector + scanners
+                       (Semgrep, Gitleaks, Bandit); skills mounted read-only
+  Tier-1               keyless, no network
+  SkillCritics         Tier-1 LLM checks; network only to the provider
+  output               skill_gates.json
+tasks (exist)          Harbor trials, baseline vs with skills
+report / summary       read skill_gates.json by the commit in sdk.lock.json
+```
+
+- **Once per skills commit.** Every task in a sweep shares one skills build, so
+  a sweep scans once, in parallel with the trials (no added wall time), and a
+  rerun on the same commit reuses the result.
+- **Docker, not a host install.** Sweeps already need Docker, and pinning every
+  scanner in one image is what makes a gate result comparable across machines
+  and commits. SkillEvaluator itself needs no Docker for Tier-1; the image is for
+  pinning and isolation.
+- **Credentials and model.** SkillCritics reuses `bin/lib/credentials.sh` and
+  the judge's model (`--judge`; proposed: default to the `--agent` vendor). Its provider calls need an
+  API key; with a sign-in-only setup (Claude subscription token, Codex ChatGPT
+  sign-in) it records "not run: needs an API key" and Tier-1 still runs. The
+  model and SkillEvaluator version are recorded with the result.
+- **One contract file.** `skill_gates.json`: per skill, the Tier-1 status,
+  findings by severity, top findings with file and line, the SkillCritics
+  verdict, SkillEvaluator version, judge model and skills commit. Only this file
+  crosses the boundary; skill-uplift reads SkillEvaluator's verdicts and never
+  maps them into its own scores or averages them in.
+- **Reporting.** A Gates layer above the uplift results in the summary, and a
+  gates line in each run's `report.md`. Gate and judge LLM tokens never count in
+  the skill token comparison (that comparison uses only each trial's own agent
+  usage, as Harbor records it).
+- **SDK plugin.** The SDK profile names its skills folder and opts into gates.
+
+*Open when picked up:* whether a failed gate marks the result blocked or only
+warns; whether SkillEvaluator accepts the agents' sign-in credentials.
 
 ## Key decisions
 
