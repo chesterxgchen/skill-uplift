@@ -532,8 +532,7 @@ rather than from each agent's own output:
 
 ### Why an arm differs: a phase breakdown of every trial
 
-*Status: built, except the phase bar per trial in the full report and the
-`--judge` suggestions.*
+*Status: built.*
 
 The first question (do skills help) has a number; the second (why or why
 not) needs one too. Today the full report gives totals and their deltas for
@@ -622,7 +621,13 @@ already has:
   not established starts with "Hypothesis:" and says how to test it;
   environment problems are not skill defects; a check is never loosened so an
   agent passes; at most four, without repeats. Shown apart from the rule-based
-  fixes; judge tokens never count.
+  fixes; judge tokens never count. As built: `report --judge claude` (and
+  `bin/run.sh --judge claude`) sends the judge why.json, the task prompt and
+  the run's skill files with line numbers, through the code review's sandboxed
+  command (no tools, no host settings). The result, `why_judge.json`, records
+  the why.json it read and is shown only while that breakdown is current.
+  Suggestions without evidence or a known target are dropped. A failed lookup
+  of a path no skill refers to is the agent's guess, not a skill defect.
 
 Suggestions are text in the reports. skill-uplift never edits the skills and
 never opens pull requests to them: the suggestions are input for skill changes
@@ -657,9 +662,8 @@ Open:
 6. **Why an arm differs**, as designed in
    [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
    a phase breakdown of every trial, and the phases behind each difference in
-   time, tokens, commands, retries and cost. Built: the breakdown, rule-based
-   suggested fixes and Tier-1 gate suggestions. Open: a phase bar per trial in
-   the full report, and the optional `--judge` suggestions.
+   time, tokens, commands, retries and cost, with suggested fixes. Built (see
+   Done).
 7. **Ship/keep rule** over repeated attempts (Problem, question 3).
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
@@ -671,6 +675,12 @@ Open:
 
 Done:
 
+- **Why an arm differs:** every agent action of every trial in one phase
+  (commands and retries match the summary); for each measure that got worse
+  with skills, the phases behind it, with the measured difference and what the
+  phases leave unattributed; recovery loops; rule-based suggested fixes, Tier-1
+  gate suggestions and optional `--judge` model suggestions; a phase bar per
+  trial in the full report; actionable Needs attention items in the summary.
 - **Paired runs** with Claude Code and Codex, from task folders or an ad hoc
   pair; repeats (pass@k, paired deltas) from `--attempts`.
 - **Tasks:** PyTorch, Lightning and Hugging Face conversions (including
