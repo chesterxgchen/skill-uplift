@@ -84,6 +84,8 @@ done
 for ((i = 0; i < ${#run_args[@]}; i += 2)); do
   [[ "${run_args[i]}" == "--attempts" ]] && ATTEMPTS="${run_args[i+1]}"
 done
+SWEEP_START=$(date +%s)
+elapsed() { local t=$(($(date +%s) - SWEEP_START)); printf '%d:%02d:%02d' $((t / 3600)) $((t % 3600 / 60)) $((t % 60)); }
 prep=(uv run --quiet python -m skill_uplift prepare --sdk "$SDK")
 [[ -n "$ref" ]] && prep+=(--ref "$ref")
 [[ -n "$repo" ]] && prep+=(--sdk-repo "$repo")
@@ -113,6 +115,7 @@ sweep_runs() { [[ -f "$REGISTRY" ]] && sort -u "$REGISTRY" || true; }
 progress() {
   sleep 5  # let the first run folders appear, then report at once and every interval
   while true; do
+    echo "[$(date +%H:%M)] elapsed $(elapsed)"
     # shellcheck disable=SC2046
     (cd "$ROOT" && python3 -m skill_uplift.progress "$JOBS" $(sweep_runs) --attempts "$ATTEMPTS") || true
     sleep "${PROGRESS_SECONDS:-60}"
@@ -153,16 +156,17 @@ on_interrupt() {
 }
 trap on_interrupt INT TERM
 
-export ROOT LOGS
+export ROOT LOGS SWEEP_START
 export SKILL_UPLIFT_RUN_REGISTRY="$REGISTRY"
 # In the foreground: Ctrl-C reaches xargs, run.sh and Harbor together (a
 # background job would ignore it), then the trap runs once xargs exits.
 printf '%s\n' "${task_dirs[@]}" | xargs -P "$PARALLEL" -I{} bash -c '
   dir="$1"; shift
   name="$(basename "$dir")"
-  echo "  start  $name"
-  if "$ROOT/bin/run.sh" "$dir" "$@" >"$LOGS/$name.log" 2>&1; then echo "  done   $name"
-  else echo "  FAILED $name (see $LOGS/$name.log)"; exit 1; fi
+  el() { local t=$(($(date +%s) - SWEEP_START)); printf "%d:%02d:%02d" $((t / 3600)) $((t % 3600 / 60)) $((t % 60)); }
+  echo "  start  $name (at $(el))"
+  if "$ROOT/bin/run.sh" "$dir" "$@" >"$LOGS/$name.log" 2>&1; then echo "  done   $name (at $(el))"
+  else echo "  FAILED $name at $(el) (see $LOGS/$name.log)"; exit 1; fi
 ' _ {} ${run_args[@]+"${run_args[@]}"} && tasks_ok=1 || tasks_ok=0
 
 new_runs=()
@@ -176,7 +180,7 @@ if [[ ${#new_runs[@]} -eq 0 ]]; then
 fi
 summary_ok=1
 (cd "$ROOT" && uv run --quiet python -m skill_uplift summary "${new_runs[@]}" --out "$OUT") || summary_ok=0
-echo "Summary: $OUT"
+echo "Summary: $OUT (total elapsed $(elapsed))"
 # Results that exist are always written; the exit status still says whether
 # every task finished (xargs ran the rest after any failure).
 if [[ $tasks_ok -eq 0 || $summary_ok -eq 0 ]]; then
