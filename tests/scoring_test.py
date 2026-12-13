@@ -211,3 +211,17 @@ def test_overall_uses_the_clamped_layout(tmp_path):
     graded = {"gates": {}, "parts": {}, "layout": {"score": 50.0}}
     s = scoring.outcome(_trial_with(graded), {"score": 1.0}, True, _train_spec())
     assert s.graded["layout"]["score"] == 1.0
+
+
+def test_task_prompt_is_not_read_through_a_link(tmp_path):
+    from skill_uplift import code_review
+
+    secret = tmp_path / "secret.md"
+    secret.write_text("host secret")
+    run = tmp_path / "run"
+    (run / "task" / "t").mkdir(parents=True)
+    (run / "task" / "t" / "instruction.md").symlink_to(secret)
+    assert code_review._task_prompt(run) == "(task prompt unavailable)"
+    (run / "task" / "t" / "instruction.md").unlink()
+    (run / "task" / "t" / "instruction.md").write_text("Convert the project")
+    assert code_review._task_prompt(run) == "Convert the project"
