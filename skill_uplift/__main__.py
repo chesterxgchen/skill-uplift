@@ -164,11 +164,15 @@ def main() -> None:
         # Why the arms differ: from the same engine records (reported, never scored).
         from skill_uplift import why
 
+        current = None
         try:
-            why.write(args.run_dir)
+            current = why.write(args.run_dir)
         except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
             print(f"Why: failed ({type(error).__name__}: {error})")
-        if args.judge:
+        if args.judge and current is None:
+            # Never ask the judge about a breakdown this report did not just build.
+            print("Why: no current breakdown, so no model suggestions")
+        elif args.judge:
             from skill_uplift import why_judge
 
             try:
