@@ -361,6 +361,11 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     qualified = [(t, s) for t, s in zip(trials, scores) if s.gates_passed]
     metrics = {t.trial: code_metrics(created_files(t), required_bases(t)) for t in trials}
     process = process_counts(run_dir) if run_dir else {}
+    # A partial engine build (some trials without a record) would set the
+    # benchmark from the trials it reached and zero the rest: use all or none.
+    process_missing = bool(process) and any(t.trial not in process for t in trials)
+    if process_missing:
+        process = {}
 
     def best(values):
         values = [v for v in values if v and v > 0]
@@ -384,7 +389,11 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
             ("commands", s.process.get("commands"), bench_commands),
         ):
             if bench is None:
-                why = "no trial passed the gates" if not qualified else "not recorded by the bench engine"
+                why = (
+                    "no trial passed the gates" if not qualified
+                    else "bench engine records incomplete for this run" if process_missing
+                    else "not recorded by the bench engine"
+                )
                 parts[name] = {"applies": False, "weight": OVERALL_WEIGHTS[name], "reason": why}
             else:
                 v, reason = _relative(value, bench, ok, name)
