@@ -215,6 +215,9 @@ def render(run_dir: Path) -> str:
         )
     lines += _graded_section(graded)
     lines += gates_section(run_dir)
+    from skill_uplift import why
+
+    lines += why.markdown(why.load(run_dir))
     return "\n".join(lines) + "\n"
 
 

@@ -1,0 +1,612 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Why an arm differs: a phase breakdown of every trial (docs/design.md,
+"Why an arm differs").
+
+Every agent action of a trial is put in one phase by deterministic rules on its
+tool call, and gets the time until the next action, the tokens of the turn that
+issued it, and whether it counts as a command and a retry. Commands and retries
+follow the summary's own definitions (Bash calls; a failed command that is not a
+job run, and every job run after the first), so phase totals add up to the
+summary's numbers. The arms are then compared phase by phase, recovery loops
+get their trigger and cost, and rule-based suggested fixes cite the evidence.
+
+Input: the engine's records (bench/records/**/mode=*/agent_events.jsonl), the
+same events the summary counts. Output: RUN/why.json, and the report sections.
+Reported beside the scores, never in them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+RESULT_FILE = "why.json"
+SCHEMA = 1
+ARMS = ("without_skills", "with_skills")
+PHASES = ("read skills", "explore", "install", "write", "run and validate", "recover", "other")
+TARGETS = ("skill", "sdk", "task", "harness")
+CHARS_PER_TOKEN = 4  # skill text's token estimate for carry-over
+
+# --- phase rules ------------------------------------------------------------
+_SKILLS = re.compile(r"/skills/|\.agents/skills|\.claude/skills")
+_INSTALL = re.compile(
+    r"\b(pip3?|uv|apt(-get)?|conda|mamba)\s+(install|add|sync)\b|\bpip3?\s+download\b|"
+    r"snapshot_download|\bhf\s+download\b|huggingface-cli\s+download"
+)
+_RUN = re.compile(
+    r"py_compile|pytest|python3?(\s+-[A-Za-z]+)*\s+\S*(job|train|simulat|validate|test|fedstats|run_)\S*\.py|"
+    r"nvflare\s+(simulator|job|recipe)|\bps\s+-e|site-\d|validated-workspace|fl_workspace|"
+    r"<\s*\S+\.log\b|\btail\b[^|]*\.log\b|\.log\s*\|"
+)
+_WRITE = re.compile(r"apply_patch|cat\s*>|\btee\s|>\s*\S+\.(py|json|txt|md|ya?ml|toml|cfg)\b|sed\s+-i|perl\s+-pi")
+_INLINE = re.compile(r"python3?\b[^\n]*\s-\s*<<|python3?\s+-c\b")
+_INLINE_WRITE = re.compile(r"write_text\(|write_bytes\(|open\([^)]*['\"][wa]['\"]|json\.dump\(")
+_INLINE_RUN = re.compile(
+    r"compile\(|\bassert\b|unittest|subprocess\.run|simulat|\.log\b|app_server|site-\d|best_|metrics|"
+    r"evaluate|torch\.load|state_dict|workspace"
+)
+_INLINE_EXPLORE = re.compile(
+    r"read_text\(|\bcsv\.|\bast\.|\.open\(\)|from nvflare|import nvflare|\binspect\.|__version__|"
+    r"metadata\.version|importlib|\bhelp\(|signature\("
+)
+_EXPLORE = re.compile(
+    r"^\s*(cat|sed\s+-n|head|tail|ls|find|rg|grep|wc|tree|pwd|git\s+(status|diff|log|show))\b|--help\b|"
+    r"\b(nproc|pip3?\s+(config|list|show|freeze|check)|which|uname|nvidia-smi|python3?\s+(-V|--version))\b|"
+    r"nvflare\s+(agent\s+inspect|--version)|AGENTS\.md|\bstat\s|\b(curl|wget)\b|\benv\b"
+)
+_WRITE_TOOLS = {"edit", "write", "multiedit", "notebookedit", "apply_patch", "str_replace_based_edit_tool"}
+_EXPLORE_TOOLS = {"read", "grep", "glob", "ls", "websearch", "webfetch", "view"}
+_CONTINUE_TOOLS = {"write_stdin", "bashoutput"}  # polls of a running command
+
+# --- error classes (recovery-loop triggers) ---------------------------------
+_ERROR_CLASSES = (
+    ("missing file", re.compile(r"FileNotFoundError|No such file or directory")),
+    ("missing module", re.compile(r"ModuleNotFoundError|ImportError|No module named")),
+    ("missing command", re.compile(r"command not found|not recognized as")),
+    ("wrong argument or API", re.compile(r"TypeError|AttributeError|unexpected keyword|unrecognized arguments|"
+                                         r"invalid choice|has no attribute")),
+    ("bad value or key", re.compile(r"KeyError|ValueError|IndexError")),
+    ("out of memory or killed", re.compile(r"MemoryError|Killed|OOM|out of memory|exit code 137|\b137\b")),
+    ("timeout", re.compile(r"[Tt]imed? ?out|TimeoutError|DeadlineExceeded")),
+    ("job run failed", re.compile(r"FATAL_SYSTEM_ERROR|EXECUTION_EXCEPTION|SimulatorClientRunner - ERROR|ERROR -")),
+    ("syntax error", re.compile(r"SyntaxError|IndentationError")),
+    ("not a git repository", re.compile(r"not a git repository")),
+)
+
+
+def phase_of(command: str, output: str = "", job_run: bool = False) -> str:
+    """The phase of one shell command (before retries are marked as recover)."""
+    if _SKILLS.search(command):
+        return "read skills"
+    if _INSTALL.search(command):
+        return "install"
+    if job_run or _RUN.search(command):
+        return "run and validate"
+    if _INLINE.search(command):
+        if _INLINE_WRITE.search(command):
+            return "write"
+        if _INLINE_RUN.search(command):
+            return "run and validate"
+        if _INLINE_EXPLORE.search(command):
+            return "explore"
+    if _WRITE.search(command):
+        return "write"
+    if _EXPLORE.search(command):
+        return "explore"
+    return "other"
+
+
+def tool_phase(name: str, tool_input: dict) -> str | None:
+    """The phase of a non-shell tool call; None for a poll of a running command."""
+    low = name.lower()
+    path = " ".join(str(v) for v in tool_input.values() if isinstance(v, str))
+    if low in _CONTINUE_TOOLS:
+        return None
+    if low == "skill" or _SKILLS.search(path):
+        return "read skills"
+    if low in _WRITE_TOOLS:
+        return "write"
+    if low in _EXPLORE_TOOLS:
+        return "explore"
+    return "other"
+
+
+def error_class(text: str) -> str:
+    for name, pattern in _ERROR_CLASSES:
+        if pattern.search(text or ""):
+            return name
+    return "command failed"
+
+
+def _stamp(value) -> float | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _usage(message: dict) -> dict:
+    u = message.get("usage") or {}
+
+    def num(k):
+        return int(u.get(k) or 0)
+
+    return {"new": num("input_tokens") + num("cache_creation_input_tokens"), "cached": num("cache_read_input_tokens"),
+            "output": num("output_tokens")}
+
+
+def _key(command: str, job: bool) -> str:
+    """What makes a later command the fix of a failed one: a job run fixes a job
+    run, otherwise the same program."""
+    if job:
+        return "job run"
+    words = [w for w in command.split() if "=" not in w.split("/")[0]]
+    return words[0] if words else ""
+
+
+def trial_breakdown(record: Path) -> dict | None:
+    """Phases, recovery loops and skill reads of one trial, from its engine record."""
+    from skill_uplift.analysis.harness.reports._events import agent_command_events
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    path = record / "agent_events.jsonl"
+    if path.is_symlink() or not path.is_file():
+        return None
+    text = path.read_text(errors="replace")
+    run = {"agent_events_text": text}
+    results = {e["id"]: e for e in agent_command_events(run)}
+    counted = {e.get("id") for e in _logic.command_failure_events(run)}
+    actions: list[dict] = []
+    pending = {"new": 0, "cached": 0, "output": 0}
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event_type") != "assistant":
+            continue
+        message = event.get("message") if isinstance(event.get("message"), dict) else {}
+        for k, v in _usage(message).items():
+            pending[k] += v
+        stamp = _stamp(event.get("timestamp") or event.get("harness_timestamp"))
+        for block in message.get("content") or []:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
+            if block.get("name") == "Bash":
+                result = results.get(str(block.get("id") or ""))
+                command = str(tool_input.get("command") or "")
+                output = str((result or {}).get("output") or "")
+                # As the summary counts: only a command with a result counts as a job run.
+                job = result is not None and _logic.is_job_run_command(command, output)
+                result = result or {}
+                act = {"t": stamp, "command": command, "output": output, "is_command": True, "job": job,
+                       "failed": block.get("id") in counted,
+                       "job_failed": job and result.get("status") == "failed",
+                       "phase": phase_of(command, output, job)}
+            else:
+                phase = tool_phase(str(block.get("name") or ""), tool_input)
+                if phase is None and actions:
+                    phase = actions[-1]["phase"]
+                act = {"t": stamp, "command": str(block.get("name") or ""), "output": "", "is_command": False,
+                       "job": False, "failed": False, "job_failed": False, "phase": phase or "other"}
+            act["tokens"], pending = pending, {"new": 0, "cached": 0, "output": 0}
+            actions.append(act)
+    _mark_retries(actions)
+    loops = _loops(actions)
+    return {"phases": _phase_totals(actions), "loops": loops, "carry_tokens": _carry(actions),
+            "missing_skill_files": _missing_skill_files(actions),
+            "retry_classes": _retry_classes(actions),
+            "skill_reads": sum(a["phase"] == "read skills" for a in actions)}
+
+
+def _mark_retries(actions: list[dict]) -> None:
+    """The summary's retries are the recover phase: a failed command that is not
+    a job run, and every job run after the first."""
+    runs = 0
+    for a in actions:
+        a["retry"] = False
+        if not a["is_command"]:
+            continue
+        if a["job"]:
+            runs += 1
+            a["retry"] = runs > 1
+        else:
+            a["retry"] = a["failed"]
+        if a["retry"]:
+            a["phase"] = "recover"
+
+
+_LOOP_PHASES = {"run and validate", "write", "install"}
+_LOOP_WINDOW = 12  # commands; a "fix" further away is a new attempt, not this loop's end
+
+
+def _loops(actions: list[dict]) -> list[dict]:
+    """Recovery loops: a failed job run, write, install or result check, until
+    the next command of the same kind succeeds (within a window), with what
+    they cost. A failed probe while exploring is a counted retry, not a loop."""
+    for a in actions:
+        a["base_phase"] = phase_of(a["command"], a["output"], a["job"]) if a["is_command"] else a["phase"]
+    loops, i = [], 0
+    while i < len(actions):
+        a = actions[i]
+        if not ((a["failed"] or a["job_failed"]) and a["is_command"] and a["base_phase"] in _LOOP_PHASES):
+            i += 1
+            continue
+        key = _key(a["command"], a["job"])
+        window = [j for j in range(i + 1, len(actions)) if actions[j]["is_command"]][:_LOOP_WINDOW]
+        end = next((j for j in window if _key(actions[j]["command"], actions[j]["job"]) == key
+                    and not (actions[j]["failed"] or actions[j]["job_failed"])), None)
+        last = end if end is not None else i
+        span = actions[i:last + 1]
+        stop = actions[last + 1]["t"] if last + 1 < len(actions) else span[-1]["t"]
+        loops.append({
+            "trigger": error_class(a["output"]),
+            "error": _last_error_line(a["output"]),
+            "command": a["command"][:160],
+            "phase": a["base_phase"],
+            "fixed": end is not None,
+            "after_skills": any(x["phase"] == "read skills" for x in actions[:i]),
+            "commands": sum(x["is_command"] for x in span),
+            "seconds": max(0.0, stop - a["t"]) if stop is not None and a["t"] is not None else 0.0,
+            "tokens": sum(sum(x["tokens"].values()) for x in span),
+        })
+        i = last + 1
+    return loops
+
+
+def _retry_classes(actions: list[dict]) -> dict[str, int]:
+    """What the counted retries were: a job rerun, or the error class of a failed command."""
+    out: dict[str, int] = {}
+    for a in actions:
+        if a.get("retry"):
+            name = "job rerun" if a["job"] else error_class(a["output"])
+            out[name] = out.get(name, 0) + 1
+    return out
+
+
+def _missing_skill_files(actions: list[dict]) -> list[str]:
+    """Skill files the agent tried to read that do not exist: the skill points
+    at a file it does not ship."""
+    missing = []
+    for a in actions:
+        if a["is_command"] and _SKILLS.search(a["command"]):
+            for m in re.finditer(r"(/\S*skills/\S+?): No such file or directory", a["output"]):
+                missing.append(m.group(1))
+    return sorted(set(missing))
+
+
+def _last_error_line(output: str) -> str:
+    lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
+    for x in reversed(lines):
+        if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x):
+            return x[:200]
+    return (lines[-1] if lines else "")[:200]
+
+
+def _phase_totals(actions: list[dict]) -> dict:
+    out = {p: {"seconds": 0.0, "tokens": 0, "new_tokens": 0, "cached_tokens": 0, "output_tokens": 0,
+               "commands": 0, "retries": 0} for p in PHASES}
+    for i, a in enumerate(actions):
+        nxt = actions[i + 1]["t"] if i + 1 < len(actions) else None
+        o = out[a["phase"]]
+        if a["t"] is not None and nxt is not None:
+            o["seconds"] += max(0.0, nxt - a["t"])
+        o["new_tokens"] += a["tokens"]["new"]
+        o["cached_tokens"] += a["tokens"]["cached"]
+        o["output_tokens"] += a["tokens"]["output"]
+        o["tokens"] += sum(a["tokens"].values())
+        o["commands"] += a["is_command"]
+        o["retries"] += a.get("retry", False)
+    return out
+
+
+def _carry(actions: list[dict]) -> int:
+    """Estimated tokens of skill text sent again with later turns: each turn
+    after a skill read re-sends what was read so far (as cached input at best),
+    capped by that turn's input."""
+    loaded, carried = 0, 0
+    for a in actions:
+        turn_input = a["tokens"]["new"] + a["tokens"]["cached"]
+        if loaded and turn_input:
+            carried += min(loaded, turn_input)
+        if a["phase"] == "read skills" and a["is_command"]:
+            loaded += len(a["output"]) // CHARS_PER_TOKEN
+    return carried
+
+
+# --- arms -------------------------------------------------------------------
+def _records(run_dir: Path) -> dict[str, list[tuple[str, Path]]]:
+    found: dict[str, list[tuple[str, Path]]] = {arm: [] for arm in ARMS}
+    root = run_dir / "bench" / "records"
+    for source in sorted(root.glob("**/harbor_source.json")):
+        arm = source.parent.name.split("=", 1)[-1]
+        if arm not in found:
+            continue
+        try:
+            trial = Path(json.loads(source.read_text())["trial_dir"]).name
+        except (OSError, ValueError, KeyError, TypeError):
+            trial = source.parent.parent.name
+        found[arm].append((trial, source.parent))
+    return found
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def analyze(run_dir: Path) -> dict | None:
+    """The phase breakdown of every trial and the comparison of the arms."""
+    trials: dict[str, list[dict]] = {arm: [] for arm in ARMS}
+    for arm, items in _records(run_dir).items():
+        for name, record in items:
+            found = trial_breakdown(record)
+            if found is not None:
+                trials[arm].append({"trial": name, **found})
+    if not trials["without_skills"] or not trials["with_skills"]:
+        return None
+    arms = {}
+    for arm, ts in trials.items():
+        arms[arm] = {
+            "trials": len(ts),
+            "phases": {p: {k: round(_mean([t["phases"][p][k] for t in ts]), 2) for k in ts[0]["phases"][p]}
+                       for p in PHASES},
+            "carry_tokens": round(_mean([t["carry_tokens"] for t in ts])),
+            "retry_classes": {c: round(_mean([t["retry_classes"].get(c, 0) for t in ts]), 2)
+                              for c in sorted({c for t in ts for c in t["retry_classes"]})},
+        }
+        totals = {k: round(sum(arms[arm]["phases"][p][k] for p in PHASES), 2)
+                  for k in ("seconds", "tokens", "commands", "retries")}
+        arms[arm]["totals"] = totals
+    data = {"schema": SCHEMA, "phases": list(PHASES), "arms": arms,
+            "loops": {arm: [{"trial": t["trial"], **lp} for t in ts for lp in t["loops"]] for arm, ts in trials.items()},
+            "missing_skill_files": {f: sorted(t["trial"] for t in trials["with_skills"] if f in t["missing_skill_files"])
+                                    for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
+            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"]} for t in ts] for arm, ts in trials.items()}}
+    data["why"] = explain(data)
+    data["suggestions"] = suggest(data, run_dir)
+    return data
+
+
+_MEASURES = (("commands", "commands", "{:+.1f}"), ("seconds", "time", "{:+.0f}s"),
+             ("tokens", "tokens", "{:+,.0f}"), ("retries", "retries", "{:+.1f}"))
+
+
+def explain(data: dict) -> list[dict]:
+    """For each measure the arms differ on: the difference and the phases behind it."""
+    b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
+    out = []
+    for key, label, fmt in _MEASURES:
+        delta = s["totals"][key] - b["totals"][key]
+        if not delta or (key == "seconds" and abs(delta) < 1):
+            continue
+        parts = sorted(((s["phases"][p][key] - b["phases"][p][key], p) for p in PHASES),
+                       key=lambda x: -abs(x[0]))
+        drivers = [{"phase": p, "delta": round(d, 2)} for d, p in parts if abs(d) >= _threshold(key, delta)][:4]
+        if key == "retries":  # say what the retries were, not just that they are the recover phase
+            names = set(b["retry_classes"]) | set(s["retry_classes"])
+            diffs = sorted(((s["retry_classes"].get(c, 0) - b["retry_classes"].get(c, 0), c) for c in names),
+                           key=lambda x: -abs(x[0]))
+            drivers = [{"phase": c, "delta": round(d, 2)} for d, c in diffs if abs(d) >= 0.3][:4]
+        out.append({"measure": label, "baseline": b["totals"][key], "with_skills": s["totals"][key],
+                    "delta": round(delta, 2), "text": fmt.format(delta), "drivers": drivers})
+    if s["carry_tokens"]:
+        out.append({"measure": "skill text carried", "baseline": 0, "with_skills": s["carry_tokens"],
+                    "delta": s["carry_tokens"], "text": f"~{s['carry_tokens']:,.0f} tokens", "drivers": []})
+    return out
+
+
+def _threshold(key: str, delta: float) -> float:
+    return {"seconds": 5, "tokens": 20_000, "commands": 0.5, "retries": 0.3}[key]
+
+
+def _fmt_delta(key: str, value: float) -> str:
+    if key == "seconds":
+        return f"{value:+.0f}s"
+    if key == "tokens":
+        return f"{value / 1000:+,.0f}k"
+    return f"{value:+.1f}"
+
+
+def why_lines(data: dict) -> list[str]:
+    """One sentence per measure: the difference and the phases behind it."""
+    keys = {label: key for key, label, _ in _MEASURES}
+    lines = []
+    for item in data.get("why") or []:
+        key = keys.get(item["measure"])
+        if key is None:
+            lines.append(f"With skills, about {item['with_skills']:,.0f} tokens per trial were skill text sent "
+                         "again with later turns (estimated).")
+            continue
+        drivers = ", ".join(f"{_fmt_delta(key, d['delta'])} {d['phase']}" for d in item["drivers"])
+        lines.append(f"{item['measure'].capitalize()} {_fmt_delta(key, item['delta'])} per trial with skills"
+                     + (f": {drivers}" if drivers else ""))
+    return lines
+
+
+# --- suggested fixes ---------------------------------------------------------
+def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
+    """Rule-based fixes for what the breakdown found, each with its evidence
+    and target (skill, sdk, task, harness). No model."""
+    b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
+    loops_b, loops_s = data["loops"]["without_skills"], data["loops"]["with_skills"]
+    n_b, n_s = b["trials"], s["trials"]
+    out: list[dict] = []
+    triggers = sorted({lp["trigger"] for lp in loops_s})
+    for trig in triggers:
+        mine = [lp for lp in loops_s if lp["trigger"] == trig]
+        trials_s = sorted({lp["trial"] for lp in mine})
+        trials_b = sorted({lp["trial"] for lp in loops_b if lp["trigger"] == trig})
+        cost = f"{sum(lp['commands'] for lp in mine) / n_s:.1f} commands and {sum(lp['seconds'] for lp in mine) / n_s:.0f}s per trial"
+        example = mine[0]
+        evidence = [f"{lp['trial']}: `{' '.join(lp['command'].split())[:80]}`" + (f" -> {lp['error'][:120]}" if lp["error"] else "")
+                    for lp in mine[:2]]
+        if len(trials_s) * 2 < n_s:
+            continue  # one trial's loop is not a pattern
+        if len(trials_b) * 2 >= n_b:
+            out.append({"target": "task", "title": f"{trig}: also in the baseline",
+                        "action": "Check the task's starting project and image before changing the skills.",
+                        "text": f"Both arms hit '{trig}' ({len(trials_s)}/{n_s} with skills, {len(trials_b)}/{n_b} "
+                                "baseline): likely the task or its environment, not the skills.",
+                        "evidence": evidence})
+        elif all(lp["after_skills"] for lp in mine):
+            out.append({"target": "skill", "title": f"{trig} after following the skills",
+                        "action": "Fix or clarify the skill step the agents followed before the error.",
+                        "text": f"{len(trials_s)}/{n_s} with-skills trials hit '{trig}' after reading the skills "
+                                f"({cost}); check the step they followed (e.g. `{example['command'][:60]}`).",
+                        "evidence": evidence})
+    for path, names in (data.get("missing_skill_files") or {}).items():
+        out.insert(0, {"target": "skill", "title": "a skill points at a file it does not ship",
+                       "action": f"Add `{path.rsplit('/skills/', 1)[-1]}` to the skill or fix the reference.",
+                       "text": f"`{path}` does not exist, but {len(names)}/{n_s} with-skills trials tried to read it; "
+                               "add the file to the skill or fix the reference.",
+                       "evidence": [f"{n}: No such file or directory" for n in names[:3]]})
+    d_run = s["phases"]["run and validate"]["commands"] - b["phases"]["run and validate"]["commands"]
+    if d_run >= 5:
+        out.append({"target": "skill", "title": "validation adds commands",
+                    "action": "Consider one combined validation step in the skill (a tradeoff, not a defect).",
+                    "text": f"Run and validate adds {d_run:.1f} commands per trial with skills; if the skill asks "
+                            "for several separate checks, one combined check would cut commands (a tradeoff, not "
+                            "a defect).",
+                    "evidence": [f"run and validate: {b['phases']['run and validate']['commands']:.1f} -> "
+                                 f"{s['phases']['run and validate']['commands']:.1f} commands"]})
+    total_s = s["totals"]["tokens"] or 1
+    skill_share = (s["phases"]["read skills"]["tokens"] + s["carry_tokens"]) / total_s
+    if skill_share >= 0.25:
+        out.append({"target": "skill", "title": "skill text is a large share of tokens",
+                    "action": "Shorten SKILL.md and move details to references read on demand.",
+                    "text": f"Reading the skills and carrying their text is about {skill_share:.0%} of with-skills "
+                            "tokens; shorter SKILL.md files, with details in references read on demand, would cut it.",
+                    "evidence": [f"read skills {s['phases']['read skills']['tokens']:,.0f} tokens, carried "
+                                 f"~{s['carry_tokens']:,.0f} (estimated), of {total_s:,.0f}"]})
+    if s["phases"]["explore"]["commands"] >= b["phases"]["explore"]["commands"] and s["phases"]["read skills"]["commands"]:
+        out.append({"target": "skill", "title": "skills did not shorten exploration",
+                    "action": "Say in the skill where the entry points, APIs and data are.",
+                    "text": "With skills the agent explored as much as without; the skills may not say where to "
+                            "find what the task needs (entry points, APIs, data).",
+                    "evidence": [f"explore: {b['phases']['explore']['commands']:.1f} -> "
+                                 f"{s['phases']['explore']['commands']:.1f} commands"]})
+    if s["phases"]["install"]["commands"] > b["phases"]["install"]["commands"] + 0.5:
+        out.append({"target": "skill", "title": "skills lead to installs",
+                    "action": "Check the skills' dependency steps against what the task image already has.",
+                    "text": "The with-skills arm installs packages the baseline did not; check the skills' "
+                            "dependency steps against what the task image already has.",
+                    "evidence": [f"install: {b['phases']['install']['commands']:.1f} -> "
+                                 f"{s['phases']['install']['commands']:.1f} commands"]})
+    if run_dir is not None:
+        out += _gate_suggestions(run_dir)
+    return out
+
+
+def _gate_suggestions(run_dir: Path) -> list[dict]:
+    """The skill gates' own fix suggestions for critical and high findings."""
+    from skill_uplift import skill_gates
+
+    data = skill_gates.load(run_dir) or {}
+    out = []
+    for skill in data.get("skills") or []:
+        for f in skill.get("top_findings") or []:
+            if f.get("severity") in ("critical", "high") and f.get("suggestion"):
+                where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
+                out.append({"target": "skill", "title": f"{skill['name']}: {f['check']}",
+                            "action": skill_gates.short_suggestion(f["suggestion"]),
+                            "text": skill_gates.short_suggestion(f["suggestion"]),
+                            "evidence": [f"{f['severity']} {f.get('area', '')} finding at {where} (SkillEvaluator Tier-1)"]})
+    return out
+
+
+# --- run entry points --------------------------------------------------------
+def write(run_dir: Path) -> Path | None:
+    """Write RUN/why.json; None when the run has no engine records for both arms."""
+    data = analyze(run_dir)
+    if data is None:
+        return None
+    out = run_dir / RESULT_FILE
+    if out.is_symlink():
+        raise SystemExit(f"Refusing to write {out}: it is a link")
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(out)
+    return out
+
+
+def load(run_dir: Path) -> dict | None:
+    path = run_dir / RESULT_FILE
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("schema") == SCHEMA else None
+
+
+def markdown(data: dict | None) -> list[str]:
+    """The Why section of report.md."""
+    lines = ["", "## Why the arms differ", ""]
+    if not data:
+        return lines + ["Not available for this run (no engine records for both arms)."]
+    b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
+    lines += [
+        "Every agent action of every trial is put in one phase; means per trial, "
+        f"{b['trials']} baseline and {s['trials']} with-skills trials. Commands and retries are the summary's own "
+        "counts; time is until the next action; tokens are the turn that issued the action. "
+        "Reported, never scored (docs/design.md, \"Why an arm differs\").",
+        "",
+    ]
+    lines += [f"- {x}" for x in why_lines(data)] or ["- The arms do not differ on these measures."]
+    lines += ["", "| Phase | Commands (baseline) | Commands (skills) | Time (baseline) | Time (skills) | "
+                  "Tokens (baseline) | Tokens (skills) |", "|---|---:|---:|---:|---:|---:|---:|"]
+    for p in PHASES:
+        pb, ps = b["phases"][p], s["phases"][p]
+        if not any((pb["commands"], ps["commands"], pb["tokens"], ps["tokens"])):
+            continue
+        lines.append(f"| {p} | {pb['commands']:.1f} | {ps['commands']:.1f} | {pb['seconds']:.0f}s | {ps['seconds']:.0f}s "
+                     f"| {pb['tokens'] / 1000:,.0f}k | {ps['tokens'] / 1000:,.0f}k |")
+    loops = [lp for arm in ARMS for lp in data["loops"][arm]]
+    if loops:
+        lines += ["", "Recovery loops (a failed job run, write, install or result check, until the same kind of "
+                  "command succeeds):", ""]
+        for arm, label in (("without_skills", "baseline"), ("with_skills", "with skills")):
+            for lp in data["loops"][arm][:6]:
+                fixed = "fixed" if lp["fixed"] else "not fixed"
+                skills = ", after reading the skills" if lp["after_skills"] else ""
+                cmd = " ".join(lp["command"].split())[:80]
+                lines.append(f"- {label}, {lp['trial']}: {lp['trigger']} in {lp['phase']} ({fixed}{skills}; "
+                             f"{lp['commands']} commands, {lp['seconds']:.0f}s): `{cmd}`"
+                             + (f" -> {lp['error'][:100]}" if lp.get("error") else ""))
+    lines += ["", "### Suggested fixes", ""]
+    if not data.get("suggestions"):
+        lines.append("None from the rules.")
+    for item in data.get("suggestions") or []:
+        lines.append(f"- **[{item['target']}] {item['title']}.** {item['text']}"
+                     + (f" **Fix:** {item['action']}" if item.get("action") else ""))
+        lines += [f"  - {e}" for e in item.get("evidence") or []]
+    return lines
+
+
+def summary_line(data: dict | None) -> str:
+    """One line for the sweep summary: the commands and time differences with their main phases."""
+    if not data:
+        return ""
+    parts = []
+    for item in data.get("why") or []:
+        if item["measure"] in ("commands", "time") and item["drivers"]:
+            key = "commands" if item["measure"] == "commands" else "seconds"
+            top = ", ".join(f"{_fmt_delta(key, d['delta'])} {d['phase']}" for d in item["drivers"][:2])
+            parts.append(f"{item['measure']} {_fmt_delta(key, item['delta'])} ({top})")
+    return "; ".join(parts)
