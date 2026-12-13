@@ -19,10 +19,12 @@ from skill_uplift.loaders.harbor import TrialEvidence, read_bytes_no_follow
 SCORING_VERSION = "graded-4"
 # Result first, then how directly it was reached; code review and layout are minor.
 OVERALL_WEIGHTS = {
-    "outcome": 0.55,
-    "time": 0.09, "tokens": 0.09, "commands": 0.09, "retries": 0.09,
-    "code_quality": 0.06, "layout": 0.03,
+    "outcome": 0.57,
+    "time": 0.10, "tokens": 0.10, "commands": 0.08, "retries": 0.08,
+    "code_quality": 0.06, "layout": 0.01,
 }
+# Retries only take away: no retry scores 1, each one costs this much (floor 0).
+RETRY_DEDUCTION = 0.1
 # Skill quality: how directly the agent reached the result. A correct result
 # reached through many commands or retries still means the skills were unclear.
 SKILL_QUALITY_PARTS = ("time", "tokens", "commands", "retries")
@@ -359,9 +361,6 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     bench_time = best(t.agent_seconds for t, _ in qualified)
     bench_tokens = best(_tokens(t) for t, _ in qualified)
     bench_commands = best((process.get(t.trial) or {}).get("commands") for t, _ in qualified)
-    # Fewer retries is better; +1 so a run with no retries can be the benchmark.
-    qualified_retries = [process[t.trial]["retries"] for t, _ in qualified if t.trial in process]
-    bench_retries = min(qualified_retries) + 1 if qualified_retries else None
     bench_code = {
         key: best(metrics[t.trial][key] for t, _ in qualified) or 0 for key in ("python_lines", "max_complexity")
     }
@@ -371,12 +370,10 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
         graded = s.graded or {}  # normalized by the host spec (clamped layout, etc.)
         parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
         s.process = process.get(t.trial, {})
-        retries = s.process.get("retries")
         for name, value, bench in (
             ("time", t.agent_seconds, bench_time),
             ("tokens", _tokens(t), bench_tokens),
             ("commands", s.process.get("commands"), bench_commands),
-            ("retries", None if retries is None else retries + 1, bench_retries),
         ):
             if bench is None:
                 why = "no trial passed the gates" if not qualified else "not recorded by the bench engine"
@@ -384,6 +381,14 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
             else:
                 v, reason = _relative(value, bench, ok, name)
                 parts[name] = {"score": v, "weight": OVERALL_WEIGHTS[name], "reason": reason}
+        retries = s.process.get("retries")
+        if retries is None:
+            parts["retries"] = {"applies": False, "weight": OVERALL_WEIGHTS["retries"], "reason": "not recorded by the bench engine"}
+        elif not ok:
+            parts["retries"] = {"score": 0.0, "weight": OVERALL_WEIGHTS["retries"], "reason": "outcome gate failed"}
+        else:
+            v = round(max(0.0, 1 - RETRY_DEDUCTION * retries), 3)
+            parts["retries"] = {"score": v, "weight": OVERALL_WEIGHTS["retries"], "reason": f"{retries} retries" if retries else ""}
         m = metrics[t.trial]
         # An incomplete review (a rubric item missing) has no score: use the metrics.
         if t.trial in reviewed and reviewed[t.trial].get("score") is not None:

@@ -237,8 +237,8 @@ def _graded_section(graded: dict) -> list[str]:
         "",
         f"Scoring version {graded['scoring_version']}: overall = "
         + ", ".join(f"{name} {weight:g}" for name, weight in w.items())
-        + ". Skill quality = " + ", ".join(graded["skill_quality_parts"]) + " (equal weights). "
-        + "Time, tokens, commands and retries are scored against the best trial that passed every outcome gate; "
+        + ". Skill quality = " + ", ".join(graded["skill_quality_parts"]) + " (weighted as in overall); a retry costs 0.1, none costs nothing. "
+        + "Time, tokens and commands are scored against the best trial that passed every outcome gate; "
         + "a retry is a failed command or a job run after the first. Source edits are a note, not a deduction. "
         + (
             f"Code quality: blind agent review ({review.get('reviewer', 'unknown reviewer')})."
