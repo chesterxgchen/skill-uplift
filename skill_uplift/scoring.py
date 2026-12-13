@@ -19,9 +19,9 @@ from skill_uplift.loaders.harbor import TrialEvidence, read_bytes_no_follow
 SCORING_VERSION = "graded-4"
 # Result first, then how directly it was reached; code review and layout are minor.
 OVERALL_WEIGHTS = {
-    "outcome": 0.57,
+    "outcome": 0.55,
     "time": 0.10, "tokens": 0.10, "commands": 0.08, "retries": 0.08,
-    "code_quality": 0.06, "layout": 0.01,
+    "code_quality": 0.06, "source_unmodified": 0.02, "layout": 0.01,
 }
 # Retries only take away: no retry scores 1, each one costs this much (floor 0).
 RETRY_DEDUCTION = 0.1
@@ -410,6 +410,18 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
                 "weight": OVERALL_WEIGHTS["code_quality"],
                 "reason": reason,
                 "source": "metrics",
+            }
+        # Editing the user's project never changes the outcome; it costs this small part.
+        if "source_edits" in graded:
+            edited = (graded.get("source_edits") or {}).get("files") or []
+            parts["source_unmodified"] = {
+                "score": 0.0 if edited else 1.0,
+                "weight": OVERALL_WEIGHTS["source_unmodified"],
+                "reason": "modified: " + ", ".join(edited[:5]) if edited else "",
+            }
+        else:
+            parts["source_unmodified"] = {
+                "applies": False, "weight": OVERALL_WEIGHTS["source_unmodified"], "reason": "verifier did not record source edits",
             }
         layout = graded.get("layout")
         if layout:

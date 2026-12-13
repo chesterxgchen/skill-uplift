@@ -278,8 +278,9 @@ that contradicts its own contract:
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
-*Edits to the user's project* are a note, not a gate or a deduction, the same
-in both arms so the comparison stays fair: the pass/fail check "source
+*Edits to the user's project* are not a gate and never change the outcome,
+the same in both arms so the comparison stays fair; they only cost the small
+"source unmodified" part of the overall score (below): the pass/fail check "source
 unmodified" stays in `reward.json`, and a trial that modified or deleted
 project files is graded as usual, with the edited files named in the report
 and counted per arm in the summary. Model quality is measured with the
@@ -327,12 +328,13 @@ saved no loadable global model scores 0 on the part, with the reason.
 
 | Part | Weight | Measured by |
 |---|---|---|
-| Outcome | 0.57 | The outcome score (result accuracy) |
+| Outcome | 0.55 | The outcome score (result accuracy) |
 | Time | 0.10 | Agent time |
 | Tokens | 0.10 | Input plus output tokens |
 | Commands | 0.08 | Shell commands the agent ran (the bench engine's `command_count`) |
 | Retries | 0.08 | Failed commands plus job runs after the first (the engine's command-failure analysis); a deduction only |
 | Code quality | 0.06 | An agent review of the code the agent created, with deterministic metrics as its evidence (below) |
+| Source unmodified | 0.02 | 1 if the trial left the user's project unchanged, 0 if it modified or deleted project files; never part of the outcome |
 | Layout | 0.01 | Standard file names and places: the task's convention files (`client.py`, `job.py`), and output where NVFLARE writes it |
 
 **Skill quality** is reported next to the outcome, from time, tokens,
