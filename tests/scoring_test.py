@@ -340,16 +340,10 @@ def test_an_inspection_script_printing_a_simulate_job_path_is_not_a_job_run():
     assert not _logic.is_job_run_command("python show_results.py", "/tmp/x/server/simulate_job/statistics.json\n")
 
 
-def test_unmeasurable_model_drops_model_quality_instead_of_scoring_zero():
-    # evaluate.py exit 4 (e.g. a vocabulary fixed in code and never saved): the
-    # model says nothing about quality, so the part is n/a, not 0.
-    na = {"score": None, "applies": False, "reason": "n/a, model not measurable: no vocab.json"}
-    graded = _graded(model={"score": 1.0, "weight": 0.7})
-    s = scoring.outcome(_trial("baseline", graded), na, quality_declared=True)
-    assert s.parts["model_quality"]["applies"] is False
-    assert s.outcome == round((0.6 + 0.4) / 1.0, 3)
-    spec = _train_spec()
-    s = scoring.outcome(_trial_with({"gates": {"job_generated": 1, "simulation_completed": 1}, "parts": {}}), na, True, spec)
-    assert s.graded["parts"]["model_quality"]["applies"] is False
-    assert s.outcome == 1.0  # gates passed, the only graded part is n/a
-    assert any("not measurable" in r for r in s.reasons)
+def test_unmeasurable_model_leaves_the_outcome_unmeasured_with_the_reason():
+    # evaluate.py exit 4 (a vocabulary fixed in code and never saved): model
+    # quality stays required, so the outcome is n/a (never 0, never 1) with the cause.
+    na = {"score": None, "reason": "model not measurable: the job saved no vocab.json"}
+    s = scoring.outcome(_trial_with({"gates": {"job_generated": 1, "simulation_completed": 1}, "parts": {}}), na, True, _train_spec())
+    assert s.outcome is None
+    assert "model not measurable" in s.outcome_reason

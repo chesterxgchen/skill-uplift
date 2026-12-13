@@ -82,7 +82,9 @@ def collect(run_dir: Path) -> dict | None:
             {
                 "arm": t.arm,
                 "trial": t.trial,
-                "passed": t.succeeded,
+                # The short report's definition: the verifier's valid reward
+                # (an agent exception is listed under why, not counted twice).
+                "passed": (t.valid_rewards.get("reward") or 0) >= 1,
                 "failed_checks": failed,
                 "outcome": s.outcome,
                 "skill_quality": s.skill_quality,
@@ -101,8 +103,9 @@ def collect(run_dir: Path) -> dict | None:
         items = [r for r in rows if r["arm"] == arm]
         arms[arm] = {"trials": len(items), "passed": sum(r["passed"] for r in items)}
         for key in ("outcome", "skill_quality", "overall", "seconds", "tokens", "cost", "commands", "retries"):
-            values = [r[key] for r in items]
-            arms[arm][key] = sum(values) / len(values) if items and None not in values else None
+            # Recorded measurements only, as in the short report.
+            values = [r[key] for r in items if r[key] is not None]
+            arms[arm][key] = sum(values) / len(values) if values else None
     return {"trials": rows, "arms": arms}
 
 
