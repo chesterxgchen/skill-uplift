@@ -187,7 +187,7 @@ skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
              constraints file; Gitleaks provisioned at build time
              one container per skill, 4 at a time, as the host user
              cache: .cache/skill-gates/<skill digest>-<image>-<date>.json, per skill
-output       RUN/skill_gates.json
+output       RUN/skill_gates.json (a sweep's preflight: SWEEP/skill_gates.json)
 ```
 
 - **Once per skills build, before the trials.** A sweep scans the prepared
@@ -196,13 +196,12 @@ output       RUN/skill_gates.json
   included, and never scans (`skill-gates RUN --from FILE`); a skill missing
   from it or changed since is an error result, and with no preflight result the
   runs show the gates as not run. A standalone run scans with `--reuse` before
-  its trials. The scan
-  never overlaps a trial, so it cannot slow one arm. The cache is per skill
-  content, so a task that excludes some skills still reuses the sweep's scan,
-  and only a changed skill is scanned again. A manual `skill-gates RUN` scans
-  again, and a result with a scanner error is never cached, so a retry
-  recovers at once. There is no lock: two cold scans of the same skills only
-  repeat work, and each cache write is atomic. A cold scan of nine skills takes
+  its trials. No scan ever overlaps a trial, so none can slow one arm. A task
+  that excludes some skills takes only its own from the preflight. The cache
+  is per skill content, so only a changed skill is scanned again. A manual
+  `skill-gates RUN` scans again, and a result with a scanner error is never
+  cached, so a retry recovers at once. There is no lock: two standalone runs
+  on a cold cache only repeat work, and each cache write is atomic. A cold scan of nine skills takes
   about a minute. The key includes the date, because vulnerability data
   changes even when the skills do not.
 - **Docker, not a host install.** Sweeps already need Docker. The base image
