@@ -78,8 +78,17 @@ def test_html_summary_has_overview_and_category_sections(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr(summary, "load_run", lambda _: trials)
     page = render_html(summary.collect([run]), tmp_path)
-    for heading in ("Needs attention", "Overview", "Result accuracy", "Skill quality", "Code quality and layout", "Notes"):
+    for heading in ("Needs attention", "Uplift matrix", "Scores by task", "Exact numbers", "How overall is weighted", "Runs"):
         assert f"<h2>{heading}</h2>" in page
+    for folded in ("Result accuracy", "Skill quality", "Code quality and layout", "Cost, source edits and failures"):
+        assert f"<summary>{folded}</summary>" in page
+    assert 'pass rate rose to <em class="good">100%</em> (1 of 1 trials), from 0% (0 of 1) without' in page
+    # Matrix: more tokens with skills (1500 vs 1000) is worse, less time (200s vs 300s) better.
+    assert 'class="cell bad" style="--a:1.00" title="1.5K with skills, 1K baseline"' in page
+    import re
+
+    time_cell = re.search(r'class="cell (\w+)"[^>]*title="200s with skills, 300s baseline"', page)
+    assert time_cell and time_cell.group(1) == "good"
     assert "skills used more tokens than baseline" in page and "<script" not in page
 
 
@@ -121,3 +130,43 @@ def test_html_headline_compares_only_tasks_measured_in_both_arms(tmp_path):
     tile = page.split('<div class="label">Overall</div>')[1].split('class="tile"')[0]
     # Only task a counts: 0.80 vs 0.50, not a skills mean pulled down by task b.
     assert "0.80" in tile and "+0.30" in tile and "baseline 0.50" in tile
+
+
+def test_html_verdict_matches_board_and_zero_baseline_change_is_tinted(tmp_path):
+    from skill_uplift.summary_html import render_html
+
+    def arm(trials, rate, cost):
+        return {"trials": trials, "pass": "", "pass_rate": rate, "seconds": 10, "tokens": 100, "cost": cost,
+                "code_quality": None, "layout": None, "failures": 0, "outcome": None, "skill_quality": None,
+                "overall": None, "commands": None, "retries": None, "source_modified": 0}
+
+    def task(name, base, skill):
+        return {"task": name, "agent": "codex", "run": name, "run_dir": tmp_path / name, "commit": "c",
+                "arms": {"baseline": base, "with_skills": skill}, "weights": {}, "gaps": []}
+
+    paired = task("a", arm(2, 0.5, 0.0), arm(2, 1.0, 0.03))
+    baseline_only = task("oracle", arm(1, 1.0, None), arm(0, None, None))
+    page = render_html([paired, baseline_only], tmp_path)
+    # Verdict and board count the same paired task: 1 of 2 baseline passes, 50%.
+    assert "from 50% (1 of 2) without" in page and "Pass rate 50% without skills" in page
+    # $0.00 -> $0.03 is a measured cost increase: tinted as worse, not neutral.
+    assert 'class="cell bad" style="--a:1.00" title="$0.03 with skills, $0.00 baseline"' in page
+
+
+def test_html_verdict_compares_rates_when_trial_counts_differ(tmp_path):
+    from skill_uplift.summary_html import render_html
+
+    def arm(trials, rate):
+        return {"trials": trials, "pass": "", "pass_rate": rate, "seconds": 10, "tokens": 100, "cost": None,
+                "code_quality": None, "layout": None, "failures": 0, "outcome": None, "skill_quality": None,
+                "overall": None, "commands": None, "retries": None, "source_modified": 0}
+
+    def page(base, skill):
+        task = {"task": "a", "agent": "codex", "run": "a", "run_dir": tmp_path / "a", "commit": "c",
+                "arms": {"baseline": base, "with_skills": skill}, "weights": {}, "gaps": []}
+        return render_html([task], tmp_path)
+
+    same = page(arm(2, 1.0), arm(3, 1.0))
+    assert "Same pass rate in both arms: 3 of 3 with skills, 2 of 2 without." in same
+    lower = page(arm(2, 1.0), arm(4, 0.75))
+    assert 'pass rate fell to <em class="bad">75%</em> (3 of 4 trials), from 100% (2 of 2) without' in lower

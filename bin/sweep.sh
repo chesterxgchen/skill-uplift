@@ -174,9 +174,11 @@ progress_pid=$!
 trap 'kill "$progress_pid" 2>/dev/null || true' EXIT
 
 on_interrupt() {
-  trap - INT TERM
+  # Ignore further Ctrl-C: a second one used to kill the cleanup halfway and
+  # leave unfinished run folders behind. The wait below is bounded (3 minutes).
+  trap '' INT TERM
   echo
-  echo "Stopping: waiting for the tasks to shut down their containers..."
+  echo "Stopping: waiting for the tasks to shut down their containers (up to 3 minutes; further Ctrl-C is ignored)..."
   kill "$progress_pid" 2>/dev/null || true
   # Ctrl-C already reached every task (same process group). Wait, up to 3 minutes,
   # until no Harbor process still writes into this sweep's runs (it stops containers).
