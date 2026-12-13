@@ -319,7 +319,22 @@ def test_direct_simulator_runs_count_as_job_runs():
 def test_a_script_whose_output_shows_a_simulator_run_is_a_job_run():
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
-    output = "INFO - job dir = /tmp/x/server/simulate_job\nINFO - End the Simulator run.\n"
+    output = "INFO - End the Simulator run.\n"
     assert _logic.is_job_run_command("python -B run_federated_statistics.py", output)
     assert not _logic.is_job_run_command("python -B run_federated_statistics.py --help", "usage: ...")
     assert not _logic.is_job_run_command("python - <<'PY'\nprint(1)\nPY", output)  # inline check script
+
+
+def test_partial_engine_records_drop_commands_and_retries_for_every_trial(tmp_path, monkeypatch):
+    counts = {"baseline": {"commands": 10, "failed_commands": 0, "job_runs": 1, "retries": 0}}  # with_skills missing
+    monkeypatch.setattr(scoring, "process_counts", lambda _: counts)
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())], tmp_path)
+    for s in run["trials"]:
+        assert s.overall_parts["commands"]["applies"] is False and s.overall_parts["retries"]["applies"] is False
+        assert "incomplete" in s.overall_parts["commands"]["reason"]
+
+
+def test_an_inspection_script_printing_a_simulate_job_path_is_not_a_job_run():
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    assert not _logic.is_job_run_command("python show_results.py", "/tmp/x/server/simulate_job/statistics.json\n")

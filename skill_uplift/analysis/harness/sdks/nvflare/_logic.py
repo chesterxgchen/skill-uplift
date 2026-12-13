@@ -1787,8 +1787,9 @@ def recovered_by_later_successful_job(event: dict[str, Any], events: list[dict[s
     return False
 
 
-# Lines NVFLARE's simulator prints in every run, whatever the job.
-_SIMULATOR_RAN = re.compile(r"\bEnd the Simulator run\b|/simulate_job\b")
+# The line NVFLARE's simulator prints when a run ends, whatever the job. (A path
+# such as .../simulate_job alone is not enough: an inspection script prints those.)
+_SIMULATOR_RAN = re.compile(r"\bEnd the Simulator run\b")
 
 
 def _is_help_or_export(command: str) -> bool:
