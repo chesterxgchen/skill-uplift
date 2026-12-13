@@ -120,6 +120,7 @@ checks that did not always pass):
 ```bash
 bin/sweep.sh --agent codex --ref 8587f97            # default task set; or name tasks
 bin/sweep.sh --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
+bin/sweep.sh --agent codex --ref 8587f97 --diagnose  # also run root-cause diagnostics (optional)
 ```
 
 The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it, or to combine

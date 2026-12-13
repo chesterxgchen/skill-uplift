@@ -13,6 +13,9 @@
 #   --sdk NAME     task folder group under tasks/ (default: nvflare)
 #   --out FILE     summary file (default: <sweep folder>/summary.md); the HTML
 #                  and JSON versions are written next to it
+#   --diagnose     also run the agent root-cause diagnostics for every task
+#                  (SKILL_UPLIFT_DIAGNOSTICS=1; off by default: an investigator
+#                  agent reads each trial, which takes minutes and API tokens)
 #   Any other option (--agent, --model, --ref, --attempts, --concurrent, ...)
 #   is passed to bin/run.sh for every task.
 #
@@ -54,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     --parallel) PARALLEL="$2"; shift 2 ;;
     --sdk) SDK="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
+    --diagnose) export SKILL_UPLIFT_DIAGNOSTICS=1; shift ;;
     --*) run_args+=("$1" "$2"); shift 2 ;;
     *) tasks+=("$1"); shift ;;
   esac
