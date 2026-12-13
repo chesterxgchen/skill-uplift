@@ -1,7 +1,10 @@
 """Skill gates: SkillEvaluator Tier-1 results, summarized and reported (never scored)."""
 
 import json
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from skill_uplift import skill_gates
 
@@ -144,3 +147,43 @@ def test_no_scan_starts_after_a_stop_signal(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_gates, "_STOPPING", True)
     result = skill_gates._scan("img", tmp_path, "a", tmp_path)
     assert result["status"] == "error" and "stopped" in result["reason"]
+
+
+def test_differing_results_for_the_same_skills_are_all_shown(tmp_path):
+    from skill_uplift.summary import gate_sets, render
+    from skill_uplift.summary_html import render_html
+
+    arm = {"trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
+           "code_quality": None, "layout": None, "failures": 0, "outcome": None, "skill_quality": None,
+           "overall": None, "commands": None, "retries": None, "source_modified": 0}
+    ok = {**REPORT, "overall_status": "passed", "finding_groups": [],
+          "results": [{"validator": "Security Scan", "status": "passed"}, {"validator": "QUALITY", "status": "passed"}]}
+
+    def task(name, skill):
+        gates = {"version": "1.4.0", "skills_digest": "k", "skills": [skill]}
+        return {"task": name, "agent": "codex", "run": name, "run_dir": Path(tmp_path / name), "commit": "c",
+                "arms": {"baseline": arm, "with_skills": arm}, "weights": {}, "gaps": [], "gates": gates}
+
+    errored, passed, same = (task("a", skill_gates.summarize("diag", None, "boom")),
+                             task("b", skill_gates.summarize("diag", ok)), task("c", skill_gates.summarize("diag", ok)))
+    for order in ([errored, passed, same], [passed, same, errored]):
+        sets = gate_sets(order)
+        assert len(sets) == 2 and sorted(t for s in sets for t in s["tasks"]) == ["a", "b", "c"]
+        page = render_html(order, tmp_path)
+        assert "<b>differ between runs</b>" in page and "gates</span><b>0/1" not in page
+        assert "<b>diag</b>: security gate error in a (SkillEvaluator Tier-1)" in page
+        assert "Gate results differ between runs" in render([], order)
+    assert len(gate_sets([passed, same])) == 1
+
+
+def test_image_check_has_a_deadline(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen[cmd[1]] = kw.get("timeout")
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(skill_gates.subprocess, "run", fake_run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        skill_gates.ensure_image()
+    assert seen == {"image": skill_gates.INSPECT_TIMEOUT_SECONDS}

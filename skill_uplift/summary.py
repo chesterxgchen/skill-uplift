@@ -119,15 +119,18 @@ def collect(run_dirs: list[Path]) -> list[dict]:
 
 
 def gate_sets(tasks: list[dict]) -> list[dict]:
-    """Distinct skill-gate results across the runs (one per skills content;
-    every task of a sweep normally shares one)."""
-    seen, out = set(), []
+    """Distinct skill-gate results across the runs, each with the tasks that
+    reported it. Identical results merge; the same skills can still differ
+    (a scan error in one run, a pass in a retry), and then each result shows."""
+    by_key: dict[str, dict] = {}
     for t in tasks:
         gates = t.get("gates")
-        if gates and gates.get("skills_digest") not in seen:
-            seen.add(gates.get("skills_digest"))
-            out.append(gates)
-    return out
+        if not gates:
+            continue
+        key = json.dumps([gates.get("skills_digest"), gates.get("skills")], sort_keys=True, default=str)
+        entry = by_key.setdefault(key, {**gates, "tasks": []})
+        entry["tasks"].append(t["task"])
+    return list(by_key.values())
 
 
 def to_json(tasks: list[dict]) -> str:
@@ -193,7 +196,11 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
     sets = gate_sets(tasks)
     if not sets:
         lines.append("Not run for these runs.")
+    if len(sets) > 1:
+        lines.append("Gate results differ between runs; each is listed with its tasks.")
     for gates in sets:
+        if len(sets) > 1:
+            lines += ["", f"Tasks: {', '.join(gates['tasks'])}"]
         bad = skill_gates.failed(gates)
         c = skill_gates.counts(gates)
         lines.append(

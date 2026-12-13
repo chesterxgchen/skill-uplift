@@ -201,7 +201,7 @@ output       RUN/skill_gates.json
   scanner is installed at build time, so the network is used only for
   SkillSpector's vulnerability lookups (OSV.dev), never for packages; without
   it, skills that declare dependencies come back incomplete.
-- **Bounded and stoppable.** The image build (20 minutes), the wait for another
+- **Bounded and stoppable.** The image check (1 minute), the image build (20 minutes), the wait for another
   run's scan (30 minutes) and each skill's scan (10 minutes) have deadlines.
   When a run exits early (a Harbor failure, Ctrl-C), `bin/run.sh` stops the
   worker, which kills its containers and starts no queued scan.
@@ -211,7 +211,10 @@ output       RUN/skill_gates.json
   script lint, license and harness compatibility.
 - **Reported, never scored.** A failed gate warns: the summary's Needs
   attention and Skill gates sections, and a Skill gates section in each run's
-  `report.md`. Scores, pass rates and exit codes do not change.
+  `report.md`. Scores, pass rates and exit codes do not change. The summary
+  merges identical results; when runs with the same skills disagree (a scan
+  error, then a pass on retry), it shows each result with its tasks and drops
+  the headline counts.
 - **Status per skill:** `passed`, `failed` (with the failed checks and the
   critical and high findings, file and line), `incomplete` (a scanner could not
   finish; the reason is kept, for example references the scanner could not

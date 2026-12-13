@@ -423,6 +423,8 @@ def _gate_chips(tasks: list[dict]) -> str:
     sets = gate_sets(tasks)
     if not sets:
         return '<span class="stat flat"><span>skill gates</span><b>not run</b></span>'
+    if len(sets) > 1:
+        return '<span class="stat bad"><span>skill gates</span><b>differ between runs</b></span>'
     c = skill_gates.counts(sets[0])
     return "".join(
         f'<span class="stat {"good" if passed == c["skills"] else "bad"}"><span>{label} gates</span>'
@@ -526,6 +528,8 @@ def _gates(tasks: list[dict]) -> str:
             return (f'<div class="gm"><span class="gl">{label}</span><div class="track"><div class="fill {tone}" '
                     f'style="width:{width:.1f}%"></div></div><b class="{tone}">{passed} of {c["skills"]} passed</b></div>')
 
+        if len(sets) > 1:
+            parts.append(f'<p class="note"><b>Results differ between runs.</b> Tasks: {_e(", ".join(gates["tasks"]))}</p>')
         parts.append(
             f'<div class="card gmeters">{meter("Security", c["security_passed"])}{meter("Quality", c["quality_passed"])}</div>'
             f'<p class="note">SkillEvaluator {_e(gates.get("version"))} Tier-1, static checks with no LLM. Security: the '
@@ -561,14 +565,16 @@ def _attention(tasks: list[dict]) -> list[str]:
     from skill_uplift import skill_gates
     from skill_uplift.summary import gate_sets
 
-    for gates in gate_sets(tasks):
+    sets = gate_sets(tasks)
+    for gates in sets:
         for skill in gates["skills"]:
             for area_name in ("security", "quality"):
                 state = skill_gates.area_status(skill, area_name)
                 if state != "passed":
                     checks = (skill.get(area_name) or {}).get("failed_checks") or []
                     detail = f" ({_e(', '.join(checks))})" if checks else ""
-                    items.append(f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail} (SkillEvaluator Tier-1)")
+                    where = f" in {_e(', '.join(gates['tasks']))}" if len(sets) > 1 else ""
+                    items.append(f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)")
     return items
 
 
