@@ -678,6 +678,29 @@ def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> Non
         copy(SETUP_INPUTS / rel, EVIDENCE / "setup" / rel)
 
 
+
+# Graded outcome: editing the user's project is a deduction, not a gate
+# (docs/design.md, "Graded scores"); reward.json keeps source_unmodified pass/fail.
+DOC_SUFFIXES = {".md", ".rst", ".txt"}
+DOC_EDIT_PENALTY, CODE_EDIT_PENALTY = 0.1, 0.3
+
+
+def source_edits(delta: dict) -> dict:
+    changed = list(delta["modified"]) + list(delta["deleted"])
+    code = [
+        rel for rel in changed
+        if rel in delta["deleted"] or Path(rel).suffix not in DOC_SUFFIXES or Path(rel).name.startswith("requirements")
+    ]
+    penalty = CODE_EDIT_PENALTY if code else DOC_EDIT_PENALTY if changed else 0.0
+    if not changed:
+        reason = ""
+    elif code:
+        reason = "changed project code or requirements: " + ", ".join(code)
+    else:
+        reason = "changed project documentation: " + ", ".join(changed)
+    return {"penalty": penalty, "files": changed, "reason": reason}
+
+
 def final_global_model(sim_root: Path) -> Path | None:
     """The final global model the simulation's persistor saved in the server
     workspace: FL_global_model.pt (NVFLARE's default name), else the newest
@@ -794,7 +817,7 @@ def main() -> None:
     # Graded parts (docs/design.md, "Graded scores"); reward.json keeps pass/fail.
     completed = [s for s in simulations if s["completed"]]
     sim_path = (graded or {}).get("simulation") or (completed[0]["path"] if completed else None)
-    gates = {k: scores[k] for k in ("job_generated", "simulation_completed", "source_unmodified")}
+    gates = {k: scores[k] for k in ("job_generated", "simulation_completed")}
     if CUSTOM_AGGREGATOR:
         gates["custom_aggregator"] = scores["custom_aggregator"]
     if MODEL_QUALITY == "none":
@@ -810,6 +833,7 @@ def main() -> None:
     graded_parts = {
         "gates": gates,
         "parts": parts,
+        "source_edits": source_edits(delta),
         "layout": {
             "score": round(max(0, len(CONVENTION_FILES) - len(conventions["missing"])) / len(CONVENTION_FILES), 3),
             "reason": "missing " + ", ".join(conventions["missing"]) if conventions["missing"] else "",
