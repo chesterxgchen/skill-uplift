@@ -132,6 +132,11 @@ esac
 # in the same second (same task or job-folder name and agent) never share one.
 mkdir -p "$ROOT/jobs"
 RUN_DIR="$(mktemp -d "$ROOT/jobs/$(date +%Y%m%d_%H%M%S)-$NAME-$AGENT-XXXX")"
+# A caller that needs to know exactly which run this is (bin/sweep.sh) names a
+# file in SKILL_UPLIFT_RUN_REGISTRY; the folder is recorded there once created.
+if [[ -n "${SKILL_UPLIFT_RUN_REGISTRY:-}" ]]; then
+  echo "$(basename "$RUN_DIR")" >>"$SKILL_UPLIFT_RUN_REGISTRY"
+fi
 
 # Generate this run's Harbor task (builds the SDK first if it is not cached).
 info="$(cd "$ROOT" && uv run --quiet python -m skill_uplift materialize --run-dir "$RUN_DIR" "${mat_args[@]}" | tail -1)"
