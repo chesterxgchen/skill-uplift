@@ -250,7 +250,7 @@ jobs/20261206_153000-convert-pytorch-claude/
 ├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
 ├── task_input.json    which task input or pair produced it
 ├── why.json           phase breakdown per trial and suggested fixes (from report)
-├── why_judge.json     model suggestions for the Why (report --judge claude)
+├── why_judge.json     model suggestions for the Why (uplift report RUN --judge claude)
 ├── sdk.lock.json      SDK revision, wheel hashes, skill list
 ├── baseline/          one folder per trial: result, agent logs, verifier checks and evidence
 └── with_skills/
@@ -329,8 +329,8 @@ and say how much the phases leave unattributed),
 the recovery loops with their error class, and **suggested fixes**. Each fix
 names a target (skill, SDK, task or harness) and cites its evidence; gate
 findings join them. The fixes are rule-based, with no model; with an explicit
-`uv run python -m skill_uplift report jobs/<run> --judge claude` (never from
-`bin/run.sh`, whose `--judge` sends only the task prompt and code), a judge model in a sandboxed session adds up to four
+`uplift report jobs/<run> --judge claude` (never from `uplift run` or
+`uplift sweep`, whose `--judge` sends only the task prompt and code), a judge model in a sandboxed session adds up to four
 more, each citing evidence and marked "Hypothesis:" when the cause is not
 established (`jobs/<run>/why_judge.json`). The full report's trial table shows a
 bar per trial of its commands by phase. Suggestions are text only:

@@ -80,20 +80,26 @@ case "$cmd" in
       -h|--help)
         cat <<'EOF'
 uplift report RUN                rebuild RUN/report.md, RUN/why.json and the full report (RUN/bench/)
+uplift report RUN --judge claude also ask the judge for suggested fixes (sends why.json, the task
+                                 prompt and the skills to it; RUN/why_judge.json)
 uplift report SWEEP              rebuild the sweep's summary (SWEEP/summary.md, .html, .json)
 uplift report RUN RUN ... --out FILE
                                  one summary over several runs (e.g. from different sweeps)
 EOF
         exit 0 ;;
     esac
-    paths=() ; out=""
+    paths=() ; out="" ; judge=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --out) out="$(abspath "$2")"; shift 2 ;;
+        --judge) [[ $# -ge 2 ]] || die "--judge needs a value"; judge=(--judge "$2"); shift 2 ;;
         -*) die "report: unknown option $1" ;;
         *) [[ -d "$1" ]] || die "report: no folder $1"; paths+=("$(abspath "$1")"); shift ;;
       esac
     done
+    if [[ ${#judge[@]} -gt 0 ]] && [[ ${#paths[@]} -ne 1 || -f "${paths[0]}/sweep.json" ]]; then
+      die "report: --judge is for one RUN folder (it asks the judge for that run's suggested fixes)"
+    fi
     if [[ ${#paths[@]} -eq 1 && -f "${paths[0]}/sweep.json" ]]; then
       sweep="${paths[0]}"
       [[ -f "$sweep/runs.txt" ]] || die "report: $sweep has no runs.txt (no run finished)"
@@ -107,7 +113,9 @@ EOF
       [[ ${#runs[@]} -gt 0 ]] || die "report: no run folder of $sweep exists any more"
       py summary "${runs[@]}" --out "${out:-$sweep/summary.md}"
     elif [[ ${#paths[@]} -eq 1 ]]; then
-      if [[ -n "$out" ]]; then py report "${paths[0]}" --out "$out"; else py report "${paths[0]}"; fi
+      args=("${paths[0]}")
+      [[ -z "$out" ]] || args+=(--out "$out")
+      py report "${args[@]}" ${judge[@]+"${judge[@]}"}
     else
       [[ -n "$out" ]] || die "report: several runs need --out FILE for their summary"
       py summary "${paths[@]}" --out "$out"

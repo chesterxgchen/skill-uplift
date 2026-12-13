@@ -122,3 +122,15 @@ def test_rescore_reports_a_partial_rebuild_with_its_own_status(tmp_path):
     done = subprocess.run([str(UPLIFT), "rescore", "run", "--gates"], cwd=tmp_path, env=fake["env"],
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 3 and "full report was not" in done.stderr
+
+
+def test_report_forwards_judge_for_one_run_only(tmp_path):
+    fake = _fake_uv(tmp_path)
+    (tmp_path / "run").mkdir()
+    done = subprocess.run([str(UPLIFT), "report", "run", "--judge", "claude"], cwd=tmp_path, env=fake["env"],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert f"report {tmp_path.resolve() / 'run'} --judge claude" in fake["log"].read_text()
+    (tmp_path / "other").mkdir()
+    done = _uplift("report", "run", "other", "--out", "s.md", "--judge", "claude", cwd=tmp_path)
+    assert done.returncode == 2 and "--judge is for one RUN folder" in done.stderr
