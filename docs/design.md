@@ -532,46 +532,64 @@ rather than from each agent's own output:
 
 ## Roadmap
 
+Open:
+
 1. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
    the result-root format, so agent and model comparisons come from
    agent-skills-bench's aggregation. (Repeated attempts of one pair already
-   map to repeats: pass@k and paired deltas.)
+   map to repeats: pass@k and paired deltas; a sweep already runs many tasks
+   for one agent.)
 2. **Generic capture inside the container.** Run agent-skills-bench's capture
    with the SDK's capture spec in the verifier, instead of each template
    choosing its evidence files.
 3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
    report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
    id, so one folder holds everything for an SDK.
-4. **Harbor as the report's only input.** Agent events from the trajectory
-   and the extension file for timing and cost details (done; extractor for
-   Claude Code), an extractor for Codex, results from `result.json`, and
-   removal of the copied runner and image-build code (done: only the helpers
-   the report uses remain).
-5. **A second SDK** to prove the plugin boundary.
-6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
+4. **A second SDK** to prove the plugin boundary.
+5. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures. (Started: Harbor exceptions
    are split into agent and infrastructure failures, and agent setup gets a
    longer limit.)
-7. **Optional model judge**, under the rules in
-   [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator),
-   for questions a deterministic check cannot settle.
-8. **Findings to evals.** A routine to turn an outcome failure found here into
+6. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
-9. **Graded scores**, as designed in
-   [Graded scores](#graded-scores-outcome-first-then-cost-and-code). Done:
-   gates and parts from the fed-stats and train verifiers (`checks.json`,
-   `graded`), the scoring module (`skill_uplift/scoring.py`, scoring version
-   `graded-1`), the blind code review (`skill_uplift review-code`), and model
-   quality for the AMES tasks (`model_eval/ames/evaluate.py`, a verifier-only half
-   of the scaffold test split, oracle references in each task's
-   `tests/reference.json`), and for the Hugging Face tasks (`model_eval/sst2/`: 300
-   SST-2 validation sentences outside the project's data; `model_eval/hf-loss/`,
-   `model_eval/hf-wer/`: the project's generator with a verifier-only seed).
+7. **SkillEvaluator beyond Tier-1** (deferred, see
+   [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
+   LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
+   and overlaps with what skill-uplift measures by execution. Revisit when the
+   gates should cover what static checks cannot.
 
-Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
-Hugging Face conversion tasks for factory-built Trainers and for best-model
-selection (train-only, loss-only, WER);
-federated statistics tasks with ground-truth checks; agent-skills-bench's full
-report from Harbor runs, with repeats (pass@k, paired deltas) from `--attempts`;
-agent-driven diagnostics (root-cause analysis, code-quality evaluation) in a
-sandbox container.
+Done:
+
+- **Paired runs** with Claude Code and Codex, from task folders or an ad hoc
+  pair; repeats (pass@k, paired deltas) from `--attempts`.
+- **Tasks:** PyTorch, Lightning and Hugging Face conversions (including
+  factory-built Trainers and best-model selection: train-only, loss-only, WER);
+  federated statistics with ground-truth checks.
+- **Harbor as the report's only input:** agent events from each agent's
+  trajectory (Claude Code and Codex in one event shape), timing and cost from
+  the extension file, results from `result.json`; the copied runner and
+  image-build code is removed.
+- **Graded scores**, as designed in
+  [Graded scores](#graded-scores-outcome-first-then-cost-and-code): gates and
+  parts from the fed-stats and train verifiers (`checks.json`, `graded`), the
+  scoring module (`skill_uplift/scoring.py`, scoring version `graded-1`), and
+  model quality for the AMES tasks (`model_eval/ames/evaluate.py`, a
+  verifier-only half of the scaffold test split, oracle references in each
+  task's `tests/reference.json`) and the Hugging Face tasks (`model_eval/sst2/`:
+  300 SST-2 validation sentences outside the project's data;
+  `model_eval/hf-loss/`, `model_eval/hf-wer/`: the project's generator with a
+  verifier-only seed). A model that cannot be measured is n/a, not 0.
+- **Optional model judge** (`--judge claude`), under the rules in
+  [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator):
+  a blind review of every trial's code, in its own context, for code quality
+  only; outcomes stay deterministic, and judge tokens never count.
+- **Sweeps:** `bin/sweep.sh` runs several tasks against one SDK build and
+  writes one summary (`summary.md`, `summary.html`, `summary.json`): verdict,
+  uplift matrix, score dumbbells, needs-attention list.
+- **Full report:** agent-skills-bench's report from Harbor runs, with an All
+  Trials section and the summary's look.
+- **Skill gates:** SkillEvaluator Tier-1 (static, no LLM) on every run's
+  skills, in a fully pinned image, once per skills build and before the trials;
+  security and quality verdicts per skill, reported, never scored.
+- **Diagnostics:** agent-driven root-cause analysis and code-quality evaluation
+  in a sandbox container, opt-in (`--diagnose`, `SKILL_UPLIFT_DIAGNOSTICS=1`).
