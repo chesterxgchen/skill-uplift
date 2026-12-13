@@ -168,14 +168,22 @@ fi
 echo "Run folder: $RUN_DIR"
 # Short summary (report.md) and, for Claude and Codex runs, the full
 # agent-skills-bench report under bench/ (insights, metrics, scenario report).
+# Model quality is measured here, on the host, in a fresh container from the
+# task image: the trial's own container is not trusted for evaluation.
+if [[ "$AGENT" != "nop" ]]; then
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift evaluate-models "$RUN_DIR") \
+    || echo "Model evaluation failed; model quality shows n/a" >&2
+fi
+
 # Optional blind code review for the graded code-quality part (docs/design.md,
 # "Graded scores"). Off by default: the task prompt and every trial's code go to
-# the named provider. Turn it on with SKILL_UPLIFT_CODE_REVIEW=claude (or codex);
-# without it, code quality uses deterministic metrics.
+# the named provider. Turn it on with SKILL_UPLIFT_CODE_REVIEW=claude (the only
+# reviewer: it runs with no tools or host file access); without it, code quality
+# uses deterministic metrics.
 review="${SKILL_UPLIFT_CODE_REVIEW:-}"
 if [[ -n "$review" && ( "$AGENT" == "claude" || "$AGENT" == "codex" ) ]]; then
-  if [[ "$review" != "claude" && "$review" != "codex" ]]; then
-    echo "SKILL_UPLIFT_CODE_REVIEW must be claude or codex, not '$review'; skipping the review" >&2
+  if [[ "$review" != "claude" ]]; then
+    echo "SKILL_UPLIFT_CODE_REVIEW must be claude, not '$review'; skipping the review" >&2
   else
     echo "Reviewing generated code with $review (blind, all trials together)..."
     (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --reviewer "$review") \

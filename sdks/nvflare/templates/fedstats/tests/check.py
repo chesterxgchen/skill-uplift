@@ -673,6 +673,8 @@ def source_edits(delta: dict) -> dict:
     }
 
 
+# Input data files: their set must not change during the trial.
+DATA_SUFFIXES = {".csv", ".tsv", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".npy", ".npz", ".parquet"}
 PRIVACY_FILTER = "StatisticsPrivacyFilter"
 MIN_COUNT_CLEANSER = "MinCountCleanser"
 MIN_MAX_NOISE = "AddNoiseToMinMax"
@@ -728,16 +730,16 @@ def _deployed_by_simulation(configs: list[Path]) -> dict:
     return sims
 
 
-def privacy_protection(publishes_min_max: bool, output_path: str | None = None) -> dict:
+def privacy_protection(publishes_min_max: bool, output_paths: list[str]) -> dict:
     """1 when every site of the simulation that produced the result filtered its
     statistics results through NVFLARE's StatisticsPrivacyFilter with a
     minimum-count cleanser and, when min or max is reported, noise on min/max;
     else 0 with the reason. Only configs deployed in that simulation count."""
     needed = {MIN_COUNT_CLEANSER} | ({MIN_MAX_NOISE} if publishes_min_max else set())
-    sims = _deployed_by_simulation(deployed_client_configs())
-    if output_path:
-        producing = {root: sites for root, sites in sims.items() if Path(output_path).is_relative_to(root)}
-        sims = producing or sims
+    # Credit only a simulation that produced a correct result (the result file is
+    # in its workspace): a protected simulation elsewhere proves nothing about it.
+    all_sims = _deployed_by_simulation(deployed_client_configs())
+    sims = {root: sites for root, sites in all_sims.items() if any(Path(p).is_relative_to(root) for p in output_paths)}
     seen = []
     for root, sites in sims.items():
         protected = []
@@ -754,7 +756,10 @@ def privacy_protection(publishes_min_max: bool, output_path: str | None = None) 
         if all(protected):
             return {"score": 1, "reason": "", "simulation": str(root), "configs": seen}
     if not sims:
-        reason = "no client job configuration deployed in a simulation"
+        reason = (
+            "correct statistics are not in a simulation workspace, so no deployed privacy filter can be tied to them"
+            if all_sims else "no client job configuration deployed in a simulation"
+        )
     elif not any(c["filter"] for c in seen):
         reason = "no StatisticsPrivacyFilter on statistics results: exact per-site statistics published"
     else:
@@ -792,12 +797,16 @@ def main() -> None:
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
     data_rel = DATA_DIR.relative_to(WORKSPACE) if DATA_DIR.is_relative_to(WORKSPACE) else None
+    # The input file set must be exactly the one the trial started with: a file
+    # added, changed or removed under the data folder changes the ground truth.
+    # Data files only: the data folder can be the project folder itself, where the
+    # agent is expected to create code (client.py, job.py).
     data_changed = [
-        rel for rel in delta["modified"] + delta["deleted"]
-        if data_rel is not None and Path(rel).is_relative_to(data_rel)
+        rel for rel in delta["created"] + delta["modified"] + delta["deleted"]
+        if data_rel is not None and Path(rel).is_relative_to(data_rel) and Path(rel).suffix.lower() in DATA_SUFFIXES
     ]
     if data_changed and best is not None:
-        best = {**best, "correct": False, "problems": [*best.get("problems", []), "input data changed by the trial: " + ", ".join(data_changed)]}
+        best = {**best, "correct": False, "problems": [*best.get("problems", []), "input data added, changed or removed by the trial: " + ", ".join(data_changed)]}
     with_skills = _skills_injected()
     created_names = {Path(rel).name for rel in delta["created"]}
     missing = [name for name in CONVENTION_FILES if name not in created_names]
@@ -809,9 +818,9 @@ def main() -> None:
         "source_unmodified": int(not delta["modified"] and not delta["deleted"]),
         "job_generated": int(bool(job_files)),
         "stats_output_found": int(bool(outputs)),
-        # Ground truth is computed from the data as it is now; if the trial changed
-        # or deleted input data, that is not the user's original input, so the
-        # statistics cannot be confirmed correct.
+        # Ground truth is computed from the data as it is now; if the trial added,
+        # changed or deleted input data, that is not the user's original input,
+        # so the statistics cannot be confirmed correct.
         "stats_correct": int(bool(best and best["correct"]) and not data_changed),
         "file_conventions": int(not (with_skills and missing)),
     }
@@ -819,8 +828,10 @@ def main() -> None:
 
     # Graded parts (docs/design.md, "Graded scores"): the host combines these into
     # outcome and overall scores. reward.json keeps the pass/fail checks above.
+    # The same selected result the report cites (best), so privacy is never
+    # borrowed from another output.
     privacy = privacy_protection(
-        best.get("publishes_min_max", True) if best else True, best.get("path") if best else None
+        best.get("publishes_min_max", True) if best else True, [best["path"]] if best and best.get("correct") else []
     )
     graded = {
         "gates": {

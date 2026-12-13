@@ -852,22 +852,22 @@ def test_privacy_filter_needs_min_count_and_minmax_noise(fedstats):
     ("value", "score"),
     [(0.80, 1.0), (0.785, 1.0), (0.776, 0.833), (0.73, 0.0)],
 )
-def test_model_quality_scores_against_the_oracle_reference(train, tmp_path, monkeypatch, value, score):
-    tests = tmp_path / "verifier-tests"
-    (tests / "ames").mkdir(parents=True)
-    (tests / "ames" / "evaluate.py").write_text(
-        f"import json; print(json.dumps({{'metric': 'auroc', 'direction': 'max', 'value': {value}}}))\n"
-    )
-    (tests / "task").mkdir()
-    reference = tests / "task" / "reference.json"
-    reference.write_text(json.dumps({"metric": "auroc", "direction": "max", "value": 0.80}))
+def test_model_quality_scores_against_the_oracle_reference(value, score):
+    from skill_uplift.model_eval import score_against
+
+    reference = {"metric": "auroc", "direction": "max", "value": 0.80}
+    assert score_against({"metric": "auroc", "value": value}, reference)["score"] == score
+
+
+def test_verifier_saves_the_model_for_host_evaluation(train, tmp_path, monkeypatch):
     sim = tmp_path / "sim"
     (sim / "server" / "simulate_job").mkdir(parents=True)
-    (sim / "server" / "simulate_job" / "FL_global_model.pt").write_bytes(b"x")
+    (sim / "server" / "simulate_job" / "FL_global_model.pt").write_bytes(b"weights")
     monkeypatch.setattr(train, "MODEL_QUALITY", "ames")
-    monkeypatch.setattr(train, "TESTS", tests)
-    monkeypatch.setattr(train, "REFERENCE", reference)
-    assert train.model_quality(sim)["score"] == score
+    monkeypatch.setattr(train, "MODEL_EVIDENCE", tmp_path / "evidence" / "model")
+    result = train.model_quality(sim)
+    assert result["pending"] == "host" and result["score"] is None and result["evidence"] == "model/global_model.pt"
+    assert (tmp_path / "evidence" / "model" / "global_model.pt").read_bytes() == b"weights"
 
 
 def test_model_quality_without_reference_is_unmeasured_not_zero(train, tmp_path, monkeypatch):
@@ -899,7 +899,10 @@ def test_privacy_counts_only_configs_deployed_at_every_site(fedstats, tmp_path, 
         for site in fedstats.SITES
     ]
     monkeypatch.setattr(fedstats, "deployed_client_configs", lambda: [export, *deployed])
-    assert fedstats.privacy_protection(False)["score"] == 0  # only the unused export is protected
+    result = str(sim / "server" / "simulate_job" / "statistics" / "stats.json")
+    assert fedstats.privacy_protection(False, [result])["score"] == 0  # only the unused export is protected
     for path in deployed:
         _privacy_config(path, True)
-    assert fedstats.privacy_protection(False)["score"] == 1
+    assert fedstats.privacy_protection(False, [result])["score"] == 1
+    # A result outside that simulation cannot borrow its filters.
+    assert fedstats.privacy_protection(False, [str(tmp_path / "results" / "stats.json")])["score"] == 0

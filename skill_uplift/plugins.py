@@ -4,6 +4,9 @@ A plugin is ``sdks/<id>/plugin.py``. It is optional, and so is every attribute:
 
 - ``SCORE_LABELS``: verifier score key -> row label in the report
 - ``describe_trial(checks: dict) -> str``: one-line summary from checks.json
+- ``graded_spec(template: str, checks: dict) -> dict | None``: the graded gates
+  and parts (weights, applicability) for a task, from the run's own task
+  settings (template name and tests/task_checks.json), never from trial output
 
 Resolution never needs the SDK installed or a live adapter: the report reads
 only captured files. An absent or unknown id resolves to the generic plugin.
@@ -23,6 +26,7 @@ class ReportPlugin:
     sdk: str | None
     score_labels: dict[str, str] = field(default_factory=dict)
     describe_trial: Callable[[dict], str] = lambda checks: ""
+    graded_spec: Callable[[str, dict], dict | None] = lambda template, checks: None
 
     def label(self, score: str) -> str:
         return self.score_labels.get(score) or score.replace("_", " ").capitalize()
@@ -44,4 +48,5 @@ def load_plugin(sdk: str | None) -> ReportPlugin:
         sdk=sdk,
         score_labels={**GENERIC.score_labels, **getattr(module, "SCORE_LABELS", {})},
         describe_trial=getattr(module, "describe_trial", GENERIC.describe_trial),
+        graded_spec=getattr(module, "graded_spec", GENERIC.graded_spec),
     )

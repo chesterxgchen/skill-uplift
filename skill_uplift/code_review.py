@@ -17,21 +17,21 @@ import tempfile
 from pathlib import Path
 
 from skill_uplift.loaders.harbor import load_run
+from skill_uplift.runlock import run_lock, write_report_file
 from skill_uplift.scoring import CODE_REVIEW_FILE, code_metrics, created_files, required_bases
 
 RUBRIC = ("framework_fit", "simplicity", "readability", "correctness_risks")
 REVIEWERS = {
-    # Fixed reviewer commands; the model is part of the scoring version. The
-    # prompt (task prompt plus the trials' code) goes only to the named provider,
-    # and the reviewer runs from an empty temporary folder.
-    # Claude: no tools, no MCP servers, no host settings, skills or commands, no saved session.
+    # Fixed reviewer command; the model is part of the scoring version. The
+    # prompt (task prompt plus the trials' code, which is untrusted) goes only to
+    # the named provider. Claude runs from an empty temporary folder with no
+    # tools, no MCP servers, no host settings, skills or commands, and no saved
+    # session, so trial content in the prompt cannot reach host files.
+    # Codex is not offered: it has no mode without tools or host file reads.
     "claude": [
         "claude", "-p", "--model", "claude-opus-5-5", "--tools", "", "--strict-mcp-config",
         "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
     ],
-    # Codex has no switch that removes its tools: a read-only sandbox is the
-    # narrowest it offers (it can still read host files).
-    "codex": ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
 }
 REVIEW_VERSION = "review-2"
 MAX_FILE_CHARS = 20_000
@@ -130,7 +130,7 @@ def review_run(run_dir: Path, reviewer: str, seed: int | None = None) -> Path:
     reply = parse_reply(done.stdout)
     result = {
         "review_version": REVIEW_VERSION,
-        "reviewer": f"{reviewer} ({' '.join(command[:4]) if reviewer == 'claude' else ' '.join(command[:2])})",
+        "reviewer": f"{reviewer} ({' '.join(command[:4])})",
         "rubric": list(RUBRIC),
         "seed": seed,
         "trials": {},
@@ -144,5 +144,7 @@ def review_run(run_dir: Path, reviewer: str, seed: int | None = None) -> Path:
             "rubric": {k: review.get(k) for k in RUBRIC},
         }
     out = run_dir / CODE_REVIEW_FILE
-    out.write_text(json.dumps(result, indent=2) + "\n")
+    # Under the run lock, never through a link, replaced atomically.
+    with run_lock(run_dir, "writing the code review"):
+        write_report_file(out, json.dumps(result, indent=2) + "\n")
     return out
