@@ -622,8 +622,9 @@ already has:
   agent passes; at most four, without repeats. Shown apart from the rule-based
   fixes; judge tokens never count.
 
-Suggestions are text in the reports. skill-uplift never edits the skills; a fix
-to an SDK's skills is that SDK's change.
+Suggestions are text in the reports. skill-uplift never edits the skills and
+never opens pull requests to them: the suggestions are input for skill changes
+made separately, in the SDK's own repository.
 
 *Where it shows.* A "Why" section with the suggested fixes in each run's
 `report.md`, a phase bar per trial in the full report, and one line per task in
@@ -657,16 +658,10 @@ Open:
    time, tokens, commands, retries and cost. Built: the breakdown, rule-based
    suggested fixes and Tier-1 gate suggestions. Open: a phase bar per trial in
    the full report, and the optional `--judge` suggestions.
-7. **Draft pull requests from suggested fixes** (proposal). A fix with target
-   `skill` names a skill file and cites evidence, so it could become a draft
-   pull request against the SDK's skills. This would be opt-in and always
-   reviewed by a person, never automatic. Each pull request would carry the
-   evidence and a re-run of the affected tasks. skill-uplift itself would still
-   never edit skills.
-8. **Ship/keep rule** over repeated attempts (Problem, question 3).
-9. **Findings to evals.** A routine to turn an outcome failure found here into
+7. **Ship/keep rule** over repeated attempts (Problem, question 3).
+8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
-10. **SkillEvaluator beyond Tier-1** (deferred, see
+9. **SkillEvaluator beyond Tier-1** (deferred, see
    [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
    LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
    and overlaps with what skill-uplift measures by execution. Revisit when the
