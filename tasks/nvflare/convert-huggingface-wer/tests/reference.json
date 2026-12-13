@@ -2,5 +2,5 @@
   "metric": "wer",
   "direction": "min",
   "value": 0.0115,
-  "source": "oracle solution/solve.sh, NVFLARE 8587f97, verifier-only holdout (tests/hf-wer)"
+  "source": "oracle solution/solve.sh, NVFLARE 8587f97, verifier-only holdout (model_eval/hf-wer)"
 }

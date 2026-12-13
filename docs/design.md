@@ -300,14 +300,20 @@ are still reported. The overall score follows the same rules.
 code reports: the agent's code may log a metric under the same name at a
 different stage (for example the incoming global model before local training,
 or a client's model after it). The task supplies an evaluation script
-(`tests/evaluate.py`) that loads a global model and evaluates it on a held-out
-split that only the verifier has. The script is verifier-owned: it carries its
+(`model_eval/<name>/evaluate.py`) that loads a global model and evaluates it on
+a held-out split that only the grader has. The script is grader-owned: it carries its
 own copy of the project's model, tokenizer and metric code, imports nothing
 from the trial's project, and loads the checkpoint as data (`weights_only`).
-The held-out split ships with the verifier under `tests/`,
-never in the project the agent sees, so it cannot have influenced training or
-tuning. (Data the project already carries, such as a labelled validation set,
-may be used by the agent and is not a fair test.) The verifier runs it on the final global model
+Model quality is measured on the host, not in the trial's container (the
+trial could have changed the Python packages there): the verifier saves the
+final global model, and `skill_uplift evaluate-models` evaluates it in a fresh
+container built from the task image. A score counts only if the host produced
+it. The held-out split and the evaluators live in the template's `model_eval/`,
+never uploaded to the trial container
+and never in the project the agent sees, so they cannot have influenced
+training or tuning. (Data the project already carries, such as a labelled
+validation set, may be used by the agent and is not a fair test.) The
+evaluation uses the final global model
 saved by the same completed simulation the other checks used (the persistor's
 output in that simulation's server workspace). The reference is the same
 evaluation, on the same verifier-only split, of the oracle run's final global
@@ -356,7 +362,8 @@ follows the model-judge rules above:
 - **Bounded:** the review moves only the code-quality part (0.15 of the
   overall score); it never changes a gate or the outcome score. Its scores and
   reasons are saved with the run. The review is opt-in
-  (`SKILL_UPLIFT_CODE_REVIEW=claude` or `codex`), since it sends the task
+  (`SKILL_UPLIFT_CODE_REVIEW=claude`; Codex is not offered, as it cannot run
+  without tools or host file reads), since it sends the task
   prompt and every trial's code to the named provider; without it, or if it
   fails or omits a rubric item for a trial, code quality comes from the
   deterministic metrics alone, scored with the same benchmark rule as time and
@@ -446,11 +453,11 @@ rather than from each agent's own output:
    gates and parts from the fed-stats and train verifiers (`checks.json`,
    `graded`), the scoring module (`skill_uplift/scoring.py`, scoring version
    `graded-1`), the blind code review (`skill_uplift review-code`), and model
-   quality for the AMES tasks (`tests/ames/evaluate.py`, a verifier-only half
+   quality for the AMES tasks (`model_eval/ames/evaluate.py`, a verifier-only half
    of the scaffold test split, oracle references in each task's
-   `tests/reference.json`), and for the Hugging Face tasks (`tests/sst2/`: 300
-   SST-2 validation sentences outside the project's data; `tests/hf-loss/`,
-   `tests/hf-wer/`: the project's generator with a verifier-only seed).
+   `tests/reference.json`), and for the Hugging Face tasks (`model_eval/sst2/`: 300
+   SST-2 validation sentences outside the project's data; `model_eval/hf-loss/`,
+   `model_eval/hf-wer/`: the project's generator with a verifier-only seed).
 
 Done: paired runs with Claude Code and Codex on `nvflare/convert-pytorch`;
 Hugging Face conversion tasks for factory-built Trainers and for best-model

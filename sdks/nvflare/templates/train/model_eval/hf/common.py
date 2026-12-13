@@ -52,9 +52,21 @@ def report(metric: str, direction: str, value: float, examples: int) -> None:
     print(json.dumps({"metric": metric, "direction": direction, "value": float(value), "examples": examples}))
 
 
+# Exit codes the host reads: 1 = the model was assessed and rejected (scores 0);
+# 3 = the evaluation could not run (e.g. the Hugging Face Hub unreachable): n/a.
+REJECTED, UNAVAILABLE = 1, 3
+
+
+class Unavailable(Exception):
+    """The evaluation itself could not run; says nothing about the model."""
+
+
 def run(main) -> None:
     try:
         main()
-    except Exception as exc:  # noqa: BLE001 - the verifier records the reason
+    except Unavailable as exc:
+        print(f"unavailable: {exc}", file=sys.stderr)
+        sys.exit(UNAVAILABLE)
+    except Exception as exc:  # noqa: BLE001 - the host records the reason
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(REJECTED)

@@ -2,5 +2,5 @@
   "metric": "loss",
   "direction": "min",
   "value": 0.6634557247161865,
-  "source": "oracle solution/solve.sh, NVFLARE 8587f97, verifier-only holdout (tests/hf-loss)"
+  "source": "oracle solution/solve.sh, NVFLARE 8587f97, verifier-only holdout (model_eval/hf-loss)"
 }

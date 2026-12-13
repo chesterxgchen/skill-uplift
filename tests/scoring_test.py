@@ -106,3 +106,108 @@ def test_evidence_links_are_never_followed(tmp_path):
         checks={"workspace_delta": {"created": ["source/job.py", "source/leak.py", "linked/secret.py", "../secret.py"]}},
     )
     assert scoring.created_files(t) == [("source/job.py", "x = 1\n")]
+
+
+def test_fifo_in_evidence_does_not_hang(tmp_path):
+    import os
+
+    fifo = tmp_path / "pipe.py"
+    os.mkfifo(fifo)
+    assert scoring._read_no_follow(fifo, 1000) is None
+
+
+def test_declared_model_quality_accepts_only_the_host_result():
+    graded = _graded(model={"score": 1.0, "weight": 0.7})  # a trial-written score
+    assert scoring.outcome(_trial("baseline", graded), None, quality_declared=True).outcome is None
+    host = scoring.outcome(_trial("baseline", graded), {"score": 0.5, "reason": "auroc low"}, quality_declared=True)
+    assert host.outcome == round((0.6 + 0.4 + 0.35) / 1.7, 3)
+
+def test_review_output_replaces_a_planted_link(tmp_path, monkeypatch):
+    from skill_uplift import code_review
+
+    run = tmp_path / "run"
+    run.mkdir()
+    target = tmp_path / "victim.txt"
+    target.write_text("keep")
+    (run / scoring.CODE_REVIEW_FILE).symlink_to(target)
+    trial = _trial("baseline", _graded())
+    monkeypatch.setattr(code_review, "load_run", lambda _: [trial])
+    monkeypatch.setattr(code_review, "created_files", lambda t: [("job.py", "x = 1\n")])
+    monkeypatch.setattr(code_review, "_task_prompt", lambda _: "task")
+
+    class Done:
+        returncode, stdout, stderr = 0, '{"S1": {"summary": "ok"}}', ""
+
+    monkeypatch.setattr(code_review.subprocess, "run", lambda *a, **k: Done())
+    out = code_review.review_run(run, "claude", seed=1)
+    assert target.read_text() == "keep" and not out.is_symlink()
+
+
+def test_loader_rejects_linked_and_oversized_checks(tmp_path, monkeypatch):
+    import json as _json
+
+    from skill_uplift.loaders import harbor
+
+    trial = tmp_path / "baseline" / "t1"
+    (trial / "verifier").mkdir(parents=True)
+    (trial / "result.json").write_text(_json.dumps({"trial_name": "t1", "verifier_result": {"rewards": {"reward": 1}}}))
+    secret = tmp_path / "secret.json"
+    secret.write_text('{"graded": {"stolen": true}}')
+    (trial / "verifier" / "checks.json").symlink_to(secret)
+    assert harbor.load_run(tmp_path)[0].checks == {}
+    (trial / "verifier" / "checks.json").unlink()
+    (trial / "verifier" / "checks.json").write_text('{"a": "' + "x" * 100 + '"}')
+    monkeypatch.setattr(harbor, "MAX_JSON_BYTES", 50)
+    assert harbor.read_json_in(trial, "verifier/checks.json", 50) is None
+
+
+def test_host_spec_fixes_weights_and_parts_whatever_the_trial_writes():
+    import importlib.util
+
+    from skill_uplift.sdk import SDKS_DIR
+
+    loaded = importlib.util.spec_from_file_location("nvflare_plugin", SDKS_DIR / "nvflare" / "plugin.py")
+    plugin = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(plugin)
+    spec = plugin.graded_spec("train", {"model_quality": "ames"})
+    forged = {
+        "gates": {"job_generated": 1, "simulation_completed": 1},
+        "parts": {
+            "model_quality": {"score": 1.0, "weight": 0.001},  # trial claims a perfect model, tiny weight
+            "best_model_selection": {"score": 1.0, "weight": 100, "applies": True},
+            "bonus": {"score": 1.0, "weight": 50},
+        },
+    }
+    s = scoring.outcome(_trial_with(forged), {"score": 0.2}, True, spec)
+    assert s.outcome == 0.2  # host model score at the spec's weight; selection does not apply; bonus ignored
+
+
+def _trial_with(graded, rewards=None):
+    from dataclasses import replace
+
+    rewards = rewards if rewards is not None else {"reward": 1, "job_generated": 1, "simulation_completed": 1}
+    return replace(_trial("baseline", _graded()), checks={"graded": graded}, rewards=rewards)
+
+
+def _train_spec():
+    import importlib.util
+
+    from skill_uplift.sdk import SDKS_DIR
+
+    loaded = importlib.util.spec_from_file_location("nvflare_plugin", SDKS_DIR / "nvflare" / "plugin.py")
+    plugin = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(plugin)
+    return plugin.graded_spec("train", {"model_quality": "ames"})
+
+
+def test_gates_come_from_harbor_rewards_not_checks():
+    graded = {"gates": {"job_generated": 1, "simulation_completed": 1}, "parts": {}}
+    failed = _trial_with(graded, {"reward": 0, "job_generated": 1, "simulation_completed": 0})
+    s = scoring.outcome(failed, {"score": 1.0}, True, _train_spec())
+    assert s.outcome == 0 and not s.gates_passed and "simulation_completed" in s.outcome_reason
+
+
+def test_overall_uses_the_clamped_layout(tmp_path):
+    graded = {"gates": {}, "parts": {}, "layout": {"score": 50.0}}
+    s = scoring.outcome(_trial_with(graded), {"score": 1.0}, True, _train_spec())
+    assert s.graded["layout"]["score"] == 1.0

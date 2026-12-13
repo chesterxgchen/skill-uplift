@@ -6,7 +6,7 @@
 # data the project shipped with, except that the rows of the verifier-only
 # holdout (half of the scaffold test split, listed by Drug_ID in
 # ames_holdout_ids.txt) are removed from test.csv and ames.tab: those rows ship
-# only with the verifier (tests/ames/holdout.csv) to measure model quality.
+# only with the host evaluation (model_eval/ames/holdout.csv), never in a trial container.
 #
 # PyTDC is installed without its dependencies: its full set (tiledb, cellxgene,
 # an old pyarrow) does not build on Linux arm64 or Python 3.12, and the AMES

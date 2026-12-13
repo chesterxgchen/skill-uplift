@@ -10,17 +10,17 @@ from __future__ import annotations
 
 import ast
 import json
-import os
-import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from skill_uplift.adapters.bench import _unlinked_path
-from skill_uplift.loaders.harbor import TrialEvidence
+from skill_uplift.loaders.harbor import TrialEvidence, read_bytes_no_follow
 
 SCORING_VERSION = "graded-3"
 OVERALL_WEIGHTS = {"outcome": 0.60, "code_quality": 0.15, "time": 0.10, "tokens": 0.10, "layout": 0.05}
 CODE_REVIEW_FILE = "code_review.json"
+MODEL_QUALITY_FILE = "model_quality.json"  # written by model_eval.py
+SOURCE_EDIT_DEDUCTION = 0.1  # fixed here, whatever the trial reports
 # Base classes whose custom subclass replaces a built-in NVFLARE component. (A
 # Statistics subclass is the task's own data adapter, so it is not listed.)
 FRAMEWORK_BASES = {"Controller", "ModelController", "Executor", "Aggregator", "ModelAggregator"}
@@ -38,6 +38,7 @@ class TrialScore:
     overall_parts: dict = field(default_factory=dict)
     dropped: list = field(default_factory=list)
     reasons: list = field(default_factory=list)
+    graded: dict = field(default_factory=dict)  # after the host spec: what the overall score uses
 
 
 def _combine(parts: dict) -> tuple[float | None, list[str], list[str]]:
@@ -53,7 +54,69 @@ def _combine(parts: dict) -> tuple[float | None, list[str], list[str]]:
     return round(score, 3), dropped, []
 
 
-def outcome(t: TrialEvidence) -> TrialScore:
+def _with_host_quality(graded: dict, host: dict | None, declared: bool) -> dict:
+    """When the run's task declares model quality, only the host evaluation
+    counts: whatever the trial's checks.json says about it is ignored."""
+    parts = graded.get("parts") or {}
+    if not declared:
+        return graded
+    result = host if host is not None else {
+        "score": None, "reason": "host model evaluation not run (skill_uplift evaluate-models)"
+    }
+    part = {**parts.get("model_quality", {}), "weight": 0.7, "score": result.get("score"), "reason": result.get("reason", "")}
+    part.pop("applies", None)
+    return {**graded, "parts": {**parts, "model_quality": part}}
+
+
+def _clamp(value) -> float | None:
+    if isinstance(value, bool):
+        value = int(value)
+    if not isinstance(value, (int, float)) or value != value:  # None, non-numbers, NaN
+        return None
+    return min(1.0, max(0.0, float(value)))
+
+
+def apply_spec(graded: dict, spec: dict, host_quality: dict | None, rewards: dict | None = None) -> dict:
+    """Rebuild the graded record from the host's spec: only the spec's gates and
+    parts, its weights and applicability; from the trial only 0-1 values
+    (missing gates fail, missing part scores are 0). A host part takes only the
+    host's result (None: n/a)."""
+    trial_parts = graded.get("parts") or {}
+    # Gate verdicts are Harbor's recorded per-check scores (reward.json, as Harbor
+    # validated it); a gate Harbor did not record fails.
+    rewards = rewards or {}
+    gates = {name: int(_clamp(rewards.get(name)) == 1.0) for name in spec["gates"]}
+    parts = {}
+    for name, rule in spec["parts"].items():
+        part = {"weight": rule["weight"]}
+        if rule.get("applies") is False:
+            parts[name] = {**part, "applies": False, "reason": "does not apply to this task"}
+            continue
+        if rule.get("host"):
+            result = host_quality or {"score": None, "reason": "host model evaluation not run (skill_uplift evaluate-models)"}
+            parts[name] = {**part, "score": _clamp(result.get("score")), "reason": str(result.get("reason", ""))}
+            continue
+        if "host" in rule:  # model quality with no evaluation declared: unmeasured
+            parts[name] = {**part, "score": None, "reason": "no evaluation for this task yet"}
+            continue
+        trial = trial_parts.get(name) if isinstance(trial_parts.get(name), dict) else {}
+        score = _clamp(trial.get("score"))
+        parts[name] = {**part, "score": 0.0 if score is None else score, "reason": str(trial.get("reason", ""))[:500]}
+    edits = graded.get("source_edits") if isinstance(graded.get("source_edits"), dict) else {}
+    files = edits.get("files") if isinstance(edits.get("files"), list) else []
+    layout = graded.get("layout") if isinstance(graded.get("layout"), dict) else None
+    return {
+        "gates": gates,
+        "parts": parts,
+        "source_edits": {"deduction": SOURCE_EDIT_DEDUCTION if files else 0.0, "files": files, "reason": str(edits.get("reason", ""))[:500]},
+        **({"layout": {"score": _clamp(layout.get("score")) or 0.0, "reason": str(layout.get("reason", ""))[:500]}} if layout else {}),
+        "spec_applied": True,
+    }
+
+
+def outcome(
+    t: TrialEvidence, host_quality: dict | None = None, quality_declared: bool = False, spec: dict | None = None
+) -> TrialScore:
     """Gates first, then weighted parts. Without graded output (older verifiers
     or a trial that never reached the verifier) the outcome is the binary reward."""
     score = TrialScore(trial=t.trial, arm=t.arm, outcome=None)
@@ -66,10 +129,16 @@ def outcome(t: TrialEvidence) -> TrialScore:
         # pass/fail result in the check rows and show the graded outcome as n/a.
         score.outcome_reason = "n/a: verifier wrote no graded parts (pass/fail only)"
         return score
-    gates = dict(graded.get("gates", {}))
-    # Verifiers before graded-2 gated on source_unmodified and skipped the
-    # graded parts of a trial that edited the project: those trials cannot be re-scored.
-    legacy_source_failure = "source_edits" not in graded and gates.pop("source_unmodified", 1) == 0
+    if spec is not None:
+        graded = apply_spec(graded, spec, host_quality, t.valid_rewards)
+    else:
+        graded = _with_host_quality(graded, host_quality, quality_declared)
+    score.graded = graded
+    # Verifiers before graded-2 gated on source_unmodified and skipped the graded
+    # parts of a trial that edited the project: those trials cannot be re-scored.
+    raw = (t.checks or {}).get("graded") or {}
+    legacy_source_failure = "source_edits" not in raw and (raw.get("gates") or {}).get("source_unmodified") == 0
+    gates = {k: v for k, v in (graded.get("gates") or {}).items() if k != "source_unmodified"}
     failed = [name for name, ok in gates.items() if not ok]
     score.parts = graded.get("parts", {})
     if failed:
@@ -82,7 +151,7 @@ def outcome(t: TrialEvidence) -> TrialScore:
     value, score.dropped, missing = _combine(score.parts)
     edits = graded.get("source_edits") or {}
     if value is not None and edits.get("deduction"):
-        value = round(max(0.0, value - edits["deduction"]), 3)
+        value = round(max(0.0, value - SOURCE_EDIT_DEDUCTION), 3)
         score.reasons.append(f"source modified (-{edits['deduction']}): {edits.get('reason', '')}")
     score.outcome = value
     score.reasons += [
@@ -105,23 +174,7 @@ OUTPUT_PARTS = {
 MAX_CODE_FILE_BYTES = 100_000
 
 
-def _read_no_follow(path: Path, limit: int) -> bytes | None:
-    """Read a regular file without following a link at the leaf (ancestors are
-    checked by the caller); None if it is a link, not a file, or too large."""
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            return None
-        with os.fdopen(fd, "rb") as handle:
-            fd = None
-            return handle.read(limit + 1)[:limit]
-    finally:
-        if fd is not None:
-            os.close(fd)
+_read_no_follow = read_bytes_no_follow  # bounded, link-safe, nonblocking (loaders/harbor.py)
 
 
 def created_files(t: TrialEvidence) -> list[tuple[str, str]]:
@@ -216,9 +269,37 @@ def load_review(run_dir: Path) -> dict:
         return {}
 
 
+def task_spec(run_dir: Path, task_dir: Path) -> dict | None:
+    """The graded spec from the SDK plugin, for the run's own task settings."""
+    import tomllib
+
+    from skill_uplift.plugins import load_plugin
+
+    lock = json.loads((run_dir / "sdk.lock.json").read_text()) if (run_dir / "sdk.lock.json").is_file() else {}
+    template = tomllib.loads((task_dir / "task.toml").read_text()).get("metadata", {}).get("template", "")
+    checks = json.loads((task_dir / "tests" / "task_checks.json").read_text())
+    return load_plugin(lock.get("sdk")).graded_spec(template, checks)
+
+
 def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     """Outcome and overall scores for every trial of one run."""
-    scores = [outcome(t) for t in trials]
+    host, declared, spec = {}, False, None
+    if run_dir:
+        from skill_uplift.model_eval import _task_dir, declared_evaluator
+
+        try:
+            task_dir = _task_dir(run_dir)
+            declared = declared_evaluator(task_dir) is not None
+            spec = task_spec(run_dir, task_dir)
+        except (OSError, SystemExit, ValueError):
+            declared = False
+        path = _unlinked_path(run_dir, MODEL_QUALITY_FILE)
+        content = _read_no_follow(path, 10_000_000) if path else None
+        try:
+            host = json.loads(content).get("trials", {}) if content else {}
+        except (ValueError, AttributeError):
+            host = {}
+    scores = [outcome(t, host.get(t.trial), declared, spec) for t in trials]
     review = load_review(run_dir) if run_dir else {}
     reviewed = review.get("trials", {})
     qualified = [(t, s) for t, s in zip(trials, scores) if s.gates_passed]
@@ -236,7 +317,7 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
 
     for t, s in zip(trials, scores):
         ok = s.gates_passed
-        graded = (t.checks or {}).get("graded") or {}
+        graded = s.graded or {}  # normalized by the host spec (clamped layout, etc.)
         parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
         for name, value, bench in (("time", t.agent_seconds, bench_time), ("tokens", _tokens(t), bench_tokens)):
             if bench is None:

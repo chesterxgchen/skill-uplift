@@ -14,7 +14,7 @@ description = "Convert a Hugging Face Trainer project whose evaluation reports o
 source = "./source"
 
 [checks]
-# Model quality: /tests/hf-loss/evaluate.py on a verifier-only holdout, against tests/reference.json.
+# Model quality: model_eval/hf-loss/evaluate.py, run on the host, on a verifier-only holdout, against tests/reference.json.
 model_quality = "hf-loss"
 sites = 3
 rounds = 3
