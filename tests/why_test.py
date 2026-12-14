@@ -466,6 +466,9 @@ def test_a_scanner_note_does_not_replace_an_unrelated_findings_fix(tmp_path, mon
     monkeypatch.setattr(skill_gates, "load", lambda run_dir: {"skills": [skill]})
     (fix,) = why._gate_suggestions(tmp_path)
     assert "split the file" not in fix["text"]
+    skill["top_findings"][0].update(file="scripts/x.py", message="hardcoded token in scripts/x.py")
+    (fix,) = why._gate_suggestions(tmp_path)
+    assert fix["text"] == "Remove the token."
 
 
 def test_reading_install_help_is_not_an_install():
@@ -476,6 +479,7 @@ def test_reading_install_help_is_not_an_install():
     assert phase_of("uv pip install --help && uv pip install -r requirements.txt") == "install"
     assert phase_of("python -m pip install pandas") == "install"
     assert phase_of("uv pip install pandas && uv pip install --help") == "install"
+    assert phase_of("uv pip install pandas\nuv pip install --help") == "install"
 
 
 def test_skill_reads_cut_by_the_agents_tool_are_recorded():
