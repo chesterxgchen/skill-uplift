@@ -170,9 +170,11 @@ def collect(run_dir: Path) -> dict | None:
         items = [r for r in rows if r["arm"] == arm]
         arms[arm] = {"trials": len(items), "passed": sum(r["passed"] for r in items)}
         # Graded scores, commands and retries: the short report's own aggregation
-        # (n/a when any trial's value is n/a).
+        # (graded scores over measured trials; commands and retries n/a when any trial's is).
         for key in ("outcome", "skill_quality", "overall", "commands", "retries"):
             arms[arm][key] = means[(arm, key)]
+        for key in ("outcome", "skill_quality", "overall"):
+            arms[arm][f"{key}_measured"] = means[(arm, f"{key}_measured")]
         for key in ("seconds", "tokens", "cost"):
             # Recorded measurements only, as in the short report.
             values = [r[key] for r in items if r[key] is not None]
@@ -219,13 +221,22 @@ NOTE = (
 )
 
 
+def _arm_value(a: dict, key: str, kind: str) -> str:
+    """An arm average, labelled when it covers only some of the arm's trials."""
+    measured = a.get(f"{key}_measured")
+    if a[key] is None or measured is None or measured >= a["trials"]:
+        return _fmt(a[key], kind)
+    return f"{_fmt(a[key], kind)} ({measured} of {a['trials']} measured)"
+
+
 def markdown(data: dict) -> str:
     head = "| Arm | Passed | " + " | ".join(c[0] for c in COLUMNS) + " |"
     sep = "|---|---:|" + "---:|" * len(COLUMNS)
     lines = ["## All Trials", "", NOTE, "", "### Arm averages", "", head, sep]
     for arm, label in ARMS:
         a = data["arms"][arm]
-        lines.append(f"| {label} | {a['passed']}/{a['trials']} | " + " | ".join(_fmt(a[k], f) for _, k, f in COLUMNS) + " |")
+        values = " | ".join(_arm_value(a, k, f) for _, k, f in COLUMNS)
+        lines.append(f"| {label} | {a['passed']}/{a['trials']} | {values} |")
     lines += ["", "### Trials", "", PHASE_NOTE, "",
               "| Arm | Trial | Result | " + " | ".join(c[0] for c in COLUMNS) + " | Commands by phase | Why |",
               "|---|---|---|" + "---:|" * len(COLUMNS) + "---|---|"]
@@ -244,7 +255,7 @@ def html_section(data: dict) -> str:
     num_heads = "".join(f'<th class="n">{e(c[0])}</th>' for c in COLUMNS)
     arm_rows = "".join(
         f"<tr><td>{e(label)}</td><td class=\"n\">{data['arms'][arm]['passed']}/{data['arms'][arm]['trials']}</td>"
-        + "".join(f'<td class="n">{e(_fmt(data["arms"][arm][k], f))}</td>' for _, k, f in COLUMNS)
+        + "".join(f'<td class="n">{e(_arm_value(data["arms"][arm], k, f))}</td>' for _, k, f in COLUMNS)
         + "</tr>"
         for arm, label in ARMS
     )

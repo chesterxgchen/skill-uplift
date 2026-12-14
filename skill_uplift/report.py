@@ -118,19 +118,32 @@ def summarize(trials: list[TrialEvidence]) -> dict:
 
 
 def graded_means(graded: dict) -> dict:
-    """Per arm: mean outcome, skill quality and overall (None when any trial's
-    score is n/a), mean commands and retries, and trials that edited the source."""
+    """Per arm: mean outcome, skill quality and overall over the trials that
+    have the score (None when none has it), with that count as
+    (arm, key + "_measured"); mean commands and retries (None when any trial's
+    value is n/a); and trials that edited the source."""
     out = {}
     for arm in ARMS:
         items = [s for s in graded["trials"] if s.arm == arm]
         for key in ("outcome", "skill_quality", "overall"):
-            values = [getattr(s, key) for s in items]
-            out[(arm, key)] = mean(values) if items and None not in values else None
+            # A trial left n/a (e.g. a model the evaluator cannot measure) stays
+            # n/a itself; the arm averages the trials that were measured.
+            values = [v for v in (getattr(s, key) for s in items) if v is not None]
+            out[(arm, key)] = mean(values) if values else None
+            out[(arm, f"{key}_measured")] = len(values)
         for key in ("commands", "retries"):
             values = [s.process.get(key) for s in items]
             out[(arm, key)] = mean(values) if items and None not in values else None
         out[(arm, "source_modified")] = sum(s.source_modified for s in items)
     return out
+
+
+def measured_mean(means: dict, arm: str, key: str, trials: int) -> str:
+    """A graded mean, labelled when it covers only some of the arm's trials."""
+    value, measured = means[(arm, key)], means[(arm, f"{key}_measured")]
+    if value is None or measured >= trials:
+        return _fmt(value)
+    return f"{_fmt(value)} ({measured} of {trials} measured)"
 
 
 def render(run_dir: Path, why_current: bool = True) -> str:
@@ -177,7 +190,8 @@ def render(run_dir: Path, why_current: bool = True) -> str:
     ):
         b, k = means[("baseline", key)], means[("with_skills", key)]
         change = f"{k - b:+.2f}" if b is not None and k is not None else ""
-        lines.append(f"| {label} | {_fmt(b)} | {_fmt(k)} | {change} |")
+        lines.append(f"| {label} | {measured_mean(means, 'baseline', key, base['trials'])} "
+                     f"| {measured_mean(means, 'with_skills', key, skill['trials'])} | {change} |")
     for label, key in (("Commands (mean)", "commands"), ("Retries (mean)", "retries")):
         b, k = means[("baseline", key)], means[("with_skills", key)]
         change = f"{k - b:+.1f}" if b is not None and k is not None else ""

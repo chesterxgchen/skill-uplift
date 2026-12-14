@@ -578,6 +578,9 @@ def _slug(name: str) -> str:
     return "gate-" + "".join(c if c.isalnum() else "-" for c in name.lower())
 
 
+GRADED_LABELS = {"outcome": "outcome", "skill_quality": "skill quality", "overall": "overall"}
+
+
 def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
     from skill_uplift import skill_gates
 
@@ -605,9 +608,18 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
             items.append(_item(f"<b>{name}</b>: skills outcome below baseline ({k['outcome']:.2f} vs {b['outcome']:.2f})",
                                "", links))
         for arm, label in (("baseline", "baseline"), ("with_skills", "skills")):
-            if t["arms"][arm]["outcome"] is None and t["arms"][arm]["trials"]:
+            a = t["arms"][arm]
+            if a["outcome"] is None and a["trials"]:
                 items.append(_item(f"<b>{name}</b>: {label} outcome is n/a (a required part was not measured)",
                                    "", links))
+            else:
+                partial = [f"{GRADED_LABELS[key]} {a[f'{key}_measured']} of {a['trials']}"
+                           for key in GRADED_LABELS
+                           if a[key] is not None and a.get(f"{key}_measured", a["trials"]) < a["trials"]]
+                if partial:
+                    items.append(_item(f"<b>{name}</b>: {label} averages cover only measured trials ("
+                                       + ", ".join(partial) + "); a required part was not measured in the others",
+                                       "", links))
         # Failed checks and failures are Issues (listed first, across tasks).
         for fix in fixes:
             if fix["target"] == "skill" and "SkillEvaluator" in " ".join(fix.get("evidence") or []):

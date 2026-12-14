@@ -136,6 +136,7 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "layout": _part_mean(graded, arm, "layout"),
                 "failures": data["agent_failures"] + data["infrastructure_failures"],
                 **{k: m[(arm, k)] for k in ("outcome", "skill_quality", "overall", "commands", "retries", "source_modified")},
+                **{f"{k}_measured": m[(arm, f"{k}_measured")] for k in ("outcome", "skill_quality", "overall")},
             }
         tasks.append(
             {
@@ -204,6 +205,14 @@ def _run_links(t: dict, out_dir: Path | None) -> str:
     return f"{t['run']} " + " · ".join(links) if links else t["run"]
 
 
+def _graded(arm: dict, key: str) -> str:
+    """A graded average, with the measured count when it covers only some trials."""
+    measured = arm.get(f"{key}_measured")
+    if arm[key] is None or measured is None or measured >= arm["trials"]:
+        return _fmt(arm[key])
+    return f"{_fmt(arm[key])} ({measured} of {arm['trials']} measured)"
+
+
 def console(tasks: list[dict]) -> str:
     """A few terminal lines, one per task; the full table is in the summary files."""
     names = [t["task"] for t in tasks]
@@ -216,7 +225,7 @@ def console(tasks: list[dict]) -> str:
         failures = b["failures"] + k["failures"]
         lines.append(
             f"  {label:<{width}}  pass {b['pass']} -> {k['pass']}  "
-            f"overall {_fmt(b['overall'])} -> {_fmt(k['overall'])}  "
+            f"overall {_graded(b, 'overall')} -> {_graded(k, 'overall')}  "
             f"time {_fmt(b['seconds'], 'sec')} -> {_fmt(k['seconds'], 'sec')}  "
             f"tokens {_change_pct(b['tokens'], k['tokens'])}"
             + (f"  failures {failures}" if failures else "")
@@ -239,9 +248,9 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
         rows.append(
             f"| {task} | {t['agent']} "
             f"| {b['pass']} | {k['pass']} | {_delta(b['pass_rate'], k['pass_rate'], 'pct')} "
-            f"| {_fmt(b['outcome'])} | {_fmt(k['outcome'])} "
-            f"| {_fmt(b['skill_quality'])} | {_fmt(k['skill_quality'])} "
-            f"| {_fmt(b['overall'])} | {_fmt(k['overall'])} "
+            f"| {_graded(b, 'outcome')} | {_graded(k, 'outcome')} "
+            f"| {_graded(b, 'skill_quality')} | {_graded(k, 'skill_quality')} "
+            f"| {_graded(b, 'overall')} | {_graded(k, 'overall')} "
             f"| {_fmt(b['seconds'], 'sec')} | {_fmt(k['seconds'], 'sec')} "
             f"| {_delta(b['seconds'], k['seconds'], 'sec')} "
             f"| {_fmt(b['commands'], 'cnt')} | {_fmt(k['commands'], 'cnt')} "
@@ -261,7 +270,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
         "",
         f"- SDK commit(s): {', '.join(sorted(commits))}",
         "- Effectiveness: trials that passed every check, baseline vs with skills.",
-        "- Outcome (result accuracy), skill quality and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); n/a when a required part is unmeasured.",
+        "- Outcome (result accuracy), skill quality and overall: mean graded scores, 0-1 (docs/design.md, \"Graded scores\"); averaged over the measured trials, with the count when some were not; n/a when none was measured.",
         "- Skill quality: time, tokens and commands against the best trial that passed every gate, minus 0.1 per retry (no retries, no deduction). A good result reached through many retries still means unclear skills.",
         "- Efficiency: average agent time, commands, retries (a job run after the first, or a failed non-job command) and tokens (input plus output) per trial, and the with-skills change in tokens and cost. Skills that need more tokens than the baseline are flagged below.",
         "- Source modified: trials that edited the user's project. It never changes the outcome; it costs the small source-unmodified part of overall.",
