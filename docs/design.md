@@ -653,8 +653,13 @@ its environment, or `harness`), a short action, and its evidence.
   with target `skill`.
 - **Model suggestions** from the run's judge (see
   [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes)),
-  after the report. The judge gets why.json, the task prompt and the run's
-  skill files with line numbers, and follows SkillEvaluator's rules: each
+  after the report. The judge gets each trial's result (pass, failed checks,
+  exception, skills opened), why.json, the task prompt and the run's skill
+  files with line numbers. It calls something a failure or regression only
+  when the trial results or averages show it; both arms share one task image,
+  so it never suggests comparing images; and since the harness never changes
+  the agent's input, it never suggests telling the agent more. It also
+  follows SkillEvaluator's rules: each
   suggestion cites evidence; one whose cause is not established starts with
   "Hypothesis:" and says how to test it; environment problems are not skill
   defects; a guessed skill path is not a missing skill file; a check is never
@@ -676,7 +681,9 @@ made separately, in the SDK's own repository.
   phase, scaled to the run's longest trial, with commands and time per phase.
 - The sweep summary: one line per task, and Needs attention items that say
   what to do and link to the task's report and gate card; a fix seen in
-  several tasks shows once, with the tasks under it.
+  several tasks shows once, with the tasks under it. Items are grouped by
+  where the fix goes (Skill, NVFLARE SDK, Harness), then failed security gates, then scores
+  and cost, then other skill gate states (folded: the gate cards repeat them).
 
 Reported beside the scores, never in them. Everything except the optional
 model suggestions is deterministic. Built from the engine's agent events in

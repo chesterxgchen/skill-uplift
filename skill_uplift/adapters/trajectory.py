@@ -359,6 +359,9 @@ def _steps_events(
 
 
 _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
+# A list mapped one by one to exec_command: .map(x => tools.exec_command(x)),
+# .map(cmd => tools.exec_command({cmd, ...})) or .map(async ([n, a]) => ...).
+_CODE_MODE_MAP_CALL = re.compile(r"\.map\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>[^;]*?\btools\.exec_command\(")
 # A JavaScript string literal in any of its three forms: "...", '...' or a
 # `...` template literal (Codex writes multi-line commands as templates).
 _JS_STRING = r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
@@ -393,9 +396,29 @@ _CODE_MODE_SESSION = re.compile(r"""["']?session_id["']?\s*:\s*(\d+)""")
 _CODE_MODE_RESULT_KEYS = ("chunk_id", "exit_code", "session_id", "output")
 
 
+def _mapped_commands(script: str, starts: list) -> list[str] | None:
+    """Commands from a list that a script maps over, one exec_command each:
+    cmds.map(x => tools.exec_command(x)) over {cmd: "..."} objects, or
+    cmds.map(cmd => tools.exec_command({cmd, ...})) over strings. In list
+    order; None when the script names its commands at each call instead."""
+    mapped = _CODE_MODE_MAP_CALL.search(script)
+    if mapped is None:
+        return None
+    head = script[:mapped.start()]
+    listed = head.find("[")
+    if listed < 0:
+        return None
+    region = head[listed:]
+    commands = [_js_string_value(m.group(1)) for m in _CODE_MODE_CMD.finditer(region)]
+    return commands or [_js_string_value(m.group(1)) for m in re.finditer(_JS_STRING, region)] or None
+
+
 def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
     """The exec_command and write_stdin calls in a Codex code-mode script, in order."""
     starts = list(_CODE_MODE_CALL.finditer(script))
+    mapped = _mapped_commands(script, starts)
+    if mapped is not None:
+        return [("exec_command", {"cmd": cmd}) for cmd in mapped]
     calls = []
     for index, match in enumerate(starts):
         body = script[match.end(): starts[index + 1].start() if index + 1 < len(starts) else len(script)]
@@ -450,6 +473,10 @@ def _expand_code_mode(step: dict) -> dict:
                 new_results.append(results[call_id])
             continue
         outputs = _code_mode_results(_text(_dict(results.get(call_id)).get("content")))
+        if len(outputs) != len(inner):
+            # Some results are missing (truncated output): matching in order could
+            # give one command another's exit code, so none is assigned.
+            outputs = []
         for index, (name, arguments) in enumerate(inner):
             inner_id = f"{call_id}#{index}"
             new_calls.append({"tool_call_id": inner_id, "function_name": name, "arguments": arguments})

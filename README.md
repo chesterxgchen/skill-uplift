@@ -355,7 +355,9 @@ bar per trial of its commands by phase. Suggestions are text only:
 skill-uplift never edits skills. In the sweep summary, the title is fixed
 ("Skill uplift summary"), each arm's board shows its pass count, and every
 Needs attention item says what to do and links to the task's report and to the
-gate card. A fix seen in several tasks shows once, with the tasks under it.
+gate card. A fix seen in several tasks shows once, with the tasks under it. Items are grouped by where the fix goes
+(Skill, NVFLARE SDK, Harness), then failed security gates, then scores and cost,
+then other skill gate states.
 Reported, never scored. See
 [Why an arm differs](docs/design.md#why-an-arm-differs-a-phase-breakdown-of-every-trial).
 

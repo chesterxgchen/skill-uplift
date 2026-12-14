@@ -378,7 +378,7 @@ def _skill_text(actions: list[dict]) -> int:
                if a["phase"] == "read skills" and a["is_command"] and _only_skill_read(a["command"]))
 
 
-_READERS = {"cat", "sed", "head", "tail", "nl", "less", "more"}
+_SKILL_READERS = {"cat", "sed", "head", "tail", "nl", "less", "more"}
 
 
 def _only_skill_read(command: str) -> bool:
@@ -386,7 +386,7 @@ def _only_skill_read(command: str) -> bool:
     if re.search(r"[;&|<>`$\n]", command):
         return False
     words = command.split()
-    if not words or words[0] not in _READERS:
+    if not words or words[0] not in _SKILL_READERS:
         return False
     # Every other argument is a file, except a sed line range such as 1,80p.
     files = [w for w in words[1:] if not w.startswith("-") and not re.fullmatch(r"['\"]?[\d,$]+p['\"]?", w)]
