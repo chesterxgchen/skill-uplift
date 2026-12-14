@@ -345,12 +345,24 @@ def _missing_skill_files(actions: list[dict]) -> list[str]:
     return sorted(set(missing))
 
 
+_EXCEPTION = re.compile(r"\b\w+(?:Error|Exception)\b")
+_ERROR_CHARS = 300
+
+
 def _last_error_line(output: str) -> str:
+    """The last error line; when an earlier line reports the same exception
+    with more detail (a config path, the bad value), that line, clipped
+    around the exception."""
     lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
-    for x in reversed(lines):
-        if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x):
-            return x[:200]
-    return (lines[-1] if lines else "")[:200]
+    last = next((x for x in reversed(lines) if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x)),
+                lines[-1] if lines else "")
+    name = _EXCEPTION.search(last)
+    if name:
+        same = [x for x in lines if name.group(0) in x]
+        last = max(same, key=len)
+        start = max(0, last.find(name.group(0)) - _ERROR_CHARS // 2)
+        return last[start:start + _ERROR_CHARS]
+    return last[:_ERROR_CHARS]
 
 
 def _phase_totals(actions: list[dict]) -> dict:

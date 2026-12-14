@@ -656,7 +656,9 @@ its environment, or `harness`), a short action, and its evidence.
   after the report. The judge gets each trial's result (pass, failed checks,
   exception, skills opened), why.json, the task prompt and the run's skill
   files with line numbers. It calls something a failure or regression only
-  when the trial results or averages show it; both arms share one task image,
+  when the trial results or averages show it; a skill or SDK fix must cite a
+  with-skills trial (one citing only baseline trials is dropped); both arms
+  share one task image,
   so it never suggests comparing images; and since the harness never changes
   the agent's input, it never suggests telling the agent more. It also
   follows SkillEvaluator's rules: each
