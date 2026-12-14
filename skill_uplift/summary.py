@@ -83,21 +83,29 @@ def _recorded(path: Path, key: str) -> str | None:
     return str(value) if value else None
 
 
-def judges_of(run_dir: Path) -> dict:
-    """Who scored the run's code quality (the judge, or deterministic metrics)
+def judges_of(run_dir: Path, graded: dict | None = None) -> dict:
+    """Who scored the run's code quality, from each trial's recorded source (the
+    judge, or deterministic metrics when a review was missing or incomplete),
     and who wrote its suggested fixes (None: rule-based only)."""
     from skill_uplift import why_judge
     from skill_uplift.scoring import CODE_REVIEW_FILE
 
-    return {"code_quality": _recorded(run_dir / CODE_REVIEW_FILE, "reviewer") or DETERMINISTIC,
-            "fixes": _recorded(run_dir / why_judge.RESULT_FILE, "judge")}
+    reviewer = _recorded(run_dir / CODE_REVIEW_FILE, "reviewer") or "agent review"
+    names = {"agent review": reviewer, "metrics": DETERMINISTIC}
+    sources = {(s.overall_parts.get("code_quality") or {}).get("source") for s in (graded or {}).get("trials", [])}
+    scorers = sorted(names[x] for x in sources if x in names)
+    return {"code_quality": scorers, "fixes": _recorded(run_dir / why_judge.RESULT_FILE, "judge")}
 
 
 def judge_note(tasks: list[dict]) -> str:
-    """Who scored code quality, warning when runs were scored differently; and who wrote the fixes."""
-    scorers = sorted({(t.get("judges") or {}).get("code_quality") or DETERMINISTIC for t in tasks})
-    text = (f"Code quality: {scorers[0]}." if len(scorers) == 1 else
-            f"Code quality scored differently across runs ({'; '.join(scorers)}): not on one scale.")
+    """Who scored code quality, warning when trials were scored differently; and who wrote the fixes."""
+    scorers = sorted({c for t in tasks for c in (t.get("judges") or {}).get("code_quality") or []})
+    if not scorers:
+        text = "Code quality: not scored."
+    elif len(scorers) == 1:
+        text = f"Code quality: {scorers[0]}."
+    else:
+        text = f"Code quality scored differently across trials ({'; '.join(scorers)}): not on one scale."
     fixers = sorted({f for t in tasks if (f := (t.get("judges") or {}).get("fixes"))})
     return text + (f" Suggested fixes: {'; '.join(fixers)}." if fixers else " Suggested fixes: rule-based only.")
 
@@ -142,7 +150,7 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "gates": skill_gates.load(run_dir),
                 "why": why.load(run_dir),
                 # Who judged the code review and the suggested fixes (None: no judge ran).
-                "judges": judges_of(run_dir),
+                "judges": judges_of(run_dir, graded),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
                 "gaps": [
                     f"{plugin.label(k)} {_rate(skill, k)}"
@@ -190,7 +198,7 @@ def _run_links(t: dict, out_dir: Path | None) -> str:
     if run_dir is None:
         return t["run"]
     base = (out_dir or Path.cwd()).resolve()
-    links = [f"[{text}]({os.path.relpath(Path(run_dir).resolve() / rel, base)})"
+    links = [f"[{text}](<{os.path.relpath(Path(run_dir).resolve() / rel, base)}>)"
              for rel, text in (("report.md", "report"), ("bench/metrics_report.html", "full report"))
              if (Path(run_dir) / rel).is_file()]
     return f"{t['run']} " + " · ".join(links) if links else t["run"]

@@ -175,4 +175,4 @@ def test_markdown_row_links_the_run_reports_relative_to_the_summary(tmp_path, mo
     monkeypatch.setattr(summary, "load_run", lambda _: [_trial("baseline", 0, 300, 1000), _trial("with_skills", 1, 200, 900)])
     row = next(line for line in summary.render([run], out_dir=tmp_path).splitlines() if line.startswith("| fedstats"))
     # Only files that exist are linked: no bench/metrics_report.html here.
-    assert row.endswith(f"| {run.name} [report](jobs/{run.name}/report.md) |")
+    assert row.endswith(f"| {run.name} [report](<jobs/{run.name}/report.md>) |")
