@@ -58,21 +58,29 @@ def test_results_record_the_judge_and_its_model():
 
 
 def test_summary_warns_when_code_quality_was_scored_differently():
-    claude = {"code_quality": "claude (claude-opus-5-5)", "fixes": "claude (claude-opus-5-5)"}
+    claude = {"code_quality": ["claude (claude-opus-5-5)"], "fixes": "claude (claude-opus-5-5)"}
     assert judge_note([{"task": "a", "judges": claude}, {"task": "b", "judges": claude}]) == (
         "Code quality: claude (claude-opus-5-5). Suggested fixes: claude (claude-opus-5-5).")
     # Same fixes judge, but one run's code quality came from deterministic metrics: not comparable.
-    fixes_only = {"code_quality": summary.DETERMINISTIC, "fixes": "claude (claude-opus-5-5)"}
+    fixes_only = {"code_quality": [summary.DETERMINISTIC], "fixes": "claude (claude-opus-5-5)"}
     note = judge_note([{"task": "a", "judges": claude}, {"task": "b", "judges": fixes_only}])
     assert "scored differently" in note and "deterministic metrics" in note and "not on one scale" in note
-    assert judge_note([{"task": "a", "judges": {}}]) == (
-        "Code quality: deterministic metrics. Suggested fixes: rule-based only.")
+    assert judge_note([{"task": "a", "judges": {}}]) == "Code quality: not scored. Suggested fixes: rule-based only."
 
 
-def test_summary_reads_the_code_quality_scorer_from_the_code_review(tmp_path):
-    assert summary.judges_of(tmp_path) == {"code_quality": summary.DETERMINISTIC, "fixes": None}
+def test_summary_takes_each_trials_code_quality_source(tmp_path):
+    from types import SimpleNamespace
+
+    def trial(source):
+        return SimpleNamespace(overall_parts={"code_quality": {"score": 0.5, "source": source}})
+
+    (tmp_path / "code_review.json").write_text(json.dumps({"reviewer": "claude (m)"}))
     (tmp_path / "why_judge.json").write_text(json.dumps({"judge": "claude (m)"}))
-    assert summary.judges_of(tmp_path) == {"code_quality": summary.DETERMINISTIC, "fixes": "claude (m)"}
+    # One review was incomplete: that trial fell back to the metrics, so the run is mixed.
+    graded = {"trials": [trial("agent review"), trial("metrics")]}
+    assert summary.judges_of(tmp_path, graded) == {
+        "code_quality": ["claude (m)", summary.DETERMINISTIC], "fixes": "claude (m)"}
+    assert "scored differently" in judge_note([{"task": "a", "judges": summary.judges_of(tmp_path, graded)}])
 
 
 def test_codex_judge_has_no_tools_and_gets_the_runs_config(monkeypatch, tmp_path):
@@ -128,3 +136,34 @@ def test_sigterm_during_the_judge_removes_the_staged_sign_in(monkeypatch, tmp_pa
     with pytest.raises(SystemExit):
         judge.ask("codex", "prompt")
     assert staged and not os.path.exists(staged[0])
+
+
+def test_a_failed_copy_leaves_no_staged_sign_in(monkeypatch, tmp_path):
+    import glob
+
+    from skill_uplift import diagnostics
+    from skill_uplift.analysis.harness import rca
+
+    home = tmp_path / "codex"
+    home.mkdir()
+    (home / "auth.json").write_text("{}")
+    (home / "config.toml").write_text("")
+    monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
+    (tmp_path / "t").mkdir()
+    import tempfile
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    monkeypatch.setattr(diagnostics, "ensure_investigator_image", lambda _: "img")
+    monkeypatch.setattr(rca, "_best_effort_docker_rm", lambda _: None)
+    real_copy = judge.shutil.copy2
+
+    def copy(src, dst):
+        if str(src).endswith("config.toml"):
+            raise PermissionError("unreadable")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(judge.shutil, "copy2", copy)
+    with pytest.raises(judge.JudgeError, match="unreadable"):
+        judge.ask("codex", "prompt")
+    assert not glob.glob(str(tmp_path / "t" / "skill-uplift-judge-home-*"))

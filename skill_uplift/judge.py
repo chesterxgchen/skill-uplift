@@ -45,8 +45,13 @@ DEFAULT_JUDGE = "auto"
 DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": None}
 TIMEOUT = 1800
 # Codex settings that remove every tool: commands, code mode, images, web.
-NO_TOOLS = ("features.shell_tool=false", "features.unified_exec=false", "features.code_mode_host=false",
-            "tools.view_image=false", "web_search=disabled")
+NO_TOOLS = (
+    "features.shell_tool=false", "features.unified_exec=false", "features.code_mode_host=false",
+    "features.multi_agent=false", "features.multi_agent_v2=false", "features.sleep_tool=false",
+    "features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.hooks=false",
+    "features.skill_mcp_dependency_install=false", "tools.view_image=false", "web_search=disabled",
+    "mcp_servers={}",
+)
 
 
 class JudgeError(RuntimeError):
@@ -196,17 +201,18 @@ def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str
     files = codex_home_files()
     if "auth.json" not in files and not os.environ.get("OPENAI_API_KEY"):
         raise JudgeError("no Codex credentials: sign in once with `codex login`, or set OPENAI_API_KEY")
-    # Copies, as the agent run uploads them (Codex may refresh the sign-in in place).
     home = Path(tempfile.mkdtemp(prefix="skill-uplift-judge-home-", dir=empty.parent))
-    for target, source in files.items():
-        shutil.copy2(source, home / target)
-    args += ["-v", f"{home}:{adapter.container_home}"]
-    # The run's endpoint as well as its key, as Harbor passes them to the agent.
-    for key in (*adapter.passthrough_env_names(), "OPENAI_BASE_URL"):
-        args += ["--env", key]
-    args.append(image)
-    args += codex_command(model)
     try:
+        # Copies, as the agent run uploads them (Codex may refresh the sign-in in place),
+        # staged inside the cleanup: a failed copy leaves nothing behind.
+        for target, source in files.items():
+            shutil.copy2(source, home / target)
+        args += ["-v", f"{home}:{adapter.container_home}"]
+        # The run's endpoint as well as its key, as Harbor passes them to the agent.
+        for key in (*adapter.passthrough_env_names(), "OPENAI_BASE_URL"):
+            args += ["--env", key]
+        args.append(image)
+        args += codex_command(model)
         return rca._checked_agent_run(args, empty, input_text=prompt, env_prefixes=rca._CODEX_ENV_PREFIXES,
                                       timeout_seconds=timeout)
     except Exception as error:  # noqa: BLE001 - one error type for callers
