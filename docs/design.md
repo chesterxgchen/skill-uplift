@@ -718,8 +718,11 @@ is not available everywhere.
   read-only, with the same credentials and endpoint as a `--agent codex` run:
   a copy of the sign-in (`CODEX_AUTH_JSON_PATH`, else `~/.codex/auth.json`),
   else `OPENAI_API_KEY`, plus `config.toml` and `OPENAI_BASE_URL`. Its tools
-  are turned off (commands, code mode, images, web search), so it cannot read
-  that sign-in; the copy is removed afterwards, also on SIGTERM. The
+  are turned off (commands, code mode, images, web search, MCP servers), so it
+  cannot read that sign-in. Codex 0.174 still lists some tools in the request
+  for some models (JavaScript `exec`, sub-agents, `request_user_input`, `wait`)
+  and no setting removes them; tested live, they cannot read a file or run a
+  command ("code-mode host is disabled", also in a sub-agent). Accepted; the copy is removed afterwards, also on SIGTERM. The
   suggested fixes rebuild `why.json` first and are never asked about an older
   breakdown.
 - **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
