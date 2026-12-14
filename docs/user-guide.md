@@ -43,15 +43,16 @@ under `jobs/`); a **sweep** is several tasks (a folder under `sweeps/`).
 
 **Without `uplift` on your PATH.** Use `bin/uplift` from this repository, or
 the script each command runs. The scripts take the same options; `uplift` only
-adds two conveniences: a task may be given by name from any folder, and
-`--sdk-repo` and `--out` paths are made absolute. Run the scripts from this
-repository.
+adds two conveniences: it resolves a catalog task name such as
+`convert-pytorch` to its folder, from any folder, and it makes `--sdk-repo` and
+`--out` paths absolute. The scripts do neither: give `run.sh` the task's
+folder, and run the scripts from this repository.
 
 | `uplift` command | Script |
 |---|---|
-| `uplift run TASK [options]` | `bin/run.sh TASK [options]` (a name under `tasks/<sdk>/` or a task folder) |
+| `uplift run convert-pytorch [options]` | `bin/run.sh tasks/nvflare/convert-pytorch [options]` (a task folder, not a name) |
 | `uplift run pair ...` | `bin/run.sh pair ...` |
-| `uplift sweep [TASK ...] [options]` | `bin/sweep.sh [TASK ...] [options]` |
+| `uplift sweep [TASK ...] [options]` | `bin/sweep.sh [TASK ...] [options]` (task names, as with `uplift`) |
 | `uplift sdk prepare [options]` | `bin/prepare-sdk.sh [options]` |
 | `uplift diagnose RUN` | `bin/diagnose.sh RUN` |
 | `uplift report`, `uplift rescore` | no script: `bin/uplift report ...`, `bin/uplift rescore ...` |
