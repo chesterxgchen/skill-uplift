@@ -311,7 +311,7 @@ def _loops(actions: list[dict]) -> list[dict]:
         stop = actions[last + 1]["t"] if last + 1 < len(actions) else span[-1]["t"]
         loops.append({
             "trigger": error_class(a["output"]),
-            "error": _last_error_line(a["output"]),
+            "error": _last_error_line(a["output"], [x["output"] for x in span[1:] if x["is_command"]]),
             "command": a["command"][:160],
             "phase": a["base_phase"],
             "fixed": end is not None,
@@ -345,12 +345,33 @@ def _missing_skill_files(actions: list[dict]) -> list[str]:
     return sorted(set(missing))
 
 
-def _last_error_line(output: str) -> str:
+_EXCEPTION = re.compile(r"\b\w+(?:Error|Exception)\b")
+_ERROR_CHARS = 300
+
+
+_SOURCE_LINE = re.compile(r'^(raise\b|File "|Traceback\b|\^+$|~+$)')
+
+
+def _last_error_line(output: str, later: list[str] | None = None) -> str:
+    """The last error line, or a fuller report of the same error: a line that
+    repeats its message and adds detail (a config path, the bad value), from
+    this output or what the recovery's later commands printed (e.g. a log the
+    agent read after the failure). Source lines (raise ..., File "...") and
+    lines that do not repeat the message, such as a generic wrapper, never
+    replace it. Clipped around the message."""
     lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
-    for x in reversed(lines):
-        if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x):
-            return x[:200]
-    return (lines[-1] if lines else "")[:200]
+    extra = [x.strip() for o in later or [] for x in (o or "").splitlines() if x.strip()]
+    last = next((x for x in reversed(lines) if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x)),
+                lines[-1] if lines else "")
+    name = _EXCEPTION.search(last)
+    if not name:
+        return last[:_ERROR_CHARS]
+    message = last[name.end():].lstrip(":' ").strip()[:40]
+    fuller = [x for x in lines + extra
+              if message and message in x and name.group(0) in x and len(x) > len(last) and not _SOURCE_LINE.match(x)]
+    chosen = max(fuller, key=len) if fuller else last
+    start = max(0, chosen.find(name.group(0)) - _ERROR_CHARS // 2)
+    return chosen[start:start + _ERROR_CHARS]
 
 
 def _phase_totals(actions: list[dict]) -> dict:
@@ -581,7 +602,7 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
         trials_b = sorted({lp["trial"] for lp in loops_b if lp["trigger"] == trig})
         cost = f"{sum(lp['commands'] for lp in mine) / n_s:.1f} commands and {sum(lp['seconds'] for lp in mine) / n_s:.0f}s per trial"
         example = mine[0]
-        evidence = [f"{lp['trial']}: `{' '.join(lp['command'].split())[:80]}`" + (f" -> {lp['error'][:120]}" if lp["error"] else "")
+        evidence = [f"{lp['trial']}: `{' '.join(lp['command'].split())[:80]}`" + (f" -> {lp['error']}" if lp["error"] else "")
                     for lp in mine[:2]]
         if len(trials_s) * 2 < n_s:
             continue  # one trial's loop is not a pattern
@@ -775,7 +796,7 @@ def markdown(data: dict | None) -> list[str]:
                 cmd = " ".join(lp["command"].split())[:80]
                 lines.append(f"- {label}, {lp['trial']}: {lp['trigger']} in {lp['phase']} ({fixed}{skills}; "
                              f"{lp['commands']} commands, {lp['seconds']:.0f}s): `{cmd}`"
-                             + (f" -> {lp['error'][:100]}" if lp.get("error") else ""))
+                             + (f" -> {lp['error']}" if lp.get("error") else ""))
     guessed = {p: f for p, f in (data.get("missing_skill_files") or {}).items() if f["reference"] is None}
     if guessed:
         lines += ["", "Failed skill-file lookups (no skill refers to these paths, so they are the agent's guesses, "

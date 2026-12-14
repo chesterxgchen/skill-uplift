@@ -374,3 +374,61 @@ def test_the_judge_gets_each_trials_result_and_the_input_rules(tmp_path, monkeyp
     prompt = why_judge.build_prompt("{}", "task", "skills", '[{"trial": "t1"}]')
     assert 'TRIALS:\n<<<\n[{"trial": "t1"}]' in prompt
     assert "Never suggest giving the agent more" in prompt and "same task image" in prompt
+
+
+def test_a_skill_fix_citing_only_baseline_trials_is_dropped():
+    from skill_uplift import why_judge
+
+    arms = {"convert-pytorch__Np5ZFwJ": "baseline", "convert-pytorch__9BUftTS": "with_skills"}
+
+    def item(target, evidence):
+        return {"target": target, "title": f"{target} {evidence}", "text": "x", "evidence": [evidence]}
+
+    reply = {"suggestions": [item("skill", "trial Np5ZFwJ raised KeyError"),        # baseline only: dropped
+                             item("sdk", "convert-pytorch__Np5ZFwJ failed"),          # baseline only: dropped
+                             item("skill", "trial 9BUftTS hit ConfigError"),          # with skills: kept
+                             item("harness", "trial Np5ZFwJ log"),                    # not a skill fix: kept
+                             item("skill", "SKILL.md:12 says y")]}                    # cites no trial: kept
+    kept = why_judge.validate(reply, [], arms)
+    assert [k["evidence"][0] for k in kept] == ["trial 9BUftTS hit ConfigError", "trial Np5ZFwJ log", "SKILL.md:12 says y"]
+    assert "must cite a with-skills trial" in why_judge.build_prompt("{}", "t", "s")
+
+
+def test_a_loop_error_takes_the_detail_its_later_commands_printed():
+    from skill_uplift.why import _last_error_line
+
+    failing = "Traceback ...\nAlso reported  nvflare.fuel.common.excepts.ConfigError: bad parameterized"
+    log = ("2026 ERROR ConfigError: bad parameterized expression '{\"<pad>\":0}' in "
+           "'config_fed_client.json': path: 'executors.#1.executor.args.task_script_args.#8'")
+    assert _last_error_line(failing) == "Also reported  nvflare.fuel.common.excepts.ConfigError: bad parameterized"
+    detailed = _last_error_line(failing, ["ls -la", log])
+    assert "task_script_args.#8" in detailed and "<pad>" in detailed
+    # A later line about another exception is not taken.
+    assert "KeyError" not in _last_error_line(failing, ["KeyError: 'site_weights' and much more text here"])
+
+
+def test_the_report_shows_the_whole_recovered_error_excerpt(tmp_path):
+    detail = ("ConfigError: bad parameterized expression '{\"<pad>\":0,\"<unk>\":1}' in "
+              "'site-2/config/config_fed_client.json': path: 'executors.#1.executor.args.task_script_args.#8'")
+    fail = ("python -u job.py", 1, "Traceback\nAlso reported  ConfigError: bad parameterized")
+    log = ("grep -r ConfigError /tmp/run/log.txt", 0, detail)
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, ("python -u job.py", 0, "ok")])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, fail, log, ("python -u job.py", 0, "ok")])
+    data = why.analyze(tmp_path)
+    assert data["loops"]["with_skills"][0]["error"] == detail  # from the log read after the failure
+    text = "\n".join(why.markdown(data))
+    assert "config_fed_client.json" in text and "task_script_args.#8" in text  # not cut in the report
+
+
+def test_a_generic_wrapper_or_source_line_never_replaces_the_specific_error():
+    from skill_uplift.why import _last_error_line
+
+    specific = "Also reported  RuntimeError: site-3 completed 6 of 3 local epochs"
+    wrapper = "RuntimeError: Simulation failed with return code 2; see the simulator log for details of every site run"
+    assert _last_error_line(wrapper + "\n" + specific) == specific
+    resolved = "ValueError: bad lr 0.5"
+    source = 'raise ValueError(f"bad lr {lr}: expected a value below 0.1 for this optimizer and scheduler")'
+    assert _last_error_line(f'File "train.py", line 9\n{source}\n{resolved}') == resolved
+    fuller = "ERROR ValueError: bad lr 0.5 in client.py --lr (site-2, round 3)"
+    assert _last_error_line(resolved, [fuller]) == fuller  # repeats the message and adds detail
