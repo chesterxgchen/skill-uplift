@@ -29,7 +29,9 @@ def test_passes_follow_the_verifier_and_averages_skip_unrecorded(tmp_path, monke
     data = trial_report.collect(tmp_path)
     arm = data["arms"]["with_skills"]
     assert arm["passed"] == 2  # verifier reward 1 passes, as in report.md
-    assert arm["outcome"] is None  # one n/a outcome: n/a for the arm, as in report.md
+    # One n/a outcome: the arm averages the measured trial and counts it, as in report.md.
+    assert arm["outcome"] == 1.0 and arm["outcome_measured"] == 1
+    assert "1.00 (1 of 2 measured)" in trial_report.markdown(data)
     assert arm["seconds"] == 100.0  # the unrecorded trial is skipped, not n/a for the arm
     timed_out = next(r for r in data["trials"] if r["trial"] == "t1")
     assert any("AgentTimeoutError" in w for w in timed_out["why"])
