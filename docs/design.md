@@ -715,11 +715,9 @@ is not available everywhere.
   with no tools: Claude as today (no tools, MCP servers or host settings, from
   an empty folder); Codex, which has no such mode, in the diagnostics
   investigator container (`docker/investigator/`) with only its inputs mounted
-  read-only, when `OPENAI_API_KEY` is set. A ChatGPT sign-in cannot be passed
-  into the container, so without a key Codex runs on the host with that
-  sign-in, in Codex's read-only sandbox from an empty directory, as diagnostics
-  does in host mode. That is weaker isolation than the container; the judge
-  info in `code_review.json` and `why_judge.json` records which mode ran.
+  read-only, with the same credentials as a `--agent codex` run: a copy of
+  the sign-in (`CODEX_AUTH_JSON_PATH`, else `~/.codex/auth.json`), else
+  `OPENAI_API_KEY`.
 - **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
   and model; the scoring version includes them. A summary over runs with
   different judges says so.

@@ -21,14 +21,15 @@ the same, whatever agent is under test, for comparisons across agents. The judge
 code and transcripts, so it never runs with tools on the host: Claude runs with
 no tools, MCP servers, host settings or saved session, from an empty folder;
 Codex, which has no such mode, runs in the diagnostics investigator container
-with only an empty folder mounted read-only when OPENAI_API_KEY is set, and
-otherwise on the host with its sign-in, in its own read-only sandbox, from an
-empty folder, ignoring project rules (as diagnostics' host mode does).
+with only an empty folder mounted, and with the same credentials as a
+`--agent codex` run: a copy of the sign-in (CODEX_AUTH_JSON_PATH, else
+~/.codex/auth.json) when there is one, else OPENAI_API_KEY.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -84,8 +85,6 @@ def model_of(judge: str, model: str | None = None) -> str | None:
 def describe(judge: str, model: str | None = None) -> dict:
     """What results record about their judge."""
     out = {"agent": judge, "model": model_of(judge, model) or "the CLI's default"}
-    if judge == "codex":
-        out["sandbox"] = codex_mode()
     return out
 
 
@@ -101,12 +100,11 @@ def claude_command(model: str | None = None) -> list[str]:
     ]
 
 
-def codex_command(model: str | None = None, cwd: str | None = None) -> list[str]:
-    """codex exec as diagnostics runs it: in the container (cwd None), or on the
-    host in its read-only sandbox from cwd; with the chosen model."""
+def codex_command(model: str | None = None) -> list[str]:
+    """codex exec as diagnostics runs it in the container, with the chosen model."""
     from skill_uplift.analysis.harness.rca import _CONTAINER_EVIDENCE_DIR, _codex_cli_args
 
-    args = _codex_cli_args(cwd or _CONTAINER_EVIDENCE_DIR, sandboxed=cwd is None)
+    args = _codex_cli_args(_CONTAINER_EVIDENCE_DIR, sandboxed=True)
     chosen = model_of("codex", model)
     if chosen:
         args[-1:-1] = ["-m", chosen]  # before the trailing "-" (prompt on stdin)
@@ -134,20 +132,15 @@ def _ask_claude(prompt: str, model: str | None, timeout: int, empty: Path) -> st
     return done.stdout
 
 
-def codex_mode() -> str:
-    """container with an API key (which can be passed in); else host with the sign-in."""
-    return "container" if os.environ.get("OPENAI_API_KEY") else "host, read-only sandbox"
+def codex_auth_json() -> Path | None:
+    """The sign-in a `--agent codex` run copies into its container, if any."""
+    path = os.environ.get("CODEX_AUTH_JSON_PATH") or str(
+        Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json")
+    return Path(path) if Path(path).is_file() else None
 
 
 def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
     from skill_uplift.analysis.harness import rca
-
-    if codex_mode() != "container":
-        try:
-            return rca._checked_agent_run(codex_command(model, str(empty)), empty, input_text=prompt,
-                                          env_prefixes=rca._CODEX_ENV_PREFIXES, timeout_seconds=timeout)
-        except Exception as error:  # noqa: BLE001 - one error type for callers
-            raise JudgeError(f"codex: {error}") from error
     from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
     from skill_uplift.diagnostics import ensure_investigator_image
 
@@ -163,6 +156,13 @@ def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str
         "-v", f"{empty}:{rca._CONTAINER_EVIDENCE_DIR}:ro", "-w", rca._CONTAINER_EVIDENCE_DIR,
         "--env", f"{adapter.agent_home_env}={adapter.container_home}",
     ]
+    auth = codex_auth_json()
+    if auth:  # a copy, as the agent run uploads one: Codex may refresh it in place
+        home = Path(tempfile.mkdtemp(prefix="skill-uplift-judge-home-", dir=empty.parent))
+        shutil.copy2(auth, home / "auth.json")
+        args += ["-v", f"{home}:{adapter.container_home}"]
+    elif not os.environ.get("OPENAI_API_KEY"):
+        raise JudgeError("no Codex credentials: sign in once with `codex login`, or set OPENAI_API_KEY")
     for key in adapter.passthrough_env_names():
         args += ["--env", key]
     args.append(image)
@@ -174,3 +174,5 @@ def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str
         raise JudgeError(f"codex: {error}") from error
     finally:
         rca._best_effort_docker_rm(name)
+        if auth:
+            shutil.rmtree(home, ignore_errors=True)
