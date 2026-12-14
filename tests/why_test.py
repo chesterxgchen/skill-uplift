@@ -494,3 +494,16 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     assert _skill_text_cut([cut, whole, run]) == [{
         "files": ["nvflare-shared/references/conversion-common.md", "nvflare-shared/references/dependency-install.md"],
         "cut": "689 tokens"}]
+
+
+def test_each_retry_records_its_command_and_error():
+    from skill_uplift.why import _retries
+
+    failed = {"phase": "recover", "base_phase": "explore", "job": False, "retry": True,
+              "command": "rg -n '^## Small-site'   SKILL.md", "output": "rg: SKILL.md: No such file or directory"}
+    ok = {**failed, "retry": False}
+    assert _retries([ok, failed]) == [{"phase": "explore", "class": "missing file",
+                                       "command": "rg -n '^## Small-site' SKILL.md",
+                                       "error": "rg: SKILL.md: No such file or directory"}]
+    read = {**failed, "command": "cat a.md", "output": "raise ValueError for bad args"}
+    assert _retries([read])[0]["error"] == ""

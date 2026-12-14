@@ -231,6 +231,7 @@ def trial_breakdown(record: Path) -> dict | None:
             "skill_text_tokens": _skill_text(actions),
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
+            "retries": _retries(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
             "skill_text_cut": _skill_text_cut(actions),
             "skills_opened": _skills_opened(actions)}
@@ -375,6 +376,20 @@ def _retry_classes(actions: list[dict]) -> dict[str, int]:
         if a.get("retry"):
             name = _retry_class(a)
             out[name] = out.get(name, 0) + 1
+    return out
+
+
+def _retries(actions: list[dict]) -> list[dict]:
+    """Each counted retry with its phase, class, command and error line, so a
+    retry outside a recovery loop can still be traced to what failed."""
+    out = []
+    for a in actions:
+        if a.get("retry"):
+            kind = _retry_class(a)
+            # A failed read prints file text: no line of it is the command's error.
+            error = "" if kind == "read or search failed" else _last_error_line(a["output"])[:200]
+            out.append({"phase": a.get("base_phase", a["phase"]), "class": kind,
+                        "command": " ".join(a["command"].split())[:200], "error": error})
     return out
 
 
@@ -548,7 +563,8 @@ def analyze(run_dir: Path) -> dict | None:
                                                          if f in t["missing_skill_files"]),
                                         "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
-            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"]}
+            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"],
+                              "retries": t.get("retries", [])}
                              for t in ts]
                        for arm, ts in trials.items()}}
     data["why"] = explain(data)
