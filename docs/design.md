@@ -823,7 +823,9 @@ Decisions:
   agent's input, so it does not propose either.
 - **Errors keep their detail.** A recovery loop records the most detailed line
   for its exception (a config path and value, not only a final "Also reported"
-  line), clipped around the exception name.
+  line), clipped around the exception name. The detail is taken from the
+  failing command's output or from what the loop's later commands printed,
+  such as a log the agent read after the failure.
 - **Every command counts.** Codex can run commands from a script (code mode),
   including a list mapped to `exec_command`; each becomes one command. Results
   are matched to commands only when their counts agree, so a truncated batch

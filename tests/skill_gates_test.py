@@ -285,3 +285,8 @@ def test_unresolved_references_name_the_line_and_its_names(tmp_path):
                                        "unresolved_references": refs[1:]})
     assert reason == ("analysis partial: the scanner could not resolve references at "
                       "SKILL.md:2 (transformers.Trainer), SKILL.md:3 (2.9.0)")
+
+
+def test_the_cache_key_changes_with_the_result_format():
+    # Results gained unresolved_references in schema 5: older cached results are not reused.
+    assert skill_gates.SCHEMA >= 5

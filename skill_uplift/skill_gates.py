@@ -38,7 +38,7 @@ BUILD_TIMEOUT_SECONDS = 1200  # the image build
 INSPECT_TIMEOUT_SECONDS = 60  # checking whether the image exists
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
-SCHEMA = 4
+SCHEMA = 5  # 5: unresolved_references
 # SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
 # These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
 # an upgrade, compare them with a real report's results[].validator, or a

@@ -268,7 +268,8 @@ The "Why the arms differ" section shows which phases account for each measure
 that got worse with skills (time, tokens, commands, retries; time and tokens
 start from the measured difference and say how much the phases leave
 unattributed), the recovery loops with their error class and error line (the
-most detailed line for that exception, e.g. a config path and value), and the
+most detailed line for that exception from the failing command or the
+recovery's later commands, e.g. a config path and value), and the
 skills each trial opened, in order.
 
 Then **suggested fixes**, each with a target (skill, SDK, task or harness) and

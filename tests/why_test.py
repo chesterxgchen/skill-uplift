@@ -392,3 +392,16 @@ def test_a_skill_fix_citing_only_baseline_trials_is_dropped():
     kept = why_judge.validate(reply, [], arms)
     assert [k["evidence"][0] for k in kept] == ["trial 9BUftTS hit ConfigError", "trial Np5ZFwJ log", "SKILL.md:12 says y"]
     assert "must cite a with-skills trial" in why_judge.build_prompt("{}", "t", "s")
+
+
+def test_a_loop_error_takes_the_detail_its_later_commands_printed():
+    from skill_uplift.why import _last_error_line
+
+    failing = "Traceback ...\nAlso reported  nvflare.fuel.common.excepts.ConfigError: bad parameterized"
+    log = ("2026 ERROR ConfigError: Error processing 'config_fed_client.json' in element "
+           "'{\"<pad>\":0}': path: 'executors.#1.executor.args.task_script_args.#8'")
+    assert _last_error_line(failing) == "Also reported  nvflare.fuel.common.excepts.ConfigError: bad parameterized"
+    detailed = _last_error_line(failing, ["ls -la", log])
+    assert "task_script_args.#8" in detailed and "<pad>" in detailed
+    # A later line about another exception is not taken.
+    assert "KeyError" not in _last_error_line(failing, ["KeyError: 'site_weights' and much more text here"])
