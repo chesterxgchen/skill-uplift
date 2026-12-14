@@ -192,8 +192,11 @@ def main() -> None:
                 page = args.out.with_suffix(".html")
                 page.write_text(render_html(tasks, page.parent.resolve()))
                 args.out.with_suffix(".json").write_text(summary.to_json(tasks))
-                print(f"HTML summary: {page}")
-        print(text)
+                # The terminal gets the headline; the details are in the files.
+                print(summary.console(tasks))
+                print(f"Summary: {args.out}\nHTML summary: {page}")
+        if not args.out or not tasks:
+            print(text)
         if text.startswith("No runs"):
             raise SystemExit(1)
     elif args.command == "evaluate-models":

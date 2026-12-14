@@ -204,6 +204,21 @@ def _run_links(t: dict, out_dir: Path | None) -> str:
     return f"{t['run']} " + " · ".join(links) if links else t["run"]
 
 
+def console(tasks: list[dict]) -> str:
+    """A few terminal lines, one per task; the full table is in the summary files."""
+    width = max((len(t["task"]) for t in tasks), default=4)
+    lines = [judge_note(tasks)]
+    for t in tasks:
+        b, k = t["arms"]["baseline"], t["arms"]["with_skills"]
+        lines.append(
+            f"  {t['task']:<{width}}  pass {b['pass']} -> {k['pass']}  "
+            f"overall {_fmt(b['overall'])} -> {_fmt(k['overall'])}  "
+            f"time {_fmt(b['seconds'], 'sec')} -> {_fmt(k['seconds'], 'sec')}  "
+            f"tokens {_change_pct(b['tokens'], k['tokens'])}"
+        )
+    return "\n".join(lines)
+
+
 def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path | None = None) -> str:
     tasks = collect(run_dirs) if tasks is None else tasks
     rows, gaps, token_flags = [], [], []
