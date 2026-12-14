@@ -820,3 +820,23 @@ def test_batch_results_are_not_assigned_when_some_are_missing():
     out = _expand_code_mode(step)
     assert [c["arguments"]["cmd"] for c in out["tool_calls"]] == ["cat /root/.agents/skills/a/SKILL.md", "python job.py"]
     assert out["observation"]["results"] == []  # one result for two commands: none is guessed
+
+
+def test_a_failed_patch_keeps_its_error():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    script = ('text(await tools.exec_command({cmd:"cat train.py"}));\n'
+              'text(await tools.apply_patch("*** Begin Patch"));\n'
+              'text(await tools.exec_command({cmd:"python job.py"}))')
+    error = "apply_patch verification failed: Failed to find expected lines in /workspace/source/train.py:\n    x = 1"
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c", "content":
+                'Script failed\nWall time 0.0 seconds\nOutput:\n{"exit_code": 0, "output": "src"}\n\nScript error:\n'
+                + error}]}}
+    out = _expand_code_mode(step)
+    assert [c["function_name"] for c in out["tool_calls"]] == ["exec_command", "apply_patch", "exec_command"]
+    results = {r["source_call_id"]: r for r in out["observation"]["results"]}
+    assert results["c#0"]["content"] == "src"  # the command before it keeps its own result
+    assert results["c#1"]["content"] == error and results["c#1"]["extra"]["is_error"] is True
+    assert out["extra"]["tool_call_details"]["c#1"]["metadata"]["exit_code"] == 1
+    assert "c#2" not in results  # never ran
