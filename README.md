@@ -313,7 +313,9 @@ investigator agent for several minutes, plus its API tokens.
 
 A trained model the evaluator cannot measure shows model quality as
 n/a, with the reason, not 0. An example is a vocabulary built in code but never
-saved as `vocab.json`. Runs keep the evaluator they were created with; to
+saved as `vocab.json`. That trial's outcome and overall are n/a; the run's
+averages cover the measured trials and say how many, e.g. `(2 of 3 measured)`.
+Runs keep the evaluator they were created with; to
 re-score an older run, copy the new `model_eval/` into its `task/` folder and
 run `uplift rescore jobs/<run> --models`.
 Use `harbor view jobs/` to browse trials and agent conversations.

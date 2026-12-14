@@ -344,3 +344,20 @@ def test_unmeasurable_model_leaves_the_outcome_unmeasured_with_the_reason():
     s = scoring.outcome(_trial_with({"gates": {"job_generated": 1, "simulation_completed": 1}, "parts": {}}), na, True, _train_spec())
     assert s.outcome is None
     assert "model not measurable" in s.outcome_reason
+
+
+def test_arm_means_cover_measured_trials_and_say_how_many():
+    from skill_uplift.report import graded_means, measured_mean
+
+    def ts(trial, arm, outcome):
+        return scoring.TrialScore(trial=trial, arm=arm, outcome=outcome, overall=outcome, skill_quality=1.0,
+                                  process={"commands": 1, "retries": 0})
+
+    trials = [ts("a", "with_skills", 0.8), ts("b", "with_skills", 1.0), ts("c", "with_skills", None),
+              ts("d", "baseline", None)]
+    m = graded_means({"trials": trials})
+    assert m[("with_skills", "outcome")] == 0.9 and m[("with_skills", "outcome_measured")] == 2
+    assert measured_mean(m, "with_skills", "outcome", 3) == "0.90 (2 of 3 measured)"
+    assert measured_mean(m, "with_skills", "skill_quality", 3) == "1.00"
+    # No measured trial: the arm stays n/a.
+    assert m[("baseline", "outcome")] is None and measured_mean(m, "baseline", "outcome", 1) == "n/a"
