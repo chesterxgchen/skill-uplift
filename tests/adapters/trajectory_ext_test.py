@@ -780,7 +780,33 @@ def test_a_patch_beside_a_direct_command_is_not_read_as_a_mapped_batch():
 
     script = ('const patch = ["*** Begin Patch", "*** End Patch"].join("\\n"); await tools.apply_patch(patch);\n'
               'text(await tools.exec_command({cmd:"python -B generate_job.py"}))')
-    assert _code_mode_calls(script) == [("exec_command", {"cmd": "python -B generate_job.py"})]
+    assert _code_mode_calls(script) == [("apply_patch", {}), ("exec_command", {"cmd": "python -B generate_job.py"})]
+
+
+def test_a_patch_in_a_script_counts_as_a_write_and_takes_no_command_result():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+    from skill_uplift.why import tool_phase
+
+    script = ('text(await tools.exec_command({cmd:"cat train.py"}));\n'
+              'await tools.apply_patch("*** Begin Patch\\n*** End Patch");\n'
+              'text(await tools.exec_command({cmd:"python job.py"}))')
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c", "content":
+                'Script ran\nOutput:\n{"exit_code": 0, "output": "src"}\n{"exit_code": 1, "output": "sim failed"}'}]}}
+    out = _expand_code_mode(step)
+    assert [c["function_name"] for c in out["tool_calls"]] == ["exec_command", "apply_patch", "exec_command"]
+    assert [r["source_call_id"] for r in out["observation"]["results"]] == ["c#0", "c#2"]
+    assert out["extra"]["tool_call_details"]["c#2"]["metadata"]["exit_code"] == 1
+    assert tool_phase("apply_patch", {}) == "write"
+
+
+def test_a_patch_only_script_becomes_a_write():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec",
+                            "arguments": {"input": 'await tools.apply_patch("*** Begin Patch")'}}],
+            "observation": {"results": [{"source_call_id": "c", "content": "Script ran"}]}}
+    assert [c["function_name"] for c in _expand_code_mode(step)["tool_calls"]] == ["apply_patch"]
 
 
 def test_batch_results_are_not_assigned_when_some_are_missing():
