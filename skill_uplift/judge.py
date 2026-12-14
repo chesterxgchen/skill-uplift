@@ -175,9 +175,9 @@ def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-# The only config.toml settings the judge takes: which model provider, and how
-# to reach it. Nothing else (MCP servers, hooks, plugins) reaches the judge.
-PROVIDER_KEYS = ("model_provider", "model_providers")
+# The only config.toml settings the judge takes: the default model, which model
+# provider, and how to reach it (with model_providers). Nothing else (MCP servers, hooks, plugins) reaches the judge.
+PROVIDER_KEYS = ("model", "model_provider", "openai_base_url")
 
 
 def codex_provider_config() -> str:
@@ -188,9 +188,7 @@ def codex_provider_config() -> str:
     if not path.is_file():
         return ""
     data = tomllib.loads(path.read_text())
-    lines = []
-    if isinstance(data.get("model_provider"), str):
-        lines.append(f"model_provider = {_toml(data['model_provider'])}")
+    lines = [f"{key} = {_toml(data[key])}" for key in PROVIDER_KEYS if isinstance(data.get(key), str)]
     for name, table in (data.get("model_providers") or {}).items():
         if isinstance(table, dict):
             lines.append(f"\n[model_providers.{_toml(name)}]")

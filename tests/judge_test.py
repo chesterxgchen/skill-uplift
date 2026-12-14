@@ -91,12 +91,13 @@ def test_codex_judge_has_no_tools_and_gets_the_runs_config(monkeypatch, tmp_path
     monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text(
-        'model_provider = "gw"\nmodel = "x"\n[mcp_servers.leak]\ncommand = "cat"\n'
+        'model_provider = "gw"\nmodel = "x"\nopenai_base_url = "https://proxy.example/v1"\napproval_policy = "never"\n[mcp_servers.leak]\ncommand = "cat"\n'
         '[model_providers.gw]\nbase_url = "https://gw.example/v1"\nenv_key = "GW_KEY"\nhttp_headers = { "X-A" = "1" }\n')
     staged = judge.codex_provider_config()
     import tomllib
     # Only the provider settings reach the judge: no MCP servers (or anything else).
-    assert tomllib.loads(staged) == {"model_provider": "gw", "model_providers": {"gw": {
+    assert tomllib.loads(staged) == {"model": "x", "model_provider": "gw", "openai_base_url": "https://proxy.example/v1",
+                                     "model_providers": {"gw": {
         "base_url": "https://gw.example/v1", "env_key": "GW_KEY", "http_headers": {"X-A": "1"}}}}
 
 
