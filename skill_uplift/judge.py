@@ -24,12 +24,13 @@ diagnostics investigator container with every tool turned off (NO_TOOLS), so
 it cannot read the copy of the sign-in it gets, and with the same credentials
 and endpoint as a `--agent codex` run: a copy of the sign-in
 (CODEX_AUTH_JSON_PATH, else ~/.codex/auth.json) when there is one, else
-OPENAI_API_KEY; config.toml and OPENAI_BASE_URL.
+OPENAI_API_KEY; OPENAI_BASE_URL and only the provider settings of config.toml.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import signal
@@ -174,11 +175,42 @@ def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
-def codex_home_files() -> dict[str, Path]:
-    """What a `--agent codex` run gives its container: the sign-in and config.toml
-    (its model provider and endpoint), when present."""
-    files = {"auth.json": codex_auth_json(), "config.toml": _codex_home() / "config.toml"}
-    return {name: path for name, path in files.items() if path and path.is_file()}
+# The only config.toml settings the judge takes: which model provider, and how
+# to reach it. Nothing else (MCP servers, hooks, plugins) reaches the judge.
+PROVIDER_KEYS = ("model_provider", "model_providers")
+
+
+def codex_provider_config() -> str:
+    """The run's provider settings from config.toml, as TOML; "" when none."""
+    import tomllib
+
+    path = _codex_home() / "config.toml"
+    if not path.is_file():
+        return ""
+    data = tomllib.loads(path.read_text())
+    lines = []
+    if isinstance(data.get("model_provider"), str):
+        lines.append(f"model_provider = {_toml(data['model_provider'])}")
+    for name, table in (data.get("model_providers") or {}).items():
+        if isinstance(table, dict):
+            lines.append(f"\n[model_providers.{_toml(name)}]")
+            lines += [f"{_toml(k)} = {_toml(v)}" for k, v in table.items()]
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def _toml(value) -> str:
+    """A TOML value (or quoted key) for the plain types provider settings use."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_toml(k)} = {_toml(v)}" for k, v in value.items()) + "}"
+    raise JudgeError(f"config.toml: unsupported provider setting {value!r}")
 
 
 def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
@@ -198,16 +230,24 @@ def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str
         "-v", f"{empty}:{rca._CONTAINER_EVIDENCE_DIR}:ro", "-w", rca._CONTAINER_EVIDENCE_DIR,
         "--env", f"{adapter.agent_home_env}={adapter.container_home}",
     ]
-    files = codex_home_files()
-    if "auth.json" not in files and not os.environ.get("OPENAI_API_KEY"):
+    auth = codex_auth_json()
+    if auth is None and not os.environ.get("OPENAI_API_KEY"):
         raise JudgeError("no Codex credentials: sign in once with `codex login`, or set OPENAI_API_KEY")
     home = Path(tempfile.mkdtemp(prefix="skill-uplift-judge-home-", dir=empty.parent))
     try:
-        # Copies, as the agent run uploads them (Codex may refresh the sign-in in place),
-        # staged inside the cleanup: a failed copy leaves nothing behind.
-        for target, source in files.items():
-            shutil.copy2(source, home / target)
-        args += ["-v", f"{home}:{adapter.container_home}"]
+        # A copy of the sign-in, as the agent run uploads one (Codex may refresh it
+        # in place), and only the provider settings of config.toml; staged inside
+        # the cleanup, so a failed step leaves nothing behind.
+        if auth:
+            shutil.copy2(auth, home / "auth.json")
+        provider = codex_provider_config()
+        if provider:
+            (home / "config.toml").write_text(provider)
+        # As the invoking user, so the private (0700) staged folder stays readable
+        # inside on native Linux; HOME there too, as the image's home is not theirs.
+        if hasattr(os, "getuid"):
+            args += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        args += ["-v", f"{home}:{adapter.container_home}", "--env", f"HOME={adapter.container_home}"]
         # The run's endpoint as well as its key, as Harbor passes them to the agent.
         for key in (*adapter.passthrough_env_names(), "OPENAI_BASE_URL"):
             args += ["--env", key]
