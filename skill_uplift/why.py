@@ -170,6 +170,7 @@ def trial_breakdown(record: Path) -> dict | None:
     text = path.read_text(errors="replace")
     run = {"agent_events_text": text}
     results = {e["id"]: e for e in agent_command_events(run)}
+    errored = _errored_tools(text)
     counted = {e.get("id") for e in _logic.command_failure_events(run)}
     actions: list[dict] = []
     pending = {"new": 0, "cached": 0, "output": 0}
@@ -204,7 +205,12 @@ def trial_breakdown(record: Path) -> dict | None:
                 if phase is None and actions:
                     phase = actions[-1]["phase"]
                 act = {"t": stamp, "command": str(block.get("name") or ""), "output": "", "is_command": False,
-                       "job": False, "failed": False, "job_failed": False, "phase": phase or "other"}
+                       "job": False, "failed": str(block.get("id") or "") in errored, "job_failed": False,
+                       "phase": phase or "other",
+                       # A Read of skills/x/SKILL.md, or the Skill tool's skill name, for skills_opened.
+                       "skill_text": " ".join(str(v) for v in tool_input.values() if isinstance(v, str))
+                       + (f" /{tool_input.get('skill')}/SKILL.md" if str(block.get("name")).lower() == "skill"
+                          and tool_input.get("skill") else "")}
             act["tokens"], pending = pending, {"new": 0, "cached": 0, "output": 0}
             actions.append(act)
     _mark_retries(actions)
@@ -213,7 +219,54 @@ def trial_breakdown(record: Path) -> dict | None:
             "skill_text_tokens": _skill_text(actions),
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
-            "skill_reads": sum(a["phase"] == "read skills" for a in actions)}
+            "skill_reads": sum(a["phase"] == "read skills" for a in actions),
+            "skills_opened": _skills_opened(actions)}
+
+
+_SKILL_FILE = re.compile(r"([A-Za-z0-9_.-]+)/SKILL\.md\b")
+# Commands that print a file's text; a listing (ls, find, rg --files) or a search is not a read.
+_READERS = {"cat", "sed", "head", "tail", "less", "more", "bat", "nl", "awk"}
+_READ_TOOLS = {"read", "view", "skill"}
+
+
+def _skills_opened(actions: list[dict]) -> list[str]:
+    """Skills whose SKILL.md the agent read, in first-read order."""
+    seen: list[str] = []
+    for a in actions:
+        if a["is_command"]:
+            texts = [seg for seg in re.split(r"[;&|\n]+", a["command"]) if _reads(seg)]
+        elif a["command"].lower() in _READ_TOOLS and not a.get("failed"):  # a failed Read read nothing
+            texts = [a.get("skill_text") or ""]
+        else:
+            texts = []
+        output = a.get("output") or ""
+        for text in texts:
+            for name in _SKILL_FILE.findall(text):
+                # A read that failed (the file was not there) read nothing.
+                missing = re.search(re.escape(name) + r"/SKILL\.md['\"]?: No such file", output)
+                if name not in seen and not missing and not (a.get("failed") and len(texts) == 1):
+                    seen.append(name)
+    return seen
+
+
+def _errored_tools(text: str) -> set[str]:
+    """Ids of non-shell tool calls whose result is an error (e.g. a Read of a missing file)."""
+    from skill_uplift.analysis.harness.reports._events import _event_payloads, message_content_items
+
+    found = set()
+    for payload in _event_payloads(text):
+        for item in message_content_items(payload):
+            if item.get("type") != "tool_result":
+                continue
+            # The structured flag only: a skill's own text may well say "does not exist".
+            if item.get("is_error"):
+                found.add(str(item.get("tool_use_id") or ""))
+    return found
+
+
+def _reads(segment: str) -> bool:
+    words = [w for w in segment.split() if "=" not in w.split("/")[0]]  # skip VAR=value prefixes
+    return bool(words) and words[0].rsplit("/", 1)[-1] in _READERS
 
 
 def _mark_retries(actions: list[dict]) -> None:
@@ -430,7 +483,9 @@ def analyze(run_dir: Path) -> dict | None:
                                                          if f in t["missing_skill_files"]),
                                         "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
-            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"]} for t in ts] for arm, ts in trials.items()}}
+            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"]}
+                             for t in ts]
+                       for arm, ts in trials.items()}}
     data["why"] = explain(data)
     data["suggestions"] = suggest(data, run_dir)
     return data

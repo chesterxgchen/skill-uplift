@@ -79,6 +79,8 @@ def main() -> None:
     s.add_argument("--commit", help="Only runs whose SDK commit starts with this (e.g. 8587f97)")
     s.add_argument("--agent", help="Only runs by this agent (e.g. codex)")
     s.add_argument("--out", type=Path, help="Also write the table to this file")
+    s.add_argument("--issues-from", type=Path, help="The summary whose judge merge to reuse (default: --out); "
+                                                    "for a rebuild of a sweep written elsewhere")
     me = sub.add_parser(
         "evaluate-models",
         help="Model quality on the host, in a clean container from the task image (RUN_DIR/model_quality.json)",
@@ -116,6 +118,12 @@ def main() -> None:
 
     judge_options(cr, "the task prompt and every trial's code")
     cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
+    mi = sub.add_parser("merge-issues", help="The judge merges the runs' suggested fixes into the summary's "
+                                             "issues (<summary>.issues.json), then rewrites the summary")
+    mi.add_argument("run_dirs", nargs="+", type=Path)
+    mi.add_argument("--out", type=Path, required=True, help="The summary file (the merge is saved beside it, "
+                                                             "as <summary>.issues.json)")
+    judge_options(mi, "every run's suggested fixes")
     sf = sub.add_parser("suggest-fixes", help="The judge's suggested fixes for the Why (RUN_DIR/why_judge.json), then report.md")
     sf.add_argument("run_dir", type=Path)
     judge_options(sf, "why.json, the task prompt and the run's skills")
@@ -183,14 +191,18 @@ def main() -> None:
 
         runs = args.run_dirs or summary.find_runs(args.jobs_dir, commit=args.commit, agent=args.agent)
         tasks = summary.collect(runs)
-        text = summary.render(runs, tasks, args.out.parent if args.out else None)
+        from skill_uplift import issues
+
+        source = args.issues_from or args.out
+        merged = issues.merge_file(source) if source else None
+        text = summary.render(runs, tasks, args.out.parent if args.out else None, merged)
         if args.out:
             args.out.write_text(text)
             if tasks:
                 from skill_uplift.summary_html import render_html
 
                 page = args.out.with_suffix(".html")
-                page.write_text(render_html(tasks, page.parent.resolve()))
+                page.write_text(render_html(tasks, page.parent.resolve(), merged))
                 args.out.with_suffix(".json").write_text(summary.to_json(tasks))
                 # The terminal gets the headline; the details are in the files.
                 print(summary.console(tasks))
@@ -225,6 +237,20 @@ def main() -> None:
         from skill_uplift.code_review import review_run
 
         print(f"Code review: {review_run(args.run_dir, reviewer=args.judge, seed=args.seed, model=args.judge_model)}")
+    elif args.command == "merge-issues":
+        from skill_uplift import issues, summary
+
+        tasks = summary.collect(args.run_dirs)
+        merged = issues.merge_file(args.out)
+        done = issues.merge(tasks, merged, args.judge, args.judge_model)
+        args.out.write_text(summary.render(args.run_dirs, tasks, args.out.parent, merged))
+        if tasks:
+            from skill_uplift.summary_html import render_html
+
+            page = args.out.with_suffix(".html")
+            page.write_text(render_html(tasks, page.parent.resolve(), merged))
+        print(f"Issues: merged by the judge into {done}; refreshed {args.out}" if done
+              else "Issues: no suggested fixes to merge")
     elif args.command == "suggest-fixes":
         from skill_uplift import why_judge
 
