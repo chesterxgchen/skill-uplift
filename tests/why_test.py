@@ -405,3 +405,17 @@ def test_a_loop_error_takes_the_detail_its_later_commands_printed():
     assert "task_script_args.#8" in detailed and "<pad>" in detailed
     # A later line about another exception is not taken.
     assert "KeyError" not in _last_error_line(failing, ["KeyError: 'site_weights' and much more text here"])
+
+
+def test_the_report_shows_the_whole_recovered_error_excerpt(tmp_path):
+    detail = ("ConfigError: Error processing 'site-2/config/config_fed_client.json' in element "
+              "'{\"<pad>\":0,\"<unk>\":1}' path: 'executors.#1.executor.args.task_script_args.#8'")
+    fail = ("python -u job.py", 1, "Traceback\nAlso reported  ConfigError: bad parameterized")
+    log = ("grep -r ConfigError /tmp/run/log.txt", 0, detail)
+    for t in ("a", "b"):
+        _record(tmp_path, "without_skills", t, [EXPLORE, ("python -u job.py", 0, "ok")])
+        _record(tmp_path, "with_skills", t, [SKILL_READ, fail, log, ("python -u job.py", 0, "ok")])
+    data = why.analyze(tmp_path)
+    assert data["loops"]["with_skills"][0]["error"] == detail  # from the log read after the failure
+    text = "\n".join(why.markdown(data))
+    assert "config_fed_client.json" in text and "task_script_args.#8" in text  # not cut in the report
