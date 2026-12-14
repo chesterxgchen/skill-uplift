@@ -70,6 +70,14 @@ repeat on every SDK revision, agent, and model.
 - When a user reports the agent struggled: reproduce their prompt and project
   with and without skills.
 
+**skill-uplift and SkillEvaluator.** [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator)
+checks the skill itself and whether the agent follows it, broadly and mostly
+with a model; skill-uplift executes what the agent built and measures the
+difference the skill makes. They complement each other: skill-uplift runs
+SkillEvaluator's static checks before every run, and its findings become
+SkillEvaluator assertions. See
+[responsibilities](docs/design.md#responsibilities).
+
 ## How it works
 
 **One task** (`uplift run`):

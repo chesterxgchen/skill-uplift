@@ -119,8 +119,27 @@ different runner changes one module.
 
 ## How this differs from SkillEvaluator
 
-Both run a coding agent with and without a skill. They differ in what they
-accept as evidence, and so in the question they answer.
+**In one line:** SkillEvaluator asks *is the skill well written and does the
+agent follow it?*; skill-uplift asks *does the user end up with a working
+result because of the skill?* SkillEvaluator judges the skill and the agent's
+behavior; skill-uplift executes the result and measures the difference the
+skill makes.
+
+### Responsibilities
+
+| Responsibility | SkillEvaluator | skill-uplift |
+|---|---|---|
+| Static checks on the skill files (security, secrets, PII, license, schema, quality score) | **Owns** (Tier-1) | Runs SkillEvaluator Tier-1 as a gate before every run and reports it; never re-implements or scores it |
+| Agent behavior against the skill's intent (loading, workflow, safety, advice-only answers) | **Owns** (Tier-2/3, `evals.json`, model-graded) | Not covered |
+| Many cases per skill, one attempt each | **Owns** | Not covered |
+| Does the result run and is it correct on a real project (job built, simulation finished, deployed config, model quality) | Judged from the transcript | **Owns**: deterministic checks on the container's final state |
+| The skill's effect: with skills against without, same image, SDK, prompt and agent | Not measured | **Owns**: two arms, several attempts each |
+| Cost of the skill: time, tokens, commands, retries | Partly (efficiency signal) | **Owns**: measured per trial and per arm |
+| The SDK under the skill (routing, recipe defaults, runtime errors) | Judged through the transcript | **Owns**: built from the revision under test and executed |
+| Why an arm did worse, and where to fix it (skill, SDK, harness) | Not covered | **Owns**: phase breakdown, recovery loops, Issues across a sweep |
+| Turning a found failure into a lasting regression check | **Owns** (an assertion in `evals.json`) | Reports the failure as text; never edits skills or evals |
+
+### How they differ
 
 | | SkillEvaluator | skill-uplift |
 |---|---|---|
@@ -140,17 +159,29 @@ Examples from the Hugging Face tasks:
   config proved it selects the lowest-WER model, which exposed a stale rule in
   the skill that an assertion-based eval had encoded as the expected answer.
 
-**Division of work.** SkillEvaluator is the broad gate on skill changes;
-skill-uplift runs targeted end-to-end checks where execution matters
-(conversions, routing, recipe defaults). Findings flow one way as text: an
-outcome failure found here becomes an assertion in the skill's `evals.json`,
-so the broad gate keeps guarding it. skill-uplift does not map SkillEvaluator's scores onto its own
-dimensions or average them in; it runs only Tier-1 (below). New tasks
-are chosen for what only execution reveals, not copied from `evals.json`.
-(That the broad gate runs publicly is not true today, so skill-uplift runs
-Tier-1 itself; see [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run).)
+### How they work together
 
-**The model judge** (`--judge`) runs in its own context, even when it is the
+1. **SkillEvaluator is the broad gate on skill changes**; skill-uplift runs
+   targeted end-to-end checks where execution matters (conversions, routing,
+   recipe defaults). Use SkillEvaluator on every skill change; use
+   skill-uplift before merging a skill change that affects what the agent
+   builds, before a release, and when agents or models change.
+2. **skill-uplift runs SkillEvaluator Tier-1 itself**, before the trials, and
+   reports its verdicts beside the results (see
+   [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)). The
+   broad gate does not run publicly today, so this keeps it in view. Gates warn;
+   they never change skill-uplift's scores, and skill-uplift does not map
+   SkillEvaluator's scores onto its own dimensions or average them in.
+3. **Findings flow one way, as text.** An outcome failure found here becomes
+   an assertion in the skill's `evals.json`, so the broad gate keeps guarding
+   it. A SkillEvaluator false positive found here (for example a reference it
+   cannot resolve) is reported upstream, never suppressed in the harness.
+4. **No overlap in tasks.** New skill-uplift tasks are chosen for what only
+   execution reveals, not copied from `evals.json`.
+
+### The model judge stays subordinate to execution
+
+The model judge (`--judge`) runs in its own context, even when it is the
 same agent as `--agent`: a fresh session with no tools, MCP servers, host
 settings or saved session, from an empty folder, seeing only the task prompt
 and the trials' code, never their conversations. It stays subordinate to execution: it grades
