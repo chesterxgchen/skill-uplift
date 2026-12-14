@@ -274,7 +274,11 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
         "| Tokens (baseline) | Tokens (skills) | Token change | Cost change | Source modified (baseline) | Source modified (skills) | Failures | Run |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
         *rows,
+        "",
     ]
+    from skill_uplift import issues as found_issues
+
+    lines += found_issues.markdown(found_issues.collect(tasks, out_dir), out_dir, {t["run"]: t["run_dir"] for t in tasks})
     if token_flags:
         lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
     if gaps:

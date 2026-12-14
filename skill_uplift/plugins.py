@@ -27,6 +27,9 @@ class ReportPlugin:
     score_labels: dict[str, str] = field(default_factory=dict)
     describe_trial: Callable[[dict], str] = lambda checks: ""
     graded_spec: Callable[[str, dict], dict | None] = lambda template, checks: None
+    # Groups of skills that are alternatives for one task (e.g. one converter per
+    # framework): opening one before the one the agent used is a routing detour.
+    alternative_skills: tuple[frozenset[str], ...] = ()
 
     def label(self, score: str) -> str:
         return self.score_labels.get(score) or score.replace("_", " ").capitalize()
@@ -49,4 +52,5 @@ def load_plugin(sdk: str | None) -> ReportPlugin:
         score_labels={**GENERIC.score_labels, **getattr(module, "SCORE_LABELS", {})},
         describe_trial=getattr(module, "describe_trial", GENERIC.describe_trial),
         graded_spec=getattr(module, "graded_spec", GENERIC.graded_spec),
+        alternative_skills=tuple(frozenset(g) for g in getattr(module, "ALTERNATIVE_SKILLS", ())),
     )

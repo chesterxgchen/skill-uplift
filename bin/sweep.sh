@@ -249,6 +249,18 @@ fi
 write_sweep_json
 summary_ok=1
 (cd "$ROOT" && uv run --quiet python -m skill_uplift summary "${new_runs[@]}" --out "$OUT") || summary_ok=0
+# The judge merges the runs' suggested fixes into the summary's Issues (the same
+# judge as the runs); a failure keeps the per-run suggestions listed.
+JUDGE=auto JUDGE_MODEL=()
+for ((i = 0; i < ${#run_args[@]}; i += 2)); do
+  [[ "${run_args[i]}" == "--judge" ]] && JUDGE="${run_args[i+1]}"
+  [[ "${run_args[i]}" == "--judge-model" ]] && JUDGE_MODEL=(--judge-model "${run_args[i+1]}")
+done
+if [[ $summary_ok -eq 1 && "$JUDGE" != "none" && "$AGENT" != "nop" && "$AGENT" != "oracle" ]]; then
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift merge-issues "${new_runs[@]}" --out "$OUT" \
+     --judge "$JUDGE" "${JUDGE_MODEL[@]+"${JUDGE_MODEL[@]}"}") \
+    || echo "warning: the judge could not merge the issues; the summary lists each run's suggested fixes" >&2
+fi
 echo "Summary: $OUT and ${OUT%.*}.html (total elapsed $(elapsed)); sweep folder: ${SWEEP#"$ROOT"/}"
 # Results that exist are always written; the exit status still says whether
 # every task finished (xargs ran the rest after any failure).
