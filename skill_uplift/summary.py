@@ -8,6 +8,7 @@ a skill change can be judged across tasks at once.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from skill_uplift import skill_gates, why
@@ -69,6 +70,46 @@ def _part_mean(graded: dict, arm: str, name: str) -> float | None:
     return sum(values) / len(values) if values and None not in values else None
 
 
+DETERMINISTIC = "deterministic metrics"
+
+
+def _recorded(path: Path, key: str) -> str | None:
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text()).get(key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return str(value) if value else None
+
+
+def judges_of(run_dir: Path, graded: dict | None = None) -> dict:
+    """Who scored the run's code quality, from each trial's recorded source (the
+    judge, or deterministic metrics when a review was missing or incomplete),
+    and who wrote its suggested fixes (None: rule-based only)."""
+    from skill_uplift import why_judge
+    from skill_uplift.scoring import CODE_REVIEW_FILE
+
+    reviewer = _recorded(run_dir / CODE_REVIEW_FILE, "reviewer") or "agent review"
+    names = {"agent review": reviewer, "metrics": DETERMINISTIC}
+    sources = {(s.overall_parts.get("code_quality") or {}).get("source") for s in (graded or {}).get("trials", [])}
+    scorers = sorted(names[x] for x in sources if x in names)
+    return {"code_quality": scorers, "fixes": (why_judge.load(run_dir) or {}).get("judge")}  # only while current, as report.md
+
+
+def judge_note(tasks: list[dict]) -> str:
+    """Who scored code quality, warning when trials were scored differently; and who wrote the fixes."""
+    scorers = sorted({c for t in tasks for c in (t.get("judges") or {}).get("code_quality") or []})
+    if not scorers:
+        text = "Code quality: not scored."
+    elif len(scorers) == 1:
+        text = f"Code quality: {scorers[0]}."
+    else:
+        text = f"Code quality scored differently across trials ({'; '.join(scorers)}): not on one scale."
+    fixers = sorted({f for t in tasks if (f := (t.get("judges") or {}).get("fixes"))})
+    return text + (f" Suggested fixes: {'; '.join(fixers)}." if fixers else " Suggested fixes: rule-based only.")
+
+
 def collect(run_dirs: list[Path]) -> list[dict]:
     """Per task: everything the markdown and HTML summaries show."""
     tasks = []
@@ -108,6 +149,8 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 # SkillEvaluator Tier-1 on the run's skills (None when not run).
                 "gates": skill_gates.load(run_dir),
                 "why": why.load(run_dir),
+                # Who judged the code review and the suggested fixes (None: no judge ran).
+                "judges": judges_of(run_dir, graded),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
                 "gaps": [
                     f"{plugin.label(k)} {_rate(skill, k)}"
@@ -149,7 +192,19 @@ def to_json(tasks: list[dict]) -> str:
     return json.dumps({"tasks": tasks}, indent=2, default=str) + "\n"
 
 
-def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
+def _run_links(t: dict, out_dir: Path | None) -> str:
+    """The run name, linked to its report and full report where they exist (agents read this file)."""
+    run_dir = t.get("run_dir")
+    if run_dir is None:
+        return t["run"]
+    base = (out_dir or Path.cwd()).resolve()
+    links = [f"[{text}](<{os.path.relpath(Path(run_dir).resolve() / rel, base)}>)"
+             for rel, text in (("report.md", "report"), ("bench/metrics_report.html", "full report"))
+             if (Path(run_dir) / rel).is_file()]
+    return f"{t['run']} " + " · ".join(links) if links else t["run"]
+
+
+def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path | None = None) -> str:
     tasks = collect(run_dirs) if tasks is None else tasks
     rows, gaps, token_flags = [], [], []
     commits = {t["commit"] for t in tasks}
@@ -173,7 +228,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
             f"| {_fmt(b['tokens'], 'int')} | {_fmt(k['tokens'], 'int')} | {_change_pct(b['tokens'], k['tokens'])} "
             f"| {_delta(b['cost'], k['cost'], 'usd')} "
             f"| {b['source_modified']}/{b['trials']} | {k['source_modified']}/{k['trials']} "
-            f"| {b['failures'] + k['failures']} | {t['run']} |"
+            f"| {b['failures'] + k['failures']} | {_run_links(t, out_dir)} |"
         )
         if t["gaps"]:
             gaps.append(f"- **{task}**: " + "; ".join(t["gaps"]))
@@ -190,6 +245,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         "- Efficiency: average agent time, commands, retries (a job run after the first, or a failed non-job command) and tokens (input plus output) per trial, and the with-skills change in tokens and cost. Skills that need more tokens than the baseline are flagged below.",
         "- Source modified: trials that edited the user's project. It never changes the outcome; it costs the small source-unmodified part of overall.",
         "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
+        f"- {judge_note(tasks)}",
         "",
         "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Outcome (baseline) | Outcome (skills) "
         "| Skill quality (baseline) | Skill quality (skills) "

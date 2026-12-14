@@ -785,15 +785,15 @@ def markdown_report(
 _HTML_CSS = """
 /* Same palette, type and hero as the sweep summary (skill_uplift/summary_html.py). */
 :root { --bg:#f3f1ec; --card:#fffdf9; --fg:#1b1d22; --muted:#5f6470; --faint:#9096a0; --line:#e3ded4;
-  --head:#efebe3; --zebra:#faf8f3; --chip:#ece7dd; --base:#a39e94; --skill:#1f6feb; --accent:#1f6feb; --purple:#7a5bd1;
+  --head:#efebe3; --zebra:#faf8f3; --chip:#ece7dd; --base:#c46a12; --skill:#1f6feb; --accent:#1f6feb; --purple:#7a5bd1; --ph-setup:#00917f; --ph-post:#c2477f;
   --good:#127a46; --good-bg:#dff2e6; --bad:#b4321f; --bad-bg:#fae3de; --warn:#a15c00; --warn-bg:#fdf1dc; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
-  --head:#1b1f27; --zebra:#181c23; --chip:#20242c; --base:#757a84; --skill:#5b9bff; --accent:#5b9bff; --purple:#a58cf0;
+  --head:#1b1f27; --zebra:#181c23; --chip:#20242c; --base:#c97a22; --skill:#5b9bff; --accent:#5b9bff; --purple:#9a7fe8; --ph-setup:#2aa596; --ph-post:#d8689a;
   --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410; color-scheme:dark } }
 :root[data-theme="dark"] {
   --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
-  --head:#1b1f27; --zebra:#181c23; --chip:#20242c; --base:#757a84; --skill:#5b9bff; --accent:#5b9bff; --purple:#a58cf0;
+  --head:#1b1f27; --zebra:#181c23; --chip:#20242c; --base:#c97a22; --skill:#5b9bff; --accent:#5b9bff; --purple:#9a7fe8; --ph-setup:#2aa596; --ph-post:#d8689a;
   --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410; color-scheme:dark }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--fg);
@@ -896,9 +896,9 @@ table.trials td:nth-child(2) code { white-space:nowrap; overflow-wrap:normal; }
 """
 
 _PHASE_COLORS = {
-    "setup_elapsed_seconds": "var(--base)",
+    "setup_elapsed_seconds": "var(--ph-setup)",
     "agent_elapsed_seconds": "var(--skill)",
-    "post_process_elapsed_seconds": "var(--warn)",
+    "post_process_elapsed_seconds": "var(--ph-post)",
     "report_elapsed_seconds": "var(--purple)",
 }
 

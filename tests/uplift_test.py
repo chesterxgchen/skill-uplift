@@ -124,13 +124,20 @@ def test_rescore_reports_a_partial_rebuild_with_its_own_status(tmp_path):
     assert done.returncode == 3 and "full report was not" in done.stderr
 
 
-def test_report_forwards_judge_for_one_run_only(tmp_path):
+def test_report_never_calls_a_model_and_points_to_rescore(tmp_path):
+    (tmp_path / "run").mkdir()
+    done = _uplift("report", "run", "--judge", "claude", cwd=tmp_path)
+    assert done.returncode == 2 and "uplift rescore RUN --fixes" in done.stderr
+
+
+def test_rescore_runs_fixes_after_the_report_with_the_chosen_judge(tmp_path):
     fake = _fake_uv(tmp_path)
     (tmp_path / "run").mkdir()
-    done = subprocess.run([str(UPLIFT), "report", "run", "--judge", "claude"], cwd=tmp_path, env=fake["env"],
-                          capture_output=True, text=True, timeout=30)
+    done = subprocess.run([str(UPLIFT), "rescore", "run", "--code-review", "--fixes", "--judge", "codex",
+                           "--judge-model", "gpt-x"], cwd=tmp_path, env=fake["env"], capture_output=True, text=True,
+                          timeout=30)
     assert done.returncode == 0, done.stderr
-    assert f"report {tmp_path.resolve() / 'run'} --judge claude" in fake["log"].read_text()
-    (tmp_path / "other").mkdir()
-    done = _uplift("report", "run", "other", "--out", "s.md", "--judge", "claude", cwd=tmp_path)
-    assert done.returncode == 2 and "--judge is for one RUN folder" in done.stderr
+    calls = fake["log"].read_text().splitlines()
+    steps = [next(w for w in ("review-code", "report", "suggest-fixes") if f" {w} " in f" {c} ") for c in calls]
+    assert steps == ["review-code", "report", "suggest-fixes"]
+    assert all("--judge codex --judge-model gpt-x" in c for c in (calls[0], calls[2]))

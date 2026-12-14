@@ -1,7 +1,8 @@
 """Model-written suggested fixes for the Why (docs/design.md, "Why an arm differs").
 
-Optional, with `report --judge claude`. A judge model, in its own sandboxed
-session (code_review's fixed reviewer command: no tools, no host settings),
+Run by `uplift run`/`sweep` with the run's judge (default auto: the run's own agent), or again
+with `uplift rescore RUN --fixes`. The judge (skill_uplift/judge.py: no tools,
+sandboxed),
 reads the run's why.json, the task prompt and the run's skills, and proposes
 at most four fixes under SkillEvaluator's Tier-3 rules. The result,
 RUN_DIR/why_judge.json, is tied to the why.json it read and shown in report.md
@@ -14,8 +15,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import subprocess
-import tempfile
 from pathlib import Path
 
 from skill_uplift import why
@@ -133,25 +132,29 @@ def build_prompt(why_text: str, task: str, skills: str) -> str:
                   lambda m: values[m.group(1)] if m.group(1) else m.group(0)[0], PROMPT)
 
 
-def judge(run_dir: Path, judge_name: str) -> Path | None:
-    """Ask the judge for suggestions on the run's current why.json; None when there is no breakdown."""
-    from skill_uplift.code_review import REVIEWERS, _task_prompt, parse_reply
+def judge(run_dir: Path, judge_name: str = "auto", model: str | None = None) -> Path | None:
+    """Rebuild why.json, then ask the judge for suggestions on it; None when there is no breakdown."""
+    from skill_uplift import judge as judges
+    from skill_uplift.code_review import _task_prompt, parse_reply
     from skill_uplift.runlock import run_lock, write_report_file
 
+    # Rebuild first: never send the judge a breakdown older than the records.
+    # A failed rebuild raises, so no request is made.
+    if why.write(run_dir) is None:
+        return None
     data, stamp = why.load(run_dir), _fingerprint(run_dir)
     if data is None or stamp is None:
         return None
     brief = {k: v for k, v in data.items() if k != "trials"}  # per-trial phases add length, not evidence
     prompt = build_prompt(json.dumps(brief, indent=1)[:60_000], _task_prompt(run_dir), _skills_text(run_dir, data))
-    command = REVIEWERS[judge_name]
-    with tempfile.TemporaryDirectory(prefix="skill-uplift-why-") as empty:
-        done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=1800, cwd=empty)
-    if done.returncode != 0:
-        detail = (done.stderr.strip() or done.stdout.strip())[-2000:]
-        raise SystemExit(f"Judge {judge_name} failed ({done.returncode}): {detail}")
-    suggestions = validate(parse_reply(done.stdout), [s["title"] for s in data.get("suggestions") or []])
-    result = {"schema": SCHEMA, "judge": f"{judge_name} ({' '.join(command[:4])})", "based_on": stamp,
-              "suggestions": suggestions}
+    try:
+        judge_name, model = judges.resolve(judge_name, run_dir, model)
+        reply = judges.ask(judge_name, prompt, model)
+    except judges.JudgeError as error:
+        raise SystemExit(f"Judge {judge_name} failed: {error}") from error
+    suggestions = validate(parse_reply(reply), [s["title"] for s in data.get("suggestions") or []])
+    result = {"schema": SCHEMA, "judge": judges.label(judge_name, model),
+              "judge_info": judges.describe(judge_name, model), "based_on": stamp, "suggestions": suggestions}
     out = run_dir / RESULT_FILE
     with run_lock(run_dir, "writing the judge's suggested fixes"):
         write_report_file(out, json.dumps(result, indent=2) + "\n")
