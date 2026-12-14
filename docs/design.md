@@ -790,6 +790,53 @@ merged across runs and ordered by impact.
   issues; each names where the fix belongs (skill, SDK, harness).
 - Baseline failures are not issues: the baseline is expected to struggle.
 
+### Reports: one question each, rebuilt offline
+
+*Status: built.* Each report answers one question; all are rebuilt from the
+saved folders with `uplift report`, without a model call. How to read them is
+in the [user guide](user-guide.md#reports).
+
+| Report | Question |
+|---|---|
+| `jobs/<run>/report.md` | Did the skills help on this task, and why did the arms differ? |
+| `jobs/<run>/bench/` | What did each trial do, in full (agent-skills-bench's report, opening with All Trials)? |
+| `sweeps/<sweep>/summary.html`, `.md` | Across tasks, what should be fixed, and where? |
+
+Decisions:
+
+- **Averages over measured trials, labelled.** A trial whose model cannot be
+  measured stays n/a (model quality is required, so passed gates alone never
+  make a perfect score), but it no longer blanks its arm: graded averages cover
+  the measured trials and say so, e.g. `0.98 (2 of 3 measured)`, in every
+  report and the terminal line. A trial without a valid verifier score scores
+  0, so failures stay in the average.
+- **Needs attention is grouped, not a list.** Items go under where the fix
+  belongs (Skill, NVFLARE SDK, Harness), then failed security gates, then
+  scores and cost, then other gate states (folded: the gate cards repeat them).
+  Each group shows its count.
+- **The judge reasons from results, not averages.** It gets each trial's pass,
+  failed checks, exception and skills opened, and may call something a
+  regression only when those show it. A skill or SDK fix must cite a
+  with-skills trial: the baseline never reads the skills, so a suggestion that
+  cites only baseline trials is dropped in code, not only by instruction. It is
+  told that both arms share one image and that the harness never changes the
+  agent's input, so it does not propose either.
+- **Errors keep their detail.** A recovery loop records the most detailed line
+  for its exception (a config path and value, not only a final "Also reported"
+  line), clipped around the exception name.
+- **Every command counts.** Codex can run commands from a script (code mode),
+  including a list mapped to `exec_command`; each becomes one command. Results
+  are matched to commands only when their counts agree, so a truncated batch
+  never gives one command another's exit code.
+- **Gates explain "incomplete".** SkillEvaluator reports only where a reference
+  could not be resolved; the harness reads that line back from the scanned
+  skill and records the names on it, so a reader can tell a real missing path
+  from a name the scanner mistook for a file. The harness never suppresses the
+  scanner's result.
+- **Variation is stated, not hidden.** Three trials per arm is a small sample;
+  the guide says which differences are within run-to-run variation, and older
+  runs are rebuilt before comparing.
+
 ## Roadmap
 
 Open:
@@ -818,7 +865,13 @@ Open:
 7. **Ship/keep rule** over repeated attempts (Problem, question 3).
 8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
-9. **SkillEvaluator beyond Tier-1** (deferred, see
+9. **Trials per arm.** Three trials per arm puts run-to-run variation near
+   ±0.05 overall; a ship/keep decision on small differences needs more trials
+   or repeated sweeps.
+10. **SkillEvaluator reference resolution.** Gates stay "incomplete" when the
+   scanner takes module names, versions or generated files for missing files;
+   the fix belongs in SkillEvaluator (to be reported upstream).
+11. **SkillEvaluator beyond Tier-1** (deferred, see
    [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
    LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
    and overlaps with what skill-uplift measures by execution. Revisit when the
@@ -826,6 +879,14 @@ Open:
 
 Done:
 
+- **Reports**, as designed in
+  [Reports](#reports-one-question-each-rebuilt-offline): Issues across a
+  sweep; grouped Needs attention; averages over measured trials; the judge
+  grounded in each trial's result, with baseline-only skill fixes dropped;
+  detailed error lines; code-mode batches counted; unresolved gate references
+  named; a user guide for reading every report.
+- **Prompts verbatim:** the task's prompt reaches the agent byte for byte; the
+  harness adds nothing at startup.
 - **One judge** for the code review and the suggested fixes: on by default
   (`auto`, the run's own agent and model), or Claude or Codex for every agent
   (Codex in the diagnostics container), a chosen model; recorded, and mixed
