@@ -191,7 +191,7 @@ def load_task_input(task_dir: Path) -> TaskInput:
     return TaskInput(
         name=task_dir.name,
         sdk=config.get("sdk") or task_dir.parent.name,
-        prompt=prompt_path.read_text(),
+        prompt=_read_verbatim(prompt_path),
         source_path=source_path,
         source_sdk_path=source_sdk_path,
         source_exclude=source_exclude,
@@ -205,6 +205,11 @@ def load_task_input(task_dir: Path) -> TaskInput:
     )
 
 
+def _read_verbatim(path: Path) -> str:
+    """The prompt as written, line endings included (read_text turns CRLF into LF)."""
+    return path.read_bytes().decode("utf-8")
+
+
 def adhoc_task_input(
     sdk: str, prompt_file: Path, job_dir: Path, checks: dict | None = None, template: str | None = None
 ) -> TaskInput:
@@ -215,7 +220,7 @@ def adhoc_task_input(
     return TaskInput(
         name=job_dir.resolve().name,
         sdk=sdk,
-        prompt=prompt_file.read_text(),
+        prompt=_read_verbatim(prompt_file),
         source_path=job_dir.resolve(),
         checks=checks or {},
         template=template,
@@ -343,7 +348,7 @@ def materialize(
     # The prompt exactly as written: the harness never changes the input. Anything
     # the agent should be told (such as the unattended-install authorization) is
     # in the task's prompt.md, where it can be read.
-    (out / "instruction.md").write_text(task.prompt)
+    (out / "instruction.md").write_bytes(task.prompt.encode("utf-8"))
 
     sdk_dir = out / "environment" / "sdk"
     sdk_dir.mkdir(parents=True, exist_ok=True)

@@ -207,3 +207,9 @@ def test_every_task_prompt_states_the_unattended_install_authorization():
     assert prompts
     for prompt in prompts:
         assert prompt.read_text().endswith(UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION), prompt
+
+
+def test_prompt_line_endings_are_kept(tmp_path):
+    prompt = tmp_path / "prompt.md"
+    prompt.write_bytes(b"line one\r\nline two\r\n")
+    assert tasks._read_verbatim(prompt) == "line one\r\nline two\r\n"
