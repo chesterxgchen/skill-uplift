@@ -227,6 +227,7 @@ def trial_breakdown(record: Path) -> dict | None:
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
+            "skill_text_cut": _skill_text_cut(actions),
             "skills_opened": _skills_opened(actions)}
 
 
@@ -234,6 +235,26 @@ _SKILL_FILE = re.compile(r"([A-Za-z0-9_.-]+)/SKILL\.md\b")
 # Commands that print a file's text; a listing (ls, find, rg --files) or a search is not a read.
 _READERS = {"cat", "sed", "head", "tail", "less", "more", "bat", "nl", "awk"}
 _READ_TOOLS = {"read", "view", "skill"}
+
+
+# The agent's tool shortened the output: Codex "…1234 tokens truncated…", or a
+# characters/lines count. Seen on skill reads that join several files.
+_TRUNCATED = re.compile(r"(\d[\d,]*) (tokens|characters|chars|lines) truncated")
+_SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md)")
+
+
+def _skill_text_cut(actions: list[dict]) -> list[dict]:
+    """Skill reads whose output the agent's tool cut: the files read and how
+    much was cut. The agent did not see that part of the skills."""
+    out = []
+    for a in actions:
+        if not a["is_command"] or a.get("base_phase", a["phase"]) != "read skills":
+            continue
+        cuts = _TRUNCATED.findall(a["output"])
+        if cuts:
+            out.append({"files": sorted(set(_SKILL_DOC.findall(a["command"]))),
+                        "cut": ", ".join(f"{n} {unit}" for n, unit in cuts)})
+    return out
 
 
 def _skills_opened(actions: list[dict]) -> list[str]:

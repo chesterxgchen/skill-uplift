@@ -382,9 +382,12 @@ count) has, in order:
    retries, baseline against with skills, over the tasks measured in both arms.
 2. **Needs attention**: the Issues and the per-task flags, grouped, each group
    with its count, in this order: *Fix in Skill*, *Fix in NVFLARE SDK*, *Fix in
-   Harness*, *Security gate failures*, *Scores and cost* (skills below
-   baseline, more tokens, averages over only some trials, unscored results), and
-   *Skill gates* (other gate states; folded, since the gate cards repeat them).
+   Harness*, *Skill gates* (every gate that did not pass, failed ones first;
+   open when one failed, folded otherwise, since the gate cards repeat them),
+   and *Scores and cost* (skills below baseline, more tokens, averages over only
+   some trials, unscored results).
+   *Skill text was cut off* (a skill read the agent's tool shortened) is a Fix in
+   Skill item.
    A fix seen in several tasks shows once, with the tasks under it; every item
    links to the task's report and gate card.
 3. **Skill gates**: a card per skill.

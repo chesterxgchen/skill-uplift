@@ -464,3 +464,17 @@ def test_reading_install_help_is_not_an_install():
     assert phase_of("uv help pip install | sed -n '/--python/,+31p'") == "explore"
     assert phase_of("uv pip install --help && uv pip install -r requirements.txt") == "install"
     assert phase_of("python -m pip install pandas") == "install"
+
+
+def test_skill_reads_cut_by_the_agents_tool_are_recorded():
+    from skill_uplift.why import _skill_text_cut
+
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills",
+           "command": "cat /root/.agents/skills/nvflare-shared/references/conversion-common.md "
+                      "/root/.agents/skills/nvflare-shared/references/dependency-install.md",
+           "output": "# Common Conversion Rules\nobey: code…689 tokens truncated… product-owned"}
+    whole = {**cut, "output": "# Common Conversion Rules\n..."}
+    run = {**cut, "phase": "run and validate", "base_phase": "run and validate"}
+    assert _skill_text_cut([cut, whole, run]) == [{
+        "files": ["nvflare-shared/references/conversion-common.md", "nvflare-shared/references/dependency-install.md"],
+        "cut": "689 tokens"}]
