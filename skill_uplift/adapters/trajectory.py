@@ -465,6 +465,15 @@ def _code_mode_results(content: str) -> list[dict]:
     return results
 
 
+_CODE_MODE_SCRIPT_ERROR = "\nScript error:\n"
+
+
+def _code_mode_patch_error(content: str) -> str | None:
+    """The error a failed apply_patch stopped the script with, if any."""
+    error = content.partition(_CODE_MODE_SCRIPT_ERROR)[2].strip()
+    return error if error.startswith("apply_patch") else None
+
+
 def _expand_code_mode(step: dict) -> dict:
     """Codex code mode runs commands from a script: an ``exec`` call whose
     input calls tools.exec_command and tools.write_stdin. Each of those becomes
@@ -484,8 +493,24 @@ def _expand_code_mode(step: dict) -> dict:
             if call_id in results:
                 new_results.append(results[call_id])
             continue
-        outputs = _code_mode_results(_text(_dict(results.get(call_id)).get("content")))
-        if len(outputs) != sum(name != "apply_patch" for name, _ in inner):
+        content = _text(_dict(results.get(call_id)).get("content"))
+        outputs = _code_mode_results(content)
+        # A patch prints nothing when it applies; when it fails, the script stops
+        # with the patch's error. The script runs in order, so the failed patch is
+        # the first one after the commands that printed results, and nothing after
+        # it ran.
+        failed_patch, error = None, _code_mode_patch_error(content)
+        if error is not None:
+            before = 0
+            for index, (name, _) in enumerate(inner):
+                if name == "apply_patch" and before >= len(outputs):
+                    failed_patch = index
+                    break
+                before += name != "apply_patch"
+            if failed_patch is None:
+                failed_patch = max(i for i, (name, _) in enumerate(inner) if name == "apply_patch")
+        ran = inner if failed_patch is None else inner[:failed_patch]
+        if len(outputs) != sum(name != "apply_patch" for name, _ in ran):
             # Some results are missing (truncated output): matching in order could
             # give one command another's exit code, so none is assigned.
             outputs = []
@@ -493,7 +518,12 @@ def _expand_code_mode(step: dict) -> dict:
         for index, (name, arguments) in enumerate(inner):
             inner_id = f"{call_id}#{index}"
             new_calls.append({"tool_call_id": inner_id, "function_name": name, "arguments": arguments})
-            output = None if name == "apply_patch" else next(outputs, None)
+            if index == failed_patch:
+                details[inner_id] = {"metadata": {"exit_code": 1}}
+                new_results.append({"source_call_id": inner_id, "content": error, "extra": {"is_error": True}})
+                continue
+            output = None if name == "apply_patch" or (failed_patch is not None and index > failed_patch) \
+                else next(outputs, None)
             if output is not None:
                 details[inner_id] = {"metadata": {k: output[k] for k in ("exit_code", "session_id") if k in output}}
                 new_results.append({"source_call_id": inner_id, "content": _text(output.get("output"))})
