@@ -95,7 +95,8 @@ def _skills_injected() -> bool:
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
-SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"))
+# /logs/artifacts: the folder Harbor collects with the trial; agents may run there.
+SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"), Path("/logs/artifacts"))
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages"}
 MAX_FILE_BYTES = 1_000_000
 MAX_TOTAL_BYTES = 30_000_000

@@ -432,3 +432,65 @@ def test_a_generic_wrapper_or_source_line_never_replaces_the_specific_error():
     assert _last_error_line(f'File "train.py", line 9\n{source}\n{resolved}') == resolved
     fuller = "ERROR ValueError: bad lr 0.5 in client.py --lr (site-2, round 3)"
     assert _last_error_line(resolved, [fuller]) == fuller  # repeats the message and adds detail
+
+
+def test_a_failed_read_is_not_classed_by_the_text_it_printed():
+    from skill_uplift.why import _retry_class
+
+    doc = "If import fails with No module named 'nvflare', install it first."
+    read = {"job": False, "phase": "read skills", "base_phase": "read skills", "output": doc}
+    assert _retry_class(read) == "read or search failed"
+    assert _retry_class({**read, "output": doc + "\ncat: x.md: No such file or directory"}) == "missing file"
+    run = {"job": False, "phase": "run and validate", "base_phase": "run and validate",
+           "output": "ModuleNotFoundError: No module named 'nvflare'"}
+    assert _retry_class(run) == "missing module"
+
+
+def test_a_gate_suggestion_uses_the_scanner_note(tmp_path, monkeypatch):
+    from skill_uplift import skill_gates, why
+
+    skill = {"name": "nvflare-autofl", "scanner_notes": ["scanner size limit: scripts/x.py is 193 KB; split the file"],
+             "top_findings": [{"severity": "high", "check": "AE1", "area": "security", "file": "SKILL.md", "line": 17,
+                               "suggestion": "Referenced artifact scripts/x.py was not completely inspected."}]}
+    monkeypatch.setattr(skill_gates, "load", lambda run_dir: {"skills": [skill]})
+    (fix,) = why._gate_suggestions(tmp_path)
+    assert fix["text"] == fix["action"] == "scanner size limit: scripts/x.py is 193 KB; split the file"
+
+
+def test_a_scanner_note_does_not_replace_an_unrelated_findings_fix(tmp_path, monkeypatch):
+    from skill_uplift import skill_gates, why
+
+    skill = {"name": "s", "scanner_notes": ["scanner size limit: scripts/x.py is 193 KB; split the file"],
+             "top_findings": [{"severity": "high", "check": "Secret", "area": "security", "file": "config.yaml",
+                               "message": "hardcoded token in config.yaml", "suggestion": "Remove the token."}]}
+    monkeypatch.setattr(skill_gates, "load", lambda run_dir: {"skills": [skill]})
+    (fix,) = why._gate_suggestions(tmp_path)
+    assert "split the file" not in fix["text"]
+    skill["top_findings"][0].update(file="scripts/x.py", message="hardcoded token in scripts/x.py")
+    (fix,) = why._gate_suggestions(tmp_path)
+    assert fix["text"] == "Remove the token."
+
+
+def test_reading_install_help_is_not_an_install():
+    from skill_uplift.why import phase_of
+
+    assert phase_of("uv --version && uv pip install --help | rg -A 6 -e '--only-binary'") == "explore"
+    assert phase_of("uv help pip install | sed -n '/--python/,+31p'") == "explore"
+    assert phase_of("uv pip install --help && uv pip install -r requirements.txt") == "install"
+    assert phase_of("python -m pip install pandas") == "install"
+    assert phase_of("uv pip install pandas && uv pip install --help") == "install"
+    assert phase_of("uv pip install pandas\nuv pip install --help") == "install"
+
+
+def test_skill_reads_cut_by_the_agents_tool_are_recorded():
+    from skill_uplift.why import _skill_text_cut
+
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills",
+           "command": "cat /root/.agents/skills/nvflare-shared/references/conversion-common.md "
+                      "/root/.agents/skills/nvflare-shared/references/dependency-install.md",
+           "output": "# Common Conversion Rules\nobey: code…689 tokens truncated… product-owned"}
+    whole = {**cut, "output": "# Common Conversion Rules\n..."}
+    run = {**cut, "phase": "run and validate", "base_phase": "run and validate"}
+    assert _skill_text_cut([cut, whole, run]) == [{
+        "files": ["nvflare-shared/references/conversion-common.md", "nvflare-shared/references/dependency-install.md"],
+        "cut": "689 tokens"}]

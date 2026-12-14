@@ -298,9 +298,12 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
         lines += ["", "## Why the arms differ", "",
                   "The phases behind each difference, means per trial (each run's report.md has the details).", ""]
         for task, line, data in why_rows:
-            if line:
-                lines.append(f"- **{task}**: {line}")
-            for fix in (data.get("suggestions") or [])[:3]:
+            # Gate findings are listed once, under Skill gates below, not per task.
+            fixes = [f for f in data.get("suggestions") or []
+                     if not (f["target"] == "skill" and "SkillEvaluator" in " ".join(f.get("evidence") or []))]
+            if line or fixes:
+                lines.append(f"- **{task}**: {line}" if line else f"- **{task}**")
+            for fix in fixes[:3]:
                 lines.append(f"  - Suggested fix [{fix['target']}]: {fix['title']}. {fix['text']}")
     lines += ["", "## Skill gates (SkillEvaluator Tier-1)", ""]
     sets = gate_sets(tasks)

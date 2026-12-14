@@ -145,3 +145,12 @@ def test_a_failed_read_tool_call_is_not_a_read(tmp_path):
               assistant("c", "/s/nvflare-convert-lightning/SKILL.md"), result("c", "# Lightning")]
     (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
     assert trial_breakdown(tmp_path)["skills_opened"] == ["nvflare-convert-pytorch", "nvflare-convert-lightning"]
+
+
+def test_two_cut_reads_in_one_trial_count_one_trial(tmp_path, monkeypatch):
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 1})], opened={"t1": []})
+    cuts = [{"files": ["a/SKILL.md"], "cut": "10 tokens"}, {"files": ["b/x.md"], "cut": "20 tokens"}]
+    monkeypatch.setattr("skill_uplift.why.trial_breakdown", lambda rec: {"skills_opened": [], "skill_text_cut": cuts})
+    (cut,) = [i for i in issues.collect(tasks) if i["title"] == "Skill text was cut off when the agent read it"]
+    assert len(cut["trials"]) == 1
+    assert cut["trials"][0]["detail"] == "10 tokens cut from a/SKILL.md; 20 tokens cut from b/x.md"
