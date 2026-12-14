@@ -359,6 +359,9 @@ def _steps_events(
 
 
 _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
+# A file edit made from the script: tools.apply_patch(...). It prints no
+# command result, so it takes no part in matching results to commands.
+_CODE_MODE_PATCH = re.compile(r"\btools\.apply_patch\(")
 # A list mapped one by one to exec_command: .map(x => tools.exec_command(x)),
 # .map(cmd => tools.exec_command({cmd, ...})) or .map(async ([n, a]) => ...).
 _CODE_MODE_MAP_CALL = re.compile(r"\.map\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>[^;]*?\btools\.exec_command\(")
@@ -414,11 +417,20 @@ def _mapped_commands(script: str, starts: list) -> list[str] | None:
 
 
 def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
-    """The exec_command and write_stdin calls in a Codex code-mode script, in order."""
+    """The exec_command, write_stdin and apply_patch calls in a Codex
+    code-mode script, in order."""
+    commands = _code_mode_commands(script)
+    patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(script)]
+    return [call for _, call in sorted(commands + patches, key=lambda item: item[0])]
+
+
+def _code_mode_commands(script: str) -> list[tuple[int, tuple[str, dict]]]:
+    """The exec_command and write_stdin calls, each with its script position."""
     starts = list(_CODE_MODE_CALL.finditer(script))
     mapped = _mapped_commands(script, starts)
     if mapped is not None:
-        return [("exec_command", {"cmd": cmd}) for cmd in mapped]
+        at = _CODE_MODE_MAP_CALL.search(script).start()
+        return [(at, ("exec_command", {"cmd": cmd})) for cmd in mapped]
     calls = []
     for index, match in enumerate(starts):
         body = script[match.end(): starts[index + 1].start() if index + 1 < len(starts) else len(script)]
@@ -429,7 +441,7 @@ def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
         session = _CODE_MODE_SESSION.search(body)
         if session:
             arguments["session_id"] = int(session.group(1))
-        calls.append((match.group(1), arguments))
+        calls.append((match.start(), (match.group(1), arguments)))
     return calls
 
 
@@ -473,15 +485,16 @@ def _expand_code_mode(step: dict) -> dict:
                 new_results.append(results[call_id])
             continue
         outputs = _code_mode_results(_text(_dict(results.get(call_id)).get("content")))
-        if len(outputs) != len(inner):
+        if len(outputs) != sum(name != "apply_patch" for name, _ in inner):
             # Some results are missing (truncated output): matching in order could
             # give one command another's exit code, so none is assigned.
             outputs = []
+        outputs = iter(outputs)
         for index, (name, arguments) in enumerate(inner):
             inner_id = f"{call_id}#{index}"
             new_calls.append({"tool_call_id": inner_id, "function_name": name, "arguments": arguments})
-            if index < len(outputs):
-                output = outputs[index]
+            output = None if name == "apply_patch" else next(outputs, None)
+            if output is not None:
                 details[inner_id] = {"metadata": {k: output[k] for k in ("exit_code", "session_id") if k in output}}
                 new_results.append({"source_call_id": inner_id, "content": _text(output.get("output"))})
     extra = _dict(step.get("extra"))
