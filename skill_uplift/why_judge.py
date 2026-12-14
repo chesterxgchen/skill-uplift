@@ -43,6 +43,8 @@ Rules:
 - Never suggest loosening a check, a test or the task so an agent passes.
 - TRIALS is the result: call something a regression or a failure only when TRIALS or the
   arm averages show it. A check that failed in TRIALS names what failed; do not guess others.
+- A skill or SDK fix must cite a with-skills trial. The baseline never reads the skills,
+  so a baseline-only error is comparison, not evidence against them.
 - Both arms of a run use the same task image and environment. Never suggest pinning,
   comparing or verifying images between arms.
 - The harness never changes the agent's input: the prompt, the image and what the agent is
@@ -115,8 +117,16 @@ def _clip(value, limit: int) -> str:
     return (cut[:end + 1] if end > limit // 2 else cut.rstrip() + "...")
 
 
-def validate(reply: dict, rule_titles: list[str]) -> list[dict]:
-    """Keep well-formed suggestions only: a known target, evidence, no repeats; at most four."""
+def _cited_arms(texts: list[str], arms: dict[str, str]) -> set[str]:
+    """The arms of the trials a suggestion cites, by full name or the ID after '__'."""
+    joined = " ".join(texts)
+    return {arm for trial, arm in arms.items() if trial in joined or trial.rsplit("__", 1)[-1] in joined}
+
+
+def validate(reply: dict, rule_titles: list[str], arms: dict[str, str] | None = None) -> list[dict]:
+    """Keep well-formed suggestions only: a known target, evidence, no repeats; at most four.
+    A skill or SDK fix that cites trials, all from the baseline, is dropped: the
+    baseline never read the skills, so its errors say nothing about them."""
     out, seen = [], {t.lower() for t in rule_titles}
     for item in (reply.get("suggestions") if isinstance(reply, dict) else None) or []:
         if not isinstance(item, dict):
@@ -128,6 +138,9 @@ def validate(reply: dict, rule_titles: list[str]) -> list[dict]:
         cited = [cited] if isinstance(cited, str) else cited if isinstance(cited, list) else []  # one citation as a string
         evidence = [str(e)[:300] for e in cited if str(e).strip()][:3]
         if target not in why.TARGETS or not title or not text or not evidence or title.lower() in seen:
+            continue
+        cited_arms = _cited_arms([title, text, *evidence], arms or {})
+        if target in ("skill", "sdk") and cited_arms and "with_skills" not in cited_arms:
             continue
         if item.get("hypothesis") and not text.startswith("Hypothesis:"):
             text = "Hypothesis: " + text
@@ -175,14 +188,16 @@ def judge(run_dir: Path, judge_name: str = "auto", model: str | None = None) -> 
     if data is None or stamp is None:
         return None
     brief = {k: v for k, v in data.items() if k != "trials"}  # per-trial phases add length, not evidence
+    rows = trial_results(run_dir, data)
     prompt = build_prompt(json.dumps(brief, indent=1)[:60_000], _task_prompt(run_dir), _skills_text(run_dir, data),
-                          json.dumps(trial_results(run_dir, data), indent=1))
+                          json.dumps(rows, indent=1))
     try:
         judge_name, model = judges.resolve(judge_name, run_dir, model)
         reply = judges.ask(judge_name, prompt, model)
     except judges.JudgeError as error:
         raise SystemExit(f"Judge {judge_name} failed: {error}") from error
-    suggestions = validate(parse_reply(reply), [s["title"] for s in data.get("suggestions") or []])
+    suggestions = validate(parse_reply(reply), [s["title"] for s in data.get("suggestions") or []],
+                           {r["trial"]: r["arm"] for r in rows})
     result = {"schema": SCHEMA, "judge": judges.label(judge_name, model),
               "judge_info": judges.describe(judge_name, model), "based_on": stamp, "suggestions": suggestions}
     out = run_dir / RESULT_FILE

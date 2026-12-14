@@ -38,7 +38,7 @@ BUILD_TIMEOUT_SECONDS = 1200  # the image build
 INSPECT_TIMEOUT_SECONDS = 60  # checking whether the image exists
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
-SCHEMA = 4
+SCHEMA = 5  # 5: unresolved_references
 # SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
 # These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
 # an upgrade, compare them with a real report's results[].validator, or a
@@ -188,7 +188,40 @@ def _scan(image: str, skills: Path, name: str, out: Path) -> dict:
     except (OSError, ValueError):
         why = (done.stderr.strip().splitlines() or ["no message"])[-1]
         return summarize(name, None, f"no report (exit {done.returncode}): {why}"[:300])
-    return summarize(name, report)
+    result = summarize(name, report)
+    result["unresolved_references"] = unresolved_references(report, skills / name)
+    return result
+
+
+MAX_UNRESOLVED = 20
+
+
+def unresolved_references(report: dict, skill_dir: Path) -> list[dict]:
+    """Where the scanner could not resolve a reference, and the names on that
+    line: the report gives only the location, so the line is read back."""
+    found: dict[tuple, dict] = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("reason_code") == "reference_missing" and node.get("path") and node.get("start_line"):
+                found.setdefault((str(node["path"]), int(node["start_line"])), {})
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(report)
+    out = []
+    for path, line in sorted(found):
+        target = (skill_dir / path).resolve()
+        text = ""
+        if target.is_relative_to(skill_dir.resolve()) and target.is_file():
+            lines = target.read_text(errors="replace").splitlines()
+            text = lines[line - 1] if 0 < line <= len(lines) else ""
+        names = re.findall(r"`([^`]{1,80})`", text) or re.findall(r'"([^"]{1,40})"', text)
+        out.append({"at": f"{path}:{line}", "names": names[:4]})
+    return out[:MAX_UNRESOLVED]
 
 
 def skill_digest(skills: Path, name: str) -> str:
@@ -344,7 +377,11 @@ def short_reason(skill: dict) -> str:
     """Why a skill did not pass, in a few words (the full reason stays in the file)."""
     reason = skill.get("reason") or ""
     if "reference_missing" in reason:
-        return "analysis partial: the skill names files the scanner could not resolve"
+        refs = skill.get("unresolved_references") or []
+        where = ", ".join(f"{r['at']} ({', '.join(r['names'][:2])})" if r["names"] else r["at"] for r in refs[:3])
+        more = f" and {len(refs) - 3} more" if len(refs) > 3 else ""
+        return ("analysis partial: the scanner could not resolve references"
+                + (f" at {where}{more}" if where else " the skill names"))
     return reason[:160]
 
 

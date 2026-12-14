@@ -119,7 +119,7 @@ def test_html_summary_has_gates_section_and_attention(tmp_path):
 def test_unresolved_references_get_a_short_reason():
     skill = {"name": "fs", "status": "incomplete", "reason": "skillspector JSON field ... [reference_resolution; reference_missing] ..."}
     assert skill_gates.describe(skill) == ("fs: security incomplete, quality incomplete; "
-                                           "analysis partial: the skill names files the scanner could not resolve")
+                                           "analysis partial: the scanner could not resolve references the skill names")
 
 
 def _stub_skills(tmp_path, monkeypatch, outcome):
@@ -269,3 +269,24 @@ def test_gate_fix_suggestions_reach_the_reports(tmp_path):
     text = "\n".join(gates_section(run))
     assert "  - Suggested fix (SkillEvaluator): Do not read private keys. Ask the user for the credential instead." in text
     assert "fix: Do not read private keys." in skill_gates.describe(data["skills"][0])
+
+
+def test_unresolved_references_name_the_line_and_its_names(tmp_path):
+    skill = tmp_path / "s"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("a\nUse `transformers.Trainer` here.\nmin: \"2.9.0\"\n")
+    report = {"x": [{"path": "SKILL.md", "reason_code": "reference_missing", "start_line": 2},
+                    {"path": "SKILL.md", "reason_code": "reference_missing", "start_line": 3},
+                    {"path": "../outside", "reason_code": "reference_missing", "start_line": 1}]}
+    refs = skill_gates.unresolved_references(report, skill)
+    assert refs == [{"at": "../outside:1", "names": []}, {"at": "SKILL.md:2", "names": ["transformers.Trainer"]},
+                    {"at": "SKILL.md:3", "names": ["2.9.0"]}]  # a path outside the skill is never read
+    reason = skill_gates.short_reason({"reason": "x [reference_resolution; reference_missing]",
+                                       "unresolved_references": refs[1:]})
+    assert reason == ("analysis partial: the scanner could not resolve references at "
+                      "SKILL.md:2 (transformers.Trainer), SKILL.md:3 (2.9.0)")
+
+
+def test_the_cache_key_changes_with_the_result_format():
+    # Results gained unresolved_references in schema 5: older cached results are not reused.
+    assert skill_gates.SCHEMA >= 5

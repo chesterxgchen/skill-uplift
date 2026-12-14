@@ -110,7 +110,9 @@ flowchart TB
 
 ```text
 bin/
-  run.sh                 entry point: one task (or pair), both arms, reports
+  uplift                 the one command: run, sweep, report, rescore, diagnose, sdk prepare
+  run.sh                 one task (or pair), both arms, reports
+  sweep.sh               several tasks against one SDK build, then the summary
   prepare-sdk.sh         SDK build only
   diagnose.sh            opt-in diagnostics for a finished run
   lib/credentials.sh     agent sign-in discovery
@@ -118,7 +120,12 @@ skill_uplift/            engine (Python, SDK-neutral)
   __main__.py            Python CLI behind `uplift` (prepare, materialize, report, summary, skill-gates, evaluate-models, review-code, suggest-fixes, diagnose)
   sdk.py                 stage 1: SDK build and cache
   task.py                stage 2: task generation, skill selection, runtime.json
-  report.py              stage 5: summary report, failure classification
+  report.py              stage 5: run report, failure classification, graded averages
+  trial_report.py        the full report's All Trials section
+  summary.py             sweep summary: task table, terminal lines, summary.md
+  summary_html.py        sweep summary page: verdict tiles, grouped Needs attention, matrix
+  issues.py              Issues: counted from evidence, plus the judge's merge across runs
+  model_eval.py          host-side model quality evaluation
   scoring.py             graded outcome and overall scores
   code_review.py         blind agent review of the code each trial created
   plugins.py             report plugin lookup by SDK id
@@ -126,17 +133,17 @@ skill_uplift/            engine (Python, SDK-neutral)
   agents/codex.py        Harbor Codex subclass
   adapters/              Harbor run → result root (full report input)
     bench.py               records, deltas, acceptance checks per trial
-    trajectory.py          trajectory.json → agent events
+    trajectory.py          trajectory.json → agent events (Codex code-mode batches, one command each)
     trajectory_ext.py      timing/cost details the trajectory lacks
     verifier_checks.py     verifier scores as quality-gate checks
   analysis/              agent-skills-bench report engine (copied; see its README)
     harness/reports/       insights, metrics, scenario report renderers
     harness/sdks/nvflare/  NVFLARE capture spec and report plugin
   diagnostics.py         investigator orchestration
-  skill_gates.py         SkillEvaluator Tier-1 on the run's skills
+  skill_gates.py         SkillEvaluator Tier-1 on the run's skills; unresolved references named
   why.py                 phase breakdown per trial and suggested fixes
   judge.py               one judge for code review and suggested fixes
-  why_judge.py           the judge's suggested fixes for the Why
+  why_judge.py           the judge's suggested fixes: trial results in, baseline-only skill fixes out
   runlock.py             write lock for RUN/bench/
 sdks/nvflare/            the NVFLARE plugin
   profile.toml           build recipe, skills path, release package
@@ -376,6 +383,21 @@ commands and retries use the short report's rules, so the two reports agree.
 Time, tokens and cost average only the trials that recorded them. If the
 section cannot be built, it is left out and the rest of the report is still
 written.
+
+A sweep adds a third report, `sweeps/{sweep}/summary.md`, `.html` and
+`.json` (`summary.py`, `summary_html.py`), built from the runs' folders:
+
+| Part | Built from |
+|---|---|
+| Task table, verdict tiles, matrix | each run's graded scores (`scoring.py`), averaged over measured trials with the count |
+| Issues | `issues.py`: failed with-skills checks, failures, unscored results and alternative-skill reads from the runs' records and `why.json`; then one judge call merging the runs' `why_judge.json` suggestions (`summary.md.issues.json`, reused while they are unchanged) |
+| Needs attention | the Issues and per-task flags as (group, item) pairs, grouped by where the fix goes, then security gate failures, scores and cost, and other gate states |
+| Skill gates | the sweep's single scan (`skill_gates.json`) |
+
+The judge's per-run suggestions (`why_judge.py`) get each trial's result from
+`loaders/harbor.py` (pass, failed checks, exception) and `why.json` (skills
+opened). Suggestions are validated in code: a known target, evidence, no
+repeats, and a skill or SDK fix that cites only baseline trials is dropped.
 
 The full report is produced for every run whose trials have a Harbor
 trajectory, for any agent: Claude Code and Codex use their own profiles, and
