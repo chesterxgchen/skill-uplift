@@ -176,3 +176,12 @@ def test_markdown_row_links_the_run_reports_relative_to_the_summary(tmp_path, mo
     row = next(line for line in summary.render([run], out_dir=tmp_path).splitlines() if line.startswith("| fedstats"))
     # Only files that exist are linked: no bench/metrics_report.html here.
     assert row.endswith(f"| {run.name} [report](<jobs/{run.name}/report.md>) |")
+
+
+def test_console_prints_one_short_line_per_task(tmp_path, monkeypatch):
+    run = _run(tmp_path, "20261212_1-fedstats-tabular-codex-aaaa", "8587f97b7abc")
+    monkeypatch.setattr(summary, "load_run", lambda _: [_trial("baseline", 0, 300, 1000), _trial("with_skills", 1, 200, 900)])
+    lines = summary.console(summary.collect([run])).splitlines()
+    assert len(lines) == 2 and lines[0].startswith("Code quality:")
+    assert lines[1].split() == ["fedstats-tabular", "pass", "0/1", "->", "1/1", "overall", "n/a", "->", "n/a",
+                                "time", "300s", "->", "200s", "tokens", "-10%"]
