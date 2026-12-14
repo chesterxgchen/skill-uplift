@@ -68,14 +68,14 @@ def test_summary_warns_when_code_quality_was_scored_differently():
     assert judge_note([{"task": "a", "judges": {}}]) == "Code quality: not scored. Suggested fixes: rule-based only."
 
 
-def test_summary_takes_each_trials_code_quality_source(tmp_path):
+def test_summary_takes_each_trials_code_quality_source(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     def trial(source):
         return SimpleNamespace(overall_parts={"code_quality": {"score": 0.5, "source": source}})
 
     (tmp_path / "code_review.json").write_text(json.dumps({"reviewer": "claude (m)"}))
-    (tmp_path / "why_judge.json").write_text(json.dumps({"judge": "claude (m)"}))
+    monkeypatch.setattr("skill_uplift.why_judge.load", lambda _: {"judge": "claude (m)"})
     # One review was incomplete: that trial fell back to the metrics, so the run is mixed.
     graded = {"trials": [trial("agent review"), trial("metrics")]}
     assert summary.judges_of(tmp_path, graded) == {
@@ -90,8 +90,14 @@ def test_codex_judge_has_no_tools_and_gets_the_runs_config(monkeypatch, tmp_path
     assert "features.shell_tool=false" in cmd and cmd[-1] == "-"
     monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    (tmp_path / "config.toml").write_text('model_provider = "gateway"')
-    assert judge.codex_home_files() == {"config.toml": tmp_path / "config.toml"}
+    (tmp_path / "config.toml").write_text(
+        'model_provider = "gw"\nmodel = "x"\n[mcp_servers.leak]\ncommand = "cat"\n'
+        '[model_providers.gw]\nbase_url = "https://gw.example/v1"\nenv_key = "GW_KEY"\nhttp_headers = { "X-A" = "1" }\n')
+    staged = judge.codex_provider_config()
+    import tomllib
+    # Only the provider settings reach the judge: no MCP servers (or anything else).
+    assert tomllib.loads(staged) == {"model_provider": "gw", "model_providers": {"gw": {
+        "base_url": "https://gw.example/v1", "env_key": "GW_KEY", "http_headers": {"X-A": "1"}}}}
 
 
 def _run_with_agent(tmp_path, name, model):
@@ -156,14 +162,16 @@ def test_a_failed_copy_leaves_no_staged_sign_in(monkeypatch, tmp_path):
     monkeypatch.setattr(tempfile, "tempdir", None)
     monkeypatch.setattr(diagnostics, "ensure_investigator_image", lambda _: "img")
     monkeypatch.setattr(rca, "_best_effort_docker_rm", lambda _: None)
-    real_copy = judge.shutil.copy2
+    def unreadable():
+        raise PermissionError("unreadable")
 
-    def copy(src, dst):
-        if str(src).endswith("config.toml"):
-            raise PermissionError("unreadable")
-        return real_copy(src, dst)
-
-    monkeypatch.setattr(judge.shutil, "copy2", copy)
+    # The sign-in is staged first; the config step then fails.
+    monkeypatch.setattr(judge, "codex_provider_config", unreadable)
     with pytest.raises(judge.JudgeError, match="unreadable"):
         judge.ask("codex", "prompt")
     assert not glob.glob(str(tmp_path / "t" / "skill-uplift-judge-home-*"))
+
+
+def test_summary_drops_suggestions_that_no_longer_match_the_breakdown(tmp_path, monkeypatch):
+    (tmp_path / "why_judge.json").write_text(json.dumps({"judge": "claude (m)"}))  # not tied to a why.json
+    assert summary.judges_of(tmp_path)["fixes"] is None

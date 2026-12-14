@@ -94,7 +94,7 @@ def judges_of(run_dir: Path, graded: dict | None = None) -> dict:
     names = {"agent review": reviewer, "metrics": DETERMINISTIC}
     sources = {(s.overall_parts.get("code_quality") or {}).get("source") for s in (graded or {}).get("trials", [])}
     scorers = sorted(names[x] for x in sources if x in names)
-    return {"code_quality": scorers, "fixes": _recorded(run_dir / why_judge.RESULT_FILE, "judge")}
+    return {"code_quality": scorers, "fixes": (why_judge.load(run_dir) or {}).get("judge")}  # only while current, as report.md
 
 
 def judge_note(tasks: list[dict]) -> str:

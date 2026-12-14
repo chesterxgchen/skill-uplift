@@ -717,7 +717,9 @@ is not available everywhere.
   investigator container (`docker/investigator/`) with only its inputs mounted
   read-only, with the same credentials and endpoint as a `--agent codex` run:
   a copy of the sign-in (`CODEX_AUTH_JSON_PATH`, else `~/.codex/auth.json`),
-  else `OPENAI_API_KEY`, plus `config.toml` and `OPENAI_BASE_URL`. Its tools
+  else `OPENAI_API_KEY`, plus `OPENAI_BASE_URL` and only the provider settings of `config.toml`
+  (`model_provider`, `model_providers`; no MCP servers, hooks or plugins). It
+  runs as the invoking user, so the private staged folder is readable inside. Its tools
   are turned off (commands, code mode, images, web search, MCP servers), so it
   cannot read that sign-in. Codex 0.174 still lists some tools in the request
   for some models (JavaScript `exec`, sub-agents, `request_user_input`, `wait`)
