@@ -73,10 +73,6 @@ def main() -> None:
         action="store_true",
         help="Skip the full agent-skills-bench report (<run_dir>/bench/), written by default for Claude and Codex runs",
     )
-    r.add_argument(
-        "--judge", choices=["claude"],
-        help="Also ask this judge model for suggested fixes from the Why (RUN_DIR/why_judge.json); default: rules only",
-    )
     s = sub.add_parser("summary", help="One effectiveness and efficiency table across run folders")
     s.add_argument("run_dirs", type=Path, nargs="*", help="Run folders (default: every run under --jobs-dir)")
     s.add_argument("--jobs-dir", type=Path, default=Path("jobs"))
@@ -109,11 +105,20 @@ def main() -> None:
     )
     cr = sub.add_parser("review-code", help="Blind agent review of each trial's code (RUN_DIR/code_review.json)")
     cr.add_argument("run_dir", type=Path)
-    cr.add_argument(
-        "--judge", required=True, choices=["claude"],
-        help="Judge that receives the task prompt and every trial's code (separate from the agent under test)",
-    )
+    from skill_uplift import judge as judges
+
+    def judge_options(p, what: str) -> None:
+        p.add_argument("--judge", default=judges.DEFAULT_JUDGE, choices=list(judges.CHOICES),
+                       help=f"Judge that receives {what}: auto = the run's own agent and model; claude or codex = "
+                            "that judge for every agent (default: %(default)s)")
+        p.add_argument("--judge-model", help="The judge's model (default: the run's model for auto; "
+                                             "claude-opus-5-5 for claude; the CLI's for codex)")
+
+    judge_options(cr, "the task prompt and every trial's code")
     cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
+    sf = sub.add_parser("suggest-fixes", help="The judge's suggested fixes for the Why (RUN_DIR/why_judge.json), then report.md")
+    sf.add_argument("run_dir", type=Path)
+    judge_options(sf, "why.json, the task prompt and the run's skills")
     d = sub.add_parser(
         "diagnose",
         help="Agent-driven root-cause analysis and code-quality evaluation for a run's full report (RUN_DIR/bench/)",
@@ -169,17 +174,6 @@ def main() -> None:
             current = why.write(args.run_dir)
         except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
             print(f"Why: failed ({type(error).__name__}: {error})")
-        if args.judge and current is None:
-            # Never ask the judge about a breakdown this report did not just build.
-            print("Why: no current breakdown, so no model suggestions")
-        elif args.judge:
-            from skill_uplift import why_judge
-
-            try:
-                done = why_judge.judge(args.run_dir, args.judge)
-                print(f"Why: model suggestions {done}" if done else "Why: no breakdown, no model suggestions")
-            except (Exception, SystemExit) as error:  # noqa: BLE001 - the short report must not depend on it
-                print(f"Why: model suggestions failed ({type(error).__name__}: {error})")
         text = render(args.run_dir, why_current=current is not None)
         out.write_text(text)
         print(text)
@@ -189,7 +183,7 @@ def main() -> None:
 
         runs = args.run_dirs or summary.find_runs(args.jobs_dir, commit=args.commit, agent=args.agent)
         tasks = summary.collect(runs)
-        text = summary.render(runs, tasks)
+        text = summary.render(runs, tasks, args.out.parent if args.out else None)
         if args.out:
             args.out.write_text(text)
             if tasks:
@@ -227,7 +221,19 @@ def main() -> None:
     elif args.command == "review-code":
         from skill_uplift.code_review import review_run
 
-        print(f"Code review: {review_run(args.run_dir, reviewer=args.judge, seed=args.seed)}")
+        print(f"Code review: {review_run(args.run_dir, reviewer=args.judge, seed=args.seed, model=args.judge_model)}")
+    elif args.command == "suggest-fixes":
+        from skill_uplift import why_judge
+
+        try:
+            done = why_judge.judge(args.run_dir, args.judge, args.judge_model)
+        except Exception as error:  # noqa: BLE001 - a failed rebuild: no judge call was made
+            raise SystemExit(f"Suggested fixes: could not rebuild the breakdown ({type(error).__name__}: {error})")
+        if done is None:
+            raise SystemExit(f"Suggested fixes: no breakdown for {args.run_dir} (no engine records for both arms)")
+        out = args.run_dir / "report.md"
+        out.write_text(render(args.run_dir, why_current=True))
+        print(f"Suggested fixes: {done}; refreshed {out}")
     elif args.command == "diagnose":
         from skill_uplift.diagnostics import diagnose
 

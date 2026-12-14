@@ -498,18 +498,15 @@ follows the model-judge rules above:
   swallowed exception or a hardcoded path). Each score cites a file and line.
 - **Bounded:** the review moves only the code-quality part (0.06 of the
   overall score); it never changes a gate or the outcome score. Its scores and
-  reasons are saved with the run. The review is opt-in
-  (`--judge claude`, separate from `--agent` so every agent is graded on the
-  same scale; Codex is not offered, as it cannot run
-  without tools or host file reads), since it sends the task
-  prompt and every trial's code to the named provider; without it, or if it
-  fails or omits a rubric item for a trial, code quality comes from the
-  deterministic metrics alone, scored with the same benchmark rule as time and
-  tokens, and the report says so. Claude reviews with no tools, MCP servers or
-  host settings, from an empty folder; file contents come only from evidence
-  paths checked for links in every component.
-- **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
-  in the scoring version.
+  reasons are saved with the run. The review is done by the run's judge
+  (`--judge`, default the run's own agent and model: see
+  [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes));
+  with `--judge none`, or if the judge fails or omits a rubric item for a
+  trial, code quality comes from the deterministic metrics alone, scored with
+  the same benchmark rule as time and tokens, and the report says so. File
+  contents come only from evidence paths checked for links in every component.
+- **Consistent:** one judge agent and model for every agent under test, a fixed
+  prompt and rubric; the judge and model are recorded with the review.
 
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
@@ -651,20 +648,18 @@ its environment, or `harness`), a short action, and its evidence.
   (security and quality, no model). `skill_gates.json` keeps it, the reports
   show a short form, and critical and high findings join the suggested fixes
   with target `skill`.
-- **Optional model suggestions** only with an explicit `uplift report RUN --judge claude`
-  (`uplift run --judge` keeps to its blind code review, which sends only the
-  task prompt and code; this request also sends skill text and transcript
-  excerpts, so it is asked for separately). The judge gets why.json, the task prompt and the run's skill
-  files with line numbers, through the code review's sandboxed command (no
-  tools, no host settings), and follows SkillEvaluator's rules: each
+- **Model suggestions** from the run's judge (see
+  [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes)),
+  after the report. The judge gets why.json, the task prompt and the run's
+  skill files with line numbers, and follows SkillEvaluator's rules: each
   suggestion cites evidence; one whose cause is not established starts with
   "Hypothesis:" and says how to test it; environment problems are not skill
   defects; a guessed skill path is not a missing skill file; a check is never
   loosened so an agent passes; at most four. Suggestions without evidence or a
   known target, or that repeat a rule, are dropped. The result,
-  `why_judge.json`, records the why.json it read and is shown only while that
-  breakdown is current, apart from the rule-based fixes. Judge tokens never
-  count.
+  `why_judge.json`, records the why.json it read and its judge, and is shown
+  only while that breakdown is current, apart from the rule-based fixes. Judge
+  tokens never count.
 
 Suggestions are text in the reports. skill-uplift never edits the skills and
 never opens pull requests to them: the suggestions are input for skill changes
@@ -683,6 +678,84 @@ made separately, in the SDK's own repository.
 Reported beside the scores, never in them. Everything except the optional
 model suggestions is deterministic. Built from the engine's agent events in
 skill-uplift's own modules, so the copied report engine stays unchanged.
+
+### One judge: selectable, for code review and suggested fixes
+
+*Status: built (`skill_uplift/judge.py`).*
+
+*Problem.* Two model calls did the same kind of work through two paths, both
+opt-in and fixed to Claude: `--judge` on `run` and `sweep` did the blind code
+review, and `report RUN --judge` asked for suggested fixes. Agents under test
+vary (Claude Code, Codex, and later others such as Pi or OpenCode), and Claude
+is not available everywhere.
+
+*Design.*
+
+- **One option, both uses, on by default.** `uplift run` and `uplift sweep`
+  take `--judge auto|claude|codex|none`, default `auto`. After the trials the
+  judge does both the blind code review (code quality) and the suggested fixes
+  for "Why". `uplift rescore RUN --code-review` and `uplift rescore RUN
+  --fixes` redo either one later. `report` does not call a model. On by
+  default because the fixes are asked for anyway after a run; a call made
+  later costs the same.
+- **`auto` by default; a named judge to compare agents.** `auto` uses the
+  run's own agent and model (from the run's Harbor config), so judging needs no
+  provider beyond the one the run already used: Claude is not available in
+  every region, so a Claude default would fail there. Within a run both arms
+  get the same judge, so the comparison is fair. To compare agents on one
+  scale, name one judge (`--judge claude` or `codex`) for every run;
+  `--judge-model` chooses its model. An agent with no judge (neither Claude
+  nor Codex) needs a named judge or `none`.
+- **One mechanism.** One judge module runs both prompts the same way, with the
+  same rules: it judges artifacts and evidence, never decides a pass, cites
+  evidence, and marks unestablished causes "Hypothesis:". Code review stays
+  blind (shuffled, arm hidden); suggested fixes keep their rules (at most four,
+  environment problems are not skill defects, checks are never loosened).
+- **Sandboxed.** The judge reads untrusted code and transcripts, so it runs
+  with no tools: Claude as today (no tools, MCP servers or host settings, from
+  an empty folder); Codex, which has no such mode, in the diagnostics
+  investigator container (`docker/investigator/`) with only its inputs mounted
+  read-only, with the same credentials and endpoint as a `--agent codex` run:
+  a copy of the sign-in (`CODEX_AUTH_JSON_PATH`, else `~/.codex/auth.json`),
+  else `OPENAI_API_KEY`, plus `OPENAI_BASE_URL` and only the provider settings of `config.toml`
+  (`model`, `model_provider`, `openai_base_url`, `model_providers`; no MCP servers, hooks or plugins). It
+  runs as the invoking user, so the private staged folder is readable inside. Its tools
+  are turned off (commands, code mode, images, web search, MCP servers), so it
+  cannot read that sign-in. Codex 0.174 still lists some tools in the request
+  for some models (JavaScript `exec`, sub-agents, `request_user_input`, `wait`)
+  and no setting removes them; tested live, they cannot read a file or run a
+  command ("code-mode host is disabled", also in a sub-agent). Accepted; the copy is removed afterwards, also on SIGTERM. The
+  suggested fixes rebuild `why.json` first and are never asked about an older
+  breakdown.
+- **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
+  and model; the scoring version includes them. A summary warns when code quality was scored differently across runs
+  (a judge vs deterministic metrics, or different judges). A summary over runs with
+  different judges says so.
+- **Never blocks a run.** Without the judge's credentials, or if the judge
+  fails, the run still completes: code quality comes from the deterministic
+  metrics and the "Why" from its rules, and the report says the judge did not
+  run.
+
+*What is sent.* The code review sends the task prompt and each trial's code;
+the suggested fixes also send `why.json`, the skills' text and
+transcript-derived evidence, to the judge's provider (Anthropic for Claude,
+OpenAI for Codex). The agents under test already send the same material to
+their providers, so this is not a constraint; comparability is.
+
+*Tradeoffs.*
+- **Cost and time.** Two judge calls per run by default; `--judge none` skips
+  them. This reverses the earlier choice to keep model suggestions opt-in
+  (rejected then for cost and data sent): with `auto` the data goes only to
+  the provider the run already used, and one command gives the full report.
+- **Self-judging with `auto`.** An agent judges its own runs. Both arms get
+  the same judge, so a run's comparison is fair; across agents the judges
+  differ, so scores are not on one scale, and the summary says so. A named
+  judge keeps one judge's view across agents, at the price of needing that
+  provider.
+
+*Migration.* `report` no longer takes `--judge` (it points to
+`uplift rescore RUN --fixes`). Earlier `code_review.json` files record Claude
+as their judge.
 
 ## Roadmap
 
@@ -720,6 +793,10 @@ Open:
 
 Done:
 
+- **One judge** for the code review and the suggested fixes: on by default
+  (`auto`, the run's own agent and model), or Claude or Codex for every agent
+  (Codex in the diagnostics container), a chosen model; recorded, and mixed
+  judges flagged.
 - **Why an arm differs:** every agent action of every trial in one phase
   (commands and retries match the summary); for each measure that got worse
   with skills, the phases behind it, with the measured difference and what the
@@ -745,7 +822,8 @@ Done:
   300 SST-2 validation sentences outside the project's data;
   `model_eval/hf-loss/`, `model_eval/hf-wer/`: the project's generator with a
   verifier-only seed). A model that cannot be measured is n/a, not 0.
-- **Optional model judge** (`--judge claude`), under the rules in
+- **Model judge** (on by default since `--judge auto`; earlier opt-in with
+  `--judge claude`), under the rules in
   [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator):
   a blind review of every trial's code, in its own context, for code quality
   only; outcomes stay deterministic, and judge tokens never count.

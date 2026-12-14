@@ -11,11 +11,18 @@
 #   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
 #                          nop = run nothing; oracle = run the task's solution/solve.sh
 #   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
-#   --judge claude|none    who grades the code quality of every trial of a claude or codex run
-#                          (default: none = deterministic metrics; nop and oracle runs, which have
-#                          no agent-written code to compare, always use the metrics). A fixed judge, separate from --agent, so runs of different agents
-#                          are graded on the same scale; it gets the task prompt and the trials' code,
-#                          and runs with no tools or host file access (Codex cannot, so it is not offered)
+#   --judge auto|claude|codex|none
+#                          the judge (default: auto = the run's own agent and model, so it needs
+#                          no other provider; claude or codex = that judge for every agent, to
+#                          compare agents on one scale). After the trials it does the blind code
+#                          review (task prompt and the trials' code) and the suggested fixes for
+#                          report.md's Why (why.json, the task prompt and the skills). It runs
+#                          without tools: Claude on the host, Codex in the diagnostics container
+#                          with its tools off and the same credentials as --agent codex. none = deterministic code metrics and
+#                          rule-based fixes only. Skipped for nop and oracle (no agent-written code).
+#                          A failed judge never fails the run.
+#   --judge-model MODEL    the judge's model (default: the run's for auto; claude-opus-5-5 for claude;
+#                          the CLI's for codex)
 #   --attempts N           attempts per arm (default: 3; 1 for nop and oracle, which have no
 #                          agent variance). One attempt is too noisy to compare arms.
 #   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
@@ -55,7 +62,8 @@ PROMPT=""
 JOB_DIR=""
 AGENT="claude"
 MODEL=""
-JUDGE="none"
+JUDGE="auto"
+JUDGE_MODEL=""
 ATTEMPTS=
 ENV_TYPE="docker"
 CONCURRENT=2
@@ -70,6 +78,7 @@ while [[ $# -gt 0 ]]; do
     --agent) AGENT="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --judge) JUDGE="$2"; shift 2 ;;
+    --judge-model) JUDGE_MODEL="$2"; shift 2 ;;
     --attempts) ATTEMPTS="$2"; shift 2 ;;
     --env) ENV_TYPE="$2"; shift 2 ;;
     --concurrent) CONCURRENT="$2"; shift 2 ;;
@@ -135,8 +144,8 @@ case "$AGENT" in
   *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
 case "$JUDGE" in
-  none|claude) ;;
-  *) echo "unknown judge: $JUDGE (claude|none; Codex cannot run without tools, so it is not offered)" >&2; exit 2 ;;
+  auto|none|claude|codex) ;;
+  *) echo "unknown judge: $JUDGE (auto|claude|codex|none)" >&2; exit 2 ;;
 esac
 
 # mktemp -d creates the folder atomically with a unique suffix, so runs started
@@ -206,15 +215,23 @@ if [[ "$AGENT" != "nop" ]]; then
     || echo "Model evaluation failed; model quality shows n/a" >&2
 fi
 
-# Optional blind code review by the --judge (docs/design.md, "Graded scores").
-if [[ "$JUDGE" != "none" && ( "$AGENT" == "nop" || "$AGENT" == "oracle" ) ]]; then
-  echo "--judge $JUDGE ignored for --agent $AGENT (no agent-written code); code quality uses deterministic metrics" >&2
-elif [[ "$JUDGE" != "none" ]]; then
-  echo "Judging generated code with $JUDGE (blind, all trials together)..."
-  (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" --judge "$JUDGE") \
+# The judge (docs/design.md, "One judge"): blind code review, then the reports,
+# then suggested fixes (they need the report's why.json). Never fails the run.
+JUDGED=0
+if [[ "$JUDGE" != "none" && "$AGENT" != "nop" && "$AGENT" != "oracle" ]]; then
+  JUDGED=1
+  judge_args=(--judge "$JUDGE")
+  [[ -z "$JUDGE_MODEL" ]] || judge_args+=(--judge-model "$JUDGE_MODEL")
+  echo "Judging generated code with ${JUDGE/auto/$AGENT (auto)} (blind, all trials together)..."
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift review-code "$RUN_DIR" "${judge_args[@]}") \
     || echo "Code review failed; code quality uses deterministic metrics" >&2
 fi
 (cd "$ROOT" && uv run --quiet python -m skill_uplift report "$RUN_DIR" | grep -E '^(Summary|Full report):')
+if [[ $JUDGED -eq 1 ]]; then
+  echo "Suggesting fixes with ${JUDGE/auto/$AGENT (auto)}..."
+  (cd "$ROOT" && uv run --quiet python -m skill_uplift suggest-fixes "$RUN_DIR" "${judge_args[@]}") \
+    || echo "Suggested fixes failed; report.md keeps the rule-based fixes" >&2
+fi
 
 # Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
 # opt-in (SKILL_UPLIFT_DIAGNOSTICS=1): an investigator agent reads the trial

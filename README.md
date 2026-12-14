@@ -123,11 +123,10 @@ See [docs/design.md](docs/design.md) for the reasoning and
 uv tool install "harbor==0.27.0" --python 3.12      # once
 ln -s "$PWD/bin/uplift" ~/.local/bin/uplift          # once: `uplift` on your PATH
 
-# A task from the catalog
+# A task from the catalog (the run's own agent judges: reviews the code and suggests fixes)
 uplift run convert-pytorch --agent claude --attempts 3
 
-# Same, with a blind Claude review grading each trial's code quality
-# (default --judge none: deterministic code metrics)
+# Codex, judged by Claude (one judge to compare agents); or --judge none (no model calls)
 uplift run convert-pytorch --agent codex --judge claude
 
 # Your own prompt and job folder, no task folder needed
@@ -163,7 +162,7 @@ checks that did not always pass):
 uplift sweep --agent codex --ref 8587f97            # default task set; or name tasks
 uplift sweep --agent codex --ref 8587f97 --parallel 3 fedstats-tabular convert-pytorch
 uplift sweep --agent codex --ref 8587f97 --diagnose  # also run root-cause diagnostics (optional)
-uplift sweep --agent codex --ref 8587f97 --judge claude  # code quality by a blind Claude review (optional)
+uplift sweep --agent codex --ref 8587f97 --judge none   # no judge: metrics and rule-based fixes only
 ```
 
 The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console), `skill_gates.json` and `skill_gates.log` (the skill gates scan, once before the tasks) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it: `uplift report sweeps/<sweep>`; to combine
@@ -233,7 +232,8 @@ For `uplift run`; `uplift sweep` passes them to every task.
 |---|---|---|
 | `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs nothing and `oracle` runs the task's reference solution; both run only the baseline arm, to check the setup) |
 | `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
-| `--judge claude\|none` | `none` | Who grades code quality in the overall score: `none` uses deterministic metrics; `claude` adds a blind review of every trial's code, the same judge whatever `--agent` is. Codex is not offered, because it cannot run without tools. It affects only code quality (weight 0.06 of the overall score), never pass/fail, the outcome or the cost measures. Ignored for `nop` and `oracle` |
+| `--judge auto\|claude\|codex\|none` | `auto` | The judge. `auto`: the run's own agent and model, so no other provider is needed (Claude is not available everywhere). `claude` or `codex`: that judge for every agent, to compare agents on one scale (the summary flags runs judged differently). After the trials it does the blind code review (code quality, weight 0.06 of the overall score; never pass/fail, the outcome or the cost measures) and the suggested fixes for the Why. Claude runs without tools on the host; Codex in a container with no tools, and with the same credentials and endpoint as `--agent codex` (`codex login`, else `OPENAI_API_KEY`; `OPENAI_BASE_URL` and the provider settings of `config.toml`, not its MCP servers). `none`: deterministic metrics and rule-based fixes only. Skipped for `nop` and `oracle`; a failed judge never fails the run |
+| `--judge-model MODEL` | the run's model (`auto`); `claude-opus-5-5` (Claude); the CLI's default (Codex) | The judge's model |
 | `--attempts N` | 3 (1 for `nop`, `oracle`) | Attempts per arm. One attempt is too noisy to compare arms |
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
 | `--concurrent N` | 2 | Trials run at the same time per arm |
@@ -250,7 +250,7 @@ jobs/20261206_153000-convert-pytorch-claude/
 ├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
 ├── task_input.json    which task input or pair produced it
 ├── why.json           phase breakdown per trial and suggested fixes (from report)
-├── why_judge.json     model suggestions for the Why (uplift report RUN --judge claude)
+├── why_judge.json     the judge's suggested fixes for the Why
 ├── sdk.lock.json      SDK revision, wheel hashes, skill list
 ├── baseline/          one folder per trial: result, agent logs, verifier checks and evidence
 └── with_skills/
@@ -266,13 +266,13 @@ StatisticsPrivacyFilter on statistics results"). See
 Code quality in the overall score comes from deterministic metrics (lines,
 branching complexity, custom framework subclasses) unless a blind agent review
 is recorded. The judge decides only this part (weight 0.06): checks, the outcome,
-time, tokens, commands and retries are measured, not judged. The review is opt-in because it sends the task prompt and every
-trial's code to the judge: add `--judge claude` to `uplift run` or
-`uplift sweep` (the judge is separate from `--agent`, so every agent is graded
-on the same scale), or run it on a finished run. Claude runs it
-with no tools, MCP servers or host settings, from an empty folder. Codex is not
-offered as a reviewer: it has no mode without tools or host file reads, and the
-trials' code in the prompt is untrusted.
+time, tokens, commands and retries are measured, not judged. The review runs
+by default with the judge (`--judge`, default `auto`: the run's own agent and
+model; `--judge claude` or `codex` grades every agent on one scale); it gets the task prompt and every
+trial's code. The judge never runs with tools on the host: Claude runs with no
+tools, MCP servers or host settings, from an empty folder; Codex runs in the
+diagnostics container. Each result records its judge and model, and the sweep
+summary says when runs were judged differently. To redo it on a finished run:
 
 ```bash
 uplift rescore jobs/<run> --code-review   # writes jobs/<run>/code_review.json, then refreshes the reports
@@ -328,11 +328,10 @@ tokens, commands, retries; time and tokens start from the measured difference
 and say how much the phases leave unattributed),
 the recovery loops with their error class, and **suggested fixes**. Each fix
 names a target (skill, SDK, task or harness) and cites its evidence; gate
-findings join them. The fixes are rule-based, with no model; with an explicit
-`uplift report jobs/<run> --judge claude` (never from `uplift run` or
-`uplift sweep`, whose `--judge` sends only the task prompt and code), a judge model in a sandboxed session adds up to four
-more, each citing evidence and marked "Hypothesis:" when the cause is not
-established (`jobs/<run>/why_judge.json`). The full report's trial table shows a
+findings join them. The rule-based fixes need no model; the judge (the same
+`--judge` as the code review, after the report) adds up to four more, each
+citing evidence and marked "Hypothesis:" when the cause is not established
+(`jobs/<run>/why_judge.json`; redo with `uplift rescore jobs/<run> --fixes`). The full report's trial table shows a
 bar per trial of its commands by phase. Suggestions are text only:
 skill-uplift never edits skills. In the sweep summary, the title is fixed
 ("Skill uplift summary"), each arm's board shows its pass count, and every

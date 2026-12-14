@@ -167,3 +167,12 @@ def test_html_board_counts_each_arm_when_trial_counts_differ(tmp_path):
     page = render_html([task], tmp_path)
     assert "Without skills<small>2 of 2</small>" in page and "With skills<small>3 of 4</small>" in page
     assert "Pass rate 100% without skills, 75% with" in page
+
+
+def test_markdown_row_links_the_run_reports_relative_to_the_summary(tmp_path, monkeypatch):
+    run = _run(tmp_path / "jobs", "20261212_1-fedstats-tabular-codex-aaaa", "8587f97b7abc")
+    (run / "report.md").write_text("# report")
+    monkeypatch.setattr(summary, "load_run", lambda _: [_trial("baseline", 0, 300, 1000), _trial("with_skills", 1, 200, 900)])
+    row = next(line for line in summary.render([run], out_dir=tmp_path).splitlines() if line.startswith("| fedstats"))
+    # Only files that exist are linked: no bench/metrics_report.html here.
+    assert row.endswith(f"| {run.name} [report](<jobs/{run.name}/report.md>) |")

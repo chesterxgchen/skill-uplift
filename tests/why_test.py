@@ -271,19 +271,17 @@ def test_judge_prompt_never_substitutes_placeholders_inside_the_data():
 
 
 def test_judge_suggestions_reach_the_report_and_go_stale_with_the_breakdown(tmp_path, monkeypatch):
-    from skill_uplift import code_review, why_judge
+    from skill_uplift import judge as judges
+    from skill_uplift import why_judge
     run = _judged_run(tmp_path)
     reply = {"suggestions": [{"target": "task", "title": "config.json missing", "text": "Hypothesis: the image lacks it.",
                               "action": "Add it to the task.", "evidence": ["a: FileNotFoundError"]}]}
 
-    class Done:
-        returncode, stdout, stderr = 0, json.dumps(reply), ""
-
     seen = {}
-    monkeypatch.setattr(code_review, "REVIEWERS", {"claude": ["fake-judge"]})
-    monkeypatch.setattr(why_judge.subprocess, "run", lambda cmd, **k: seen.update(cmd=cmd, input=k["input"]) or Done())
+    monkeypatch.setattr(judges, "ask", lambda judge, prompt, model=None: seen.update(judge=judge, input=prompt)
+                        or json.dumps(reply))
     why_judge.judge(run, "claude")
-    assert seen["cmd"] == ["fake-judge"] and "WHY.JSON" in seen["input"]
+    assert seen["judge"] == "claude" and "WHY.JSON" in seen["input"]
     lines = "\n".join(why_judge.markdown(why_judge.load(run)))
     assert "### Model suggestions" in lines and "[task] config.json missing" in lines
     (run / why.RESULT_FILE).write_text((run / why.RESULT_FILE).read_text().replace('"schema"', '"schema" ', 1))
@@ -325,7 +323,7 @@ def test_a_single_citation_given_as_a_string_stays_one_citation():
     assert kept[0]["evidence"] == ["SKILL.md:23"]
 
 
-def test_a_breakdown_that_cannot_be_rebuilt_is_removed_and_never_judged(tmp_path, monkeypatch, capsys):
+def test_a_breakdown_that_cannot_be_rebuilt_is_removed(tmp_path, monkeypatch):
     import shutil
     import sys
 
@@ -339,27 +337,23 @@ def test_a_breakdown_that_cannot_be_rebuilt_is_removed_and_never_judged(tmp_path
     asked = []
     monkeypatch.setattr(why_judge, "judge", lambda *a: asked.append(a))
     monkeypatch.setattr(cli, "render", lambda run_dir, **_: "report\n", raising=False)
-    monkeypatch.setattr(sys, "argv", ["skill_uplift", "report", str(run), "--no-bench", "--judge", "claude"])
+    monkeypatch.setattr(sys, "argv", ["skill_uplift", "report", str(run), "--no-bench"])
     try:
         cli.main()
     except Exception:  # noqa: BLE001 - rendering a synthetic run is not what this test checks
         pass
-    assert not (run / why.RESULT_FILE).exists() and not asked
-    assert "no current breakdown" in capsys.readouterr().out
+    assert not (run / why.RESULT_FILE).exists() and not asked  # report itself never calls a model
 
 
 def test_a_report_that_could_not_rebuild_the_breakdown_omits_earlier_model_suggestions(tmp_path, monkeypatch):
-    from skill_uplift import code_review, why_judge
+    from skill_uplift import judge as judges
+    from skill_uplift import why_judge
     from skill_uplift.report import why_section
 
     run = _judged_run(tmp_path)
     reply = {"suggestions": [{"target": "task", "title": "old advice", "text": "x", "evidence": ["e"]}]}
 
-    class Done:
-        returncode, stdout, stderr = 0, json.dumps(reply), ""
-
-    monkeypatch.setattr(code_review, "REVIEWERS", {"claude": ["fake-judge"]})
-    monkeypatch.setattr(why_judge.subprocess, "run", lambda cmd, **k: Done())
+    monkeypatch.setattr(judges, "ask", lambda *a, **k: json.dumps(reply))
     why_judge.judge(run, "claude")
     assert "old advice" in "\n".join(why_section(run, why_current=True))
     assert "old advice" not in "\n".join(why_section(run, why_current=False))
