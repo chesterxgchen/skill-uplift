@@ -251,16 +251,15 @@ def _skills_opened(actions: list[dict]) -> list[str]:
 
 def _errored_tools(text: str) -> set[str]:
     """Ids of non-shell tool calls whose result is an error (e.g. a Read of a missing file)."""
-    from skill_uplift.analysis.harness.reports._events import (_event_payloads, message_content_items,
-                                                               tool_result_output)
+    from skill_uplift.analysis.harness.reports._events import _event_payloads, message_content_items
 
     found = set()
     for payload in _event_payloads(text):
         for item in message_content_items(payload):
             if item.get("type") != "tool_result":
                 continue
-            output = tool_result_output(payload, item) or ""
-            if item.get("is_error") or "does not exist" in output or "No such file" in output:
+            # The structured flag only: a skill's own text may well say "does not exist".
+            if item.get("is_error"):
                 found.add(str(item.get("tool_use_id") or ""))
     return found
 
