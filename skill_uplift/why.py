@@ -170,6 +170,7 @@ def trial_breakdown(record: Path) -> dict | None:
     text = path.read_text(errors="replace")
     run = {"agent_events_text": text}
     results = {e["id"]: e for e in agent_command_events(run)}
+    errored = _errored_tools(text)
     counted = {e.get("id") for e in _logic.command_failure_events(run)}
     actions: list[dict] = []
     pending = {"new": 0, "cached": 0, "output": 0}
@@ -204,7 +205,8 @@ def trial_breakdown(record: Path) -> dict | None:
                 if phase is None and actions:
                     phase = actions[-1]["phase"]
                 act = {"t": stamp, "command": str(block.get("name") or ""), "output": "", "is_command": False,
-                       "job": False, "failed": False, "job_failed": False, "phase": phase or "other",
+                       "job": False, "failed": str(block.get("id") or "") in errored, "job_failed": False,
+                       "phase": phase or "other",
                        # A Read of skills/x/SKILL.md, or the Skill tool's skill name, for skills_opened.
                        "skill_text": " ".join(str(v) for v in tool_input.values() if isinstance(v, str))
                        + (f" /{tool_input.get('skill')}/SKILL.md" if str(block.get("name")).lower() == "skill"
@@ -233,7 +235,7 @@ def _skills_opened(actions: list[dict]) -> list[str]:
     for a in actions:
         if a["is_command"]:
             texts = [seg for seg in re.split(r"[;&|\n]+", a["command"]) if _reads(seg)]
-        elif a["command"].lower() in _READ_TOOLS:
+        elif a["command"].lower() in _READ_TOOLS and not a.get("failed"):  # a failed Read read nothing
             texts = [a.get("skill_text") or ""]
         else:
             texts = []
@@ -245,6 +247,22 @@ def _skills_opened(actions: list[dict]) -> list[str]:
                 if name not in seen and not missing and not (a.get("failed") and len(texts) == 1):
                     seen.append(name)
     return seen
+
+
+def _errored_tools(text: str) -> set[str]:
+    """Ids of non-shell tool calls whose result is an error (e.g. a Read of a missing file)."""
+    from skill_uplift.analysis.harness.reports._events import (_event_payloads, message_content_items,
+                                                               tool_result_output)
+
+    found = set()
+    for payload in _event_payloads(text):
+        for item in message_content_items(payload):
+            if item.get("type") != "tool_result":
+                continue
+            output = tool_result_output(payload, item) or ""
+            if item.get("is_error") or "does not exist" in output or "No such file" in output:
+                found.add(str(item.get("tool_use_id") or ""))
+    return found
 
 
 def _reads(segment: str) -> bool:

@@ -125,3 +125,21 @@ def test_a_failed_read_is_not_a_read():
 def test_a_fractional_reward_is_not_a_pass(tmp_path, monkeypatch):
     tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 0.5})])
     assert [i["title"] for i in issues.collect(tasks)] == ["Trial failed without a named check"]
+
+
+def test_a_failed_read_tool_call_is_not_a_read(tmp_path):
+    from skill_uplift.why import trial_breakdown
+
+    def assistant(tool_id, path):
+        return {"event_type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": tool_id, "name": "Read", "input": {"file_path": path}}]}}
+
+    def result(tool_id, text, error=False):
+        return {"event_type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": tool_id, "content": text, "is_error": error}]}}
+
+    events = [assistant("a", "/s/nvflare-convert-huggingface/SKILL.md"),
+              result("a", "File does not exist.", True),
+              assistant("b", "/s/nvflare-convert-pytorch/SKILL.md"), result("b", "# PyTorch")]
+    (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    assert trial_breakdown(tmp_path)["skills_opened"] == ["nvflare-convert-pytorch"]
