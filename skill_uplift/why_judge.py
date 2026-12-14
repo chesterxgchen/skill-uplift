@@ -43,6 +43,9 @@ Rules:
 - Never suggest loosening a check, a test or the task so an agent passes.
 - TRIALS is the result: call something a regression or a failure only when TRIALS or the
   arm averages show it. A check that failed in TRIALS names what failed; do not guess others.
+- A skill fix must also cite the skill text (file:line) that led the agent to act, or the
+  missing guidance the task needed. An agent's own guess (a path, a command or a skill it
+  chose to open) that no skill text suggests is agent behavior, not a skill defect.
 - A skill or SDK fix must cite a with-skills trial. The baseline never reads the skills,
   so a baseline-only error is comparison, not evidence against them.
 - Both arms of a run use the same task image and environment. Never suggest pinning,

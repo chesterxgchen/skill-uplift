@@ -257,6 +257,18 @@ def _ledger_reasons(report: dict) -> list[dict]:
     return out
 
 
+# SkillSpector sends one OSV query batch per dependency file, at most this many a scan
+# (MAX_OSV_QUERY_BATCHES in its osv_client.py); further files end the scan as output_limit.
+OSV_BATCH_LIMIT = 4
+_DEPENDENCY_FILES = re.compile(r"(requirements[\w.-]*\.txt|pyproject\.toml|package\.json|Pipfile|setup\.py)$")
+
+
+def dependency_files(skill_dir: Path) -> list[str]:
+    """The skill's dependency manifests, as the scanner's dependency audit finds them."""
+    return sorted(str(p.relative_to(skill_dir)) for p in skill_dir.rglob("*")
+                  if p.is_file() and _DEPENDENCY_FILES.search(p.name) and "__pycache__" not in p.parts)
+
+
 def apply_scanner_notes(result: dict, report: dict, skill_dir: Path) -> dict:
     """Say what scanner limits are behind a result, and do not count a scan
     as incomplete when only false reference misses made it so."""
@@ -274,8 +286,15 @@ def apply_scanner_notes(result: dict, report: dict, skill_dir: Path) -> dict:
                          f"files over about {SIZE_LIMIT_BYTES // 1000} KB as obfuscated text; split the file")
     capped = sorted({str(exc.get("path")) for exc in reasons if exc.get("reason_code") == "output_limit"})
     if capped:
-        notes.append(f"scanner output limit reported at {', '.join(capped[:3])}: the scanner hit its cap on "
-                     "findings there, a scanner limit rather than a finding in that file")
+        deps = dependency_files(skill_dir)
+        if len(deps) > OSV_BATCH_LIMIT:
+            notes.append(f"scanner output limit: the scanner looks up at most {OSV_BATCH_LIMIT} dependency files "
+                         f"per scan and this skill has {len(deps)} ({', '.join(deps[:6])}); "
+                         f"{len(deps) - OSV_BATCH_LIMIT} not checked, so the scan is incomplete; merge or "
+                         "remove dependency files")
+        else:
+            notes.append(f"scanner output limit reported at {', '.join(capped[:3])}: the scanner hit an internal "
+                         "cap there, a scanner limit rather than a finding in that file")
     # Decided on every location and name, not the shortened list the report shows.
     refs = unresolved_references(report, skill_dir, full=True)
     codes = {str(exc.get("reason_code")) for exc in reasons}
