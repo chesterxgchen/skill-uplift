@@ -35,15 +35,16 @@ def test_codex_judge_runs_sandboxed_in_the_container_with_a_model_before_stdin()
     assert "-m" not in judge.codex_command()  # the CLI's default model
 
 
-def test_codex_judge_uses_the_container_with_a_key_and_the_host_sandbox_without(monkeypatch, tmp_path):
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    assert judge.codex_mode() == "container"
-    monkeypatch.delenv("OPENAI_API_KEY")
-    assert judge.codex_mode() == "host, read-only sandbox"
-    host = judge.codex_command("gpt-x", str(tmp_path))
-    assert host[host.index("--sandbox") + 1] == "read-only" and "--ignore-rules" in host
-    assert host[host.index("--cd") + 1] == str(tmp_path) and host[-3:] == ["-m", "gpt-x", "-"]
-    assert judge.describe("codex")["sandbox"] == "host, read-only sandbox"
+def test_codex_judge_finds_the_sign_in_like_the_agent_run(monkeypatch, tmp_path):
+    monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert judge.codex_auth_json() is None
+    (tmp_path / "auth.json").write_text("{}")
+    assert judge.codex_auth_json() == tmp_path / "auth.json"
+    other = tmp_path / "other.json"
+    other.write_text("{}")
+    monkeypatch.setenv("CODEX_AUTH_JSON_PATH", str(other))
+    assert judge.codex_auth_json() == other
     with pytest.raises(judge.JudgeError, match="unknown judge"):
         judge.ask("gemini", "prompt")
 
