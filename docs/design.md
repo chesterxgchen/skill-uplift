@@ -682,8 +682,8 @@ made separately, in the SDK's own repository.
 - The sweep summary: one line per task, and Needs attention items that say
   what to do and link to the task's report and gate card; a fix seen in
   several tasks shows once, with the tasks under it. Items are grouped by
-  where the fix goes (Skill, NVFLARE SDK, Harness), then scores and cost,
-  then skill gates (folded: the gate cards repeat them).
+  where the fix goes (Skill, NVFLARE SDK, Harness), then failed security gates, then scores
+  and cost, then other skill gate states (folded: the gate cards repeat them).
 
 Reported beside the scores, never in them. Everything except the optional
 model suggestions is deterministic. Built from the engine's agent events in

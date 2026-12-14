@@ -773,3 +773,24 @@ def test_code_mode_lists_mapped_to_exec_command_become_one_call_each():
     # Commands named at each call are unchanged.
     direct = 'await tools.exec_command({cmd:"pwd"}); await tools.exec_command({cmd:"ls"})'
     assert [a["cmd"] for _, a in _code_mode_calls(direct)] == ["pwd", "ls"]
+
+
+def test_a_patch_beside_a_direct_command_is_not_read_as_a_mapped_batch():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    script = ('const patch = ["*** Begin Patch", "*** End Patch"].join("\\n"); await tools.apply_patch(patch);\n'
+              'text(await tools.exec_command({cmd:"python -B generate_job.py"}))')
+    assert _code_mode_calls(script) == [("exec_command", {"cmd": "python -B generate_job.py"})]
+
+
+def test_batch_results_are_not_assigned_when_some_are_missing():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    script = ('const cmds=[{cmd:"cat /root/.agents/skills/a/SKILL.md"},{cmd:"python job.py"}];'
+              "await Promise.allSettled(cmds.map(x=>tools.exec_command(x)))")
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c",
+                                         "content": 'Script ran\nOutput:\n{"exit_code": 1, "output": "sim failed"}'}]}}
+    out = _expand_code_mode(step)
+    assert [c["arguments"]["cmd"] for c in out["tool_calls"]] == ["cat /root/.agents/skills/a/SKILL.md", "python job.py"]
+    assert out["observation"]["results"] == []  # one result for two commands: none is guessed

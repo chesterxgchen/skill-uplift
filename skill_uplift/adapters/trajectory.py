@@ -359,7 +359,9 @@ def _steps_events(
 
 
 _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
-_CODE_MODE_MAPPED = re.compile(r"\btools\.exec_command\(\s*[A-Za-z_$]")
+# A list mapped one by one to exec_command: .map(x => tools.exec_command(x)),
+# .map(cmd => tools.exec_command({cmd, ...})) or .map(async ([n, a]) => ...).
+_CODE_MODE_MAP_CALL = re.compile(r"\.map\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>[^;]*?\btools\.exec_command\(")
 # A JavaScript string literal in any of its three forms: "...", '...' or a
 # `...` template literal (Codex writes multi-line commands as templates).
 _JS_STRING = r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
@@ -399,10 +401,10 @@ def _mapped_commands(script: str, starts: list) -> list[str] | None:
     cmds.map(x => tools.exec_command(x)) over {cmd: "..."} objects, or
     cmds.map(cmd => tools.exec_command({cmd, ...})) over strings. In list
     order; None when the script names its commands at each call instead."""
-    if any(_CODE_MODE_CMD.search(script, m.end(), m.end() + 400) for m in starts):
+    mapped = _CODE_MODE_MAP_CALL.search(script)
+    if mapped is None:
         return None
-    call = _CODE_MODE_MAPPED.search(script) or (starts[0] if starts else None)
-    head = script[:call.start()] if call else ""
+    head = script[:mapped.start()]
     listed = head.find("[")
     if listed < 0:
         return None
@@ -471,6 +473,10 @@ def _expand_code_mode(step: dict) -> dict:
                 new_results.append(results[call_id])
             continue
         outputs = _code_mode_results(_text(_dict(results.get(call_id)).get("content")))
+        if len(outputs) != len(inner):
+            # Some results are missing (truncated output): matching in order could
+            # give one command another's exit code, so none is assigned.
+            outputs = []
         for index, (name, arguments) in enumerate(inner):
             inner_id = f"{call_id}#{index}"
             new_calls.append({"tool_call_id": inner_id, "function_name": name, "arguments": arguments})
