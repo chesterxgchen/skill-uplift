@@ -608,12 +608,7 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
             if t["arms"][arm]["outcome"] is None and t["arms"][arm]["trials"]:
                 items.append(_item(f"<b>{name}</b>: {label} outcome is n/a (a required part was not measured)",
                                    "", links))
-        if t["gaps"]:
-            items.append(_item(f"<b>{name}</b>: with-skills checks that did not always pass: " + _e("; ".join(t["gaps"])),
-                               "", links))
-        failures = b["failures"] + k["failures"]
-        if failures:
-            items.append(_item(f"<b>{name}</b>: {failures} agent or infrastructure failure(s)", "", links))
+        # Failed checks and failures are Issues (listed first, across tasks).
         for fix in fixes:
             if fix["target"] == "skill" and "SkillEvaluator" in " ".join(fix.get("evidence") or []):
                 continue  # gate findings are listed once, under the skill below
@@ -648,6 +643,29 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
                     items.append(_item(
                         f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)",
                         area_fix, [f'<a href="#{_slug(skill["name"])}">gate card</a>']))
+    return items
+
+
+def _issue_items(tasks: list[dict], out_dir: Path | None) -> list[str]:
+    """The sweep's issues (skill_uplift/issues.py), as attention items."""
+    from skill_uplift import issues
+
+    items = []
+    for i in issues.collect(tasks, out_dir):
+        trials = [x for x in i["trials"] if x["trial"]]
+        count = f"{len(trials)} trial(s)" if trials else f"{len(i['trials'])} run(s)"
+        runs = {t["run"]: Path(t["run_dir"]) for t in tasks if t.get("run_dir")}
+        per = "".join(
+            f'<span class="per"><b>{_e(x["trial"] or x["task"])}</b>: {_e(x["detail"])} '
+            f'{_link(out_dir, runs[x["run"]] / "report.md", "report") if out_dir and x["run"] in runs else ""}</span>'
+            for x in i["trials"])
+        evidence = f'<span class="per">{_e(i["evidence"])}</span>' if i.get("evidence") else ""
+        # Few trials: shown open, as they are the issue; the judge's merged runs fold away.
+        fold = "<details open>" if trials and len(i["trials"]) <= 3 else "<details>"
+        items.append(_item(
+            f'<b>{_e(i["title"])}</b> [fix in {_e(i["fix_in"])}]: {_e(i["impact"])}; {count} in '
+            f'{_e(", ".join(i["tasks"]))}{evidence}',
+            "", [f"{fold}<summary>{'trials' if trials else 'runs'}</summary>{per}</details>"]))
     return items
 
 
@@ -704,7 +722,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
             _tile("Retries per trial", *paired("retries"), "cnt", "cnt", True),
         ]
     )
-    attention = _attention(tasks, out_dir)
+    attention = _issue_items(tasks, out_dir) + _attention(tasks, out_dir)
     attention_html = (
         '<div class="attn">' + "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in attention) + "</div>"
         if attention

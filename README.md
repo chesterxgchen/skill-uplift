@@ -168,6 +168,17 @@ uplift sweep --agent codex --ref 8587f97 --judge none   # no judge: metrics and 
 The summary is written to `sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/` as `summary.md`, `summary.html` and `summary.json`, with `sweep.json` (settings and run folders), `sweep.log` (the console), `skill_gates.json` and `skill_gates.log` (the skill gates scan, once before the tasks) and each task's log under `logs/`. The task runs themselves stay in `jobs/` as before; sweeps are kept out of it because Harbor's tools read every folder there as a Harbor job. To rebuild it: `uplift report sweeps/<sweep>`; to combine
 runs from several sweeps: `uplift report jobs/<run> jobs/<run> ... --out FILE`.
 
+The summary starts with **Issues**: problems to act on, found across all runs,
+each with its impact, the trials that show it and where the fix belongs (skill,
+NVFLARE SDK or harness). From the runs' recorded evidence: with-skills checks
+that failed (for a source edit, which files), agent or infrastructure failures,
+results that could not be scored, and a converter opened before the one the
+agent used. Then the runs' suggested fixes, merged by the judge after the sweep
+(one call, the same judge as the runs; `issues_judge.json` in the sweep folder)
+so the same problem seen in several runs is one issue. `uplift report` reuses
+that merge while the runs' suggestions are unchanged, and otherwise lists them
+per run; it never calls a model.
+
 ## Inputs: where the prompt and the job folder go
 
 There are two ways to say what to run.

@@ -116,6 +116,11 @@ def main() -> None:
 
     judge_options(cr, "the task prompt and every trial's code")
     cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
+    mi = sub.add_parser("merge-issues", help="The judge merges the runs' suggested fixes into the summary's "
+                                             "issues (SUMMARY_DIR/issues_judge.json), then rewrites the summary")
+    mi.add_argument("run_dirs", nargs="+", type=Path)
+    mi.add_argument("--out", type=Path, required=True, help="The summary file (its folder gets issues_judge.json)")
+    judge_options(mi, "every run's suggested fixes")
     sf = sub.add_parser("suggest-fixes", help="The judge's suggested fixes for the Why (RUN_DIR/why_judge.json), then report.md")
     sf.add_argument("run_dir", type=Path)
     judge_options(sf, "why.json, the task prompt and the run's skills")
@@ -225,6 +230,19 @@ def main() -> None:
         from skill_uplift.code_review import review_run
 
         print(f"Code review: {review_run(args.run_dir, reviewer=args.judge, seed=args.seed, model=args.judge_model)}")
+    elif args.command == "merge-issues":
+        from skill_uplift import issues, summary
+
+        tasks = summary.collect(args.run_dirs)
+        done = issues.merge(tasks, args.out.parent, args.judge, args.judge_model)
+        args.out.write_text(summary.render(args.run_dirs, tasks, args.out.parent))
+        if tasks:
+            from skill_uplift.summary_html import render_html
+
+            page = args.out.with_suffix(".html")
+            page.write_text(render_html(tasks, page.parent.resolve()))
+        print(f"Issues: merged by the judge into {done}; refreshed {args.out}" if done
+              else "Issues: no suggested fixes to merge")
     elif args.command == "suggest-fixes":
         from skill_uplift import why_judge
 

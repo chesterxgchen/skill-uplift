@@ -204,7 +204,11 @@ def trial_breakdown(record: Path) -> dict | None:
                 if phase is None and actions:
                     phase = actions[-1]["phase"]
                 act = {"t": stamp, "command": str(block.get("name") or ""), "output": "", "is_command": False,
-                       "job": False, "failed": False, "job_failed": False, "phase": phase or "other"}
+                       "job": False, "failed": False, "job_failed": False, "phase": phase or "other",
+                       # A Read of skills/x/SKILL.md, or the Skill tool's skill name, for skills_opened.
+                       "skill_text": " ".join(str(v) for v in tool_input.values() if isinstance(v, str))
+                       + (f" /{tool_input.get('skill')}/SKILL.md" if str(block.get("name")).lower() == "skill"
+                          and tool_input.get("skill") else "")}
             act["tokens"], pending = pending, {"new": 0, "cached": 0, "output": 0}
             actions.append(act)
     _mark_retries(actions)
@@ -213,7 +217,21 @@ def trial_breakdown(record: Path) -> dict | None:
             "skill_text_tokens": _skill_text(actions),
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
-            "skill_reads": sum(a["phase"] == "read skills" for a in actions)}
+            "skill_reads": sum(a["phase"] == "read skills" for a in actions),
+            "skills_opened": _skills_opened(actions)}
+
+
+_SKILL_FILE = re.compile(r"([A-Za-z0-9_.-]+)/SKILL\.md\b")
+
+
+def _skills_opened(actions: list[dict]) -> list[str]:
+    """Skills whose SKILL.md the agent opened, in first-opened order."""
+    seen: list[str] = []
+    for a in actions:
+        for name in _SKILL_FILE.findall(a.get("skill_text") or a["command"]):
+            if name not in seen:
+                seen.append(name)
+    return seen
 
 
 def _mark_retries(actions: list[dict]) -> None:
@@ -430,7 +448,8 @@ def analyze(run_dir: Path) -> dict | None:
                                                          if f in t["missing_skill_files"]),
                                         "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
-            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"]} for t in ts] for arm, ts in trials.items()}}
+            "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"]}
+                             for t in ts] for arm, ts in trials.items()}}
     data["why"] = explain(data)
     data["suggestions"] = suggest(data, run_dir)
     return data

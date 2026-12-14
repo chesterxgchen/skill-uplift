@@ -5,6 +5,11 @@ Everything here is optional; a missing attribute falls back to the generic
 default in skill_uplift.plugins.
 """
 
+# One converter per framework: the agent should pick one after inspecting the source.
+ALTERNATIVE_SKILLS = (
+    ("nvflare-convert-pytorch", "nvflare-convert-lightning", "nvflare-convert-huggingface"),
+)
+
 SCORE_LABELS = {
     "reward": "Success (all checks)",
     "source_unmodified": "Source unmodified",
