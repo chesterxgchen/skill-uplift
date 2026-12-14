@@ -939,9 +939,11 @@ Open:
 9. **Trials per arm.** Three trials per arm puts run-to-run variation near
    ±0.05 overall; a ship/keep decision on small differences needs more trials
    or repeated sweeps.
-10. **SkillEvaluator reference resolution.** Gates stay "incomplete" when the
-   scanner takes module names, versions or generated files for missing files;
-   the fix belongs in SkillEvaluator (to be reported upstream).
+10. **SkillEvaluator scanner limits.** The scanner takes module names, versions
+   and generated files for missing files, reports files over about 175 KB as
+   obfuscated text, and stops at a cap on findings. The gates name each case
+   (scanner notes); when false reference misses are the only gap, the skill
+   counts as passed. SkillEvaluator itself is not changed.
 11. **SkillEvaluator beyond Tier-1** (deferred, see
    [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
    LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
