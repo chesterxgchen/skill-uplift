@@ -357,3 +357,20 @@ def test_a_report_that_could_not_rebuild_the_breakdown_omits_earlier_model_sugge
     why_judge.judge(run, "claude")
     assert "old advice" in "\n".join(why_section(run, why_current=True))
     assert "old advice" not in "\n".join(why_section(run, why_current=False))
+
+
+def test_the_judge_gets_each_trials_result_and_the_input_rules(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from skill_uplift import why_judge
+    from skill_uplift.loaders import harbor
+
+    trial = SimpleNamespace(trial="t1", arm="with_skills", exception=None,
+                            valid_rewards={"reward": 0.0, "job_generated": 1.0, "source_unmodified": 0.0})
+    monkeypatch.setattr(harbor, "load_run", lambda _: [trial])
+    rows = why_judge.trial_results(tmp_path, {"trials": {"with_skills": [{"trial": "t1", "skills_opened": ["s"]}]}})
+    assert rows == [{"trial": "t1", "arm": "with_skills", "passed": False, "failed_checks": ["source_unmodified"],
+                     "exception": None, "skills_opened": ["s"]}]
+    prompt = why_judge.build_prompt("{}", "task", "skills", '[{"trial": "t1"}]')
+    assert 'TRIALS:\n<<<\n[{"trial": "t1"}]' in prompt
+    assert "Never suggest giving the agent more" in prompt and "same task image" in prompt
