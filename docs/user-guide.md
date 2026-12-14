@@ -20,8 +20,8 @@ uv tool install "harbor==0.27.0" --python 3.12      # once
 ln -s "$PWD/bin/uplift" ~/.local/bin/uplift          # once: `uplift` on your PATH
 ```
 
-Without the link, call `bin/uplift` from this repository, or the scripts it runs
-(`bin/run.sh` for one task, `bin/sweep.sh` for a sweep, with the same options).
+Without the link, use `bin/uplift` or the scripts it runs; see
+[Commands](#commands).
 Requirements are listed in the [README](../README.md#requirements).
 
 ## Commands
@@ -40,6 +40,27 @@ under `jobs/`); a **sweep** is several tasks (a folder under `sweeps/`).
 | `uplift sdk prepare` | Build an SDK revision's wheels and skills ahead of time (runs do it on demand) |
 
 `uplift COMMAND --help` shows each command's options.
+
+**Without `uplift` on your PATH.** Use `bin/uplift` from this repository, or
+the script each command runs. The scripts take the same options; `uplift` only
+adds two conveniences: a task may be given by name from any folder, and
+`--sdk-repo` and `--out` paths are made absolute. Run the scripts from this
+repository.
+
+| `uplift` command | Script |
+|---|---|
+| `uplift run TASK [options]` | `bin/run.sh TASK [options]` (a name under `tasks/<sdk>/` or a task folder) |
+| `uplift run pair ...` | `bin/run.sh pair ...` |
+| `uplift sweep [TASK ...] [options]` | `bin/sweep.sh [TASK ...] [options]` |
+| `uplift sdk prepare [options]` | `bin/prepare-sdk.sh [options]` |
+| `uplift diagnose RUN` | `bin/diagnose.sh RUN` |
+| `uplift report`, `uplift rescore` | no script: `bin/uplift report ...`, `bin/uplift rescore ...` |
+
+For example, the sweep used to test an SDK pull request:
+
+```bash
+bin/sweep.sh --agent codex --ref <sha> --parallel 5
+```
 
 ```bash
 # A task from the catalog (the run's own agent judges: reviews the code and suggests fixes)
