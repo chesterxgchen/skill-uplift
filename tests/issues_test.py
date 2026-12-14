@@ -49,12 +49,13 @@ def test_the_merge_drops_issues_that_cite_no_given_suggestion(tmp_path, monkeypa
                         {"title": "Invented", "fix_in": "harness", "suggestions": [9]}]}
     monkeypatch.setattr("skill_uplift.judge.resolve", lambda *a: ("codex", "m"))
     monkeypatch.setattr("skill_uplift.judge.ask", lambda *a: json.dumps(reply))
-    issues.merge(tasks, tmp_path)
-    found = issues.collect(tasks, tmp_path)
+    merged = issues.merge_file(tmp_path / "summary.md")
+    issues.merge(tasks, merged)
+    found = issues.collect(tasks, merged)
     assert [i["title"] for i in found] == ["Route by framework"] and len(found[0]["trials"]) == 2
     # New suggestions make the merge stale: they are listed per run again.
     monkeypatch.setattr("skill_uplift.why_judge.load", lambda _: {"suggestions": suggestions[:1]})
-    assert [i["title"] for i in issues.collect(tasks, tmp_path)] == ["Route A"]
+    assert [i["title"] for i in issues.collect(tasks, merged)] == ["Route A"]
 
 
 def test_only_reads_count_as_opening_a_skill():
@@ -83,8 +84,9 @@ def test_a_partial_merge_keeps_the_uncited_suggestion_and_counts_runs_once(tmp_p
     reply = {"issues": [{"title": "A and B", "fix_in": "skill", "suggestions": [1, 2]}]}
     monkeypatch.setattr("skill_uplift.judge.resolve", lambda *a: ("codex", "m"))
     monkeypatch.setattr("skill_uplift.judge.ask", lambda *a: json.dumps(reply))
-    issues.merge(tasks, tmp_path)
-    found = issues.collect(tasks, tmp_path)
+    merged = issues.merge_file(tmp_path / "summary.md")
+    issues.merge(tasks, merged)
+    found = issues.collect(tasks, merged)
     assert [i["title"] for i in found] == ["A and B", "C"]
     text = "\n".join(issues.markdown(found, tmp_path, {"run1": tmp_path / "run1"}))
     assert "1 run(s) in convert-lightning" in text and "2 run(s)" not in text
@@ -95,11 +97,31 @@ def test_the_merge_never_writes_through_a_link(tmp_path, monkeypatch):
                    suggestions=[{"target": "skill", "title": "A", "evidence": ["e"]}])
     target = tmp_path / "fixture.txt"
     target.write_text("keep")
-    (tmp_path / issues.RESULT_FILE).symlink_to(target)
+    merged = issues.merge_file(tmp_path / "summary.md")
+    merged.symlink_to(target)
     monkeypatch.setattr("skill_uplift.judge.resolve", lambda *a: ("codex", "m"))
     monkeypatch.setattr("skill_uplift.judge.ask", lambda *a: json.dumps({"issues": []}))
     try:
-        issues.merge(tasks, tmp_path)
+        issues.merge(tasks, merged)
     except (SystemExit, OSError):
         pass
     assert target.read_text() == "keep"
+
+
+def test_two_summaries_in_one_folder_keep_their_own_merge(tmp_path):
+    assert issues.merge_file(tmp_path / "a.md") != issues.merge_file(tmp_path / "b.md")
+
+
+def test_a_failed_read_is_not_a_read():
+    from skill_uplift.why import _skills_opened
+
+    actions = [{"is_command": True, "failed": True, "command": "cat /s/nvflare-convert-huggingface/SKILL.md",
+                "output": "cat: /s/nvflare-convert-huggingface/SKILL.md: No such file or directory"},
+               {"is_command": True, "failed": False, "command": "cat /s/nvflare-convert-pytorch/SKILL.md",
+                "output": "# PyTorch"}]
+    assert _skills_opened(actions) == ["nvflare-convert-pytorch"]
+
+
+def test_a_fractional_reward_is_not_a_pass(tmp_path, monkeypatch):
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 0.5})])
+    assert [i["title"] for i in issues.collect(tasks)] == ["Trial failed without a named check"]

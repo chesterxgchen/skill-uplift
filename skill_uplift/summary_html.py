@@ -646,12 +646,12 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
     return items
 
 
-def _issue_items(tasks: list[dict], out_dir: Path | None) -> list[str]:
+def _issue_items(tasks: list[dict], out_dir: Path | None, merge_file: Path | None) -> list[str]:
     """The sweep's issues (skill_uplift/issues.py), as attention items."""
     from skill_uplift import issues
 
     items = []
-    for i in issues.collect(tasks, out_dir):
+    for i in issues.collect(tasks, merge_file):
         trials = [x for x in i["trials"] if x["trial"]]
         count = f"{len(trials)} trial(s)" if trials else f"{len({x['run'] for x in i['trials']})} run(s)"
         runs = {t["run"]: Path(t["run_dir"]) for t in tasks if t.get("run_dir")}
@@ -681,7 +681,7 @@ def _link(out_dir: Path, target: Path, text: str) -> str:
     return f'<a href="{_e(os.path.relpath(target, out_dir))}">{_e(text)}</a>'
 
 
-def render_html(tasks: list[dict], out_dir: Path) -> str:
+def render_html(tasks: list[dict], out_dir: Path, merge_file: Path | None = None) -> str:
     from skill_uplift.summary import judge_note
 
     commits = ", ".join(sorted({t["commit"] for t in tasks}))
@@ -722,7 +722,7 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
             _tile("Retries per trial", *paired("retries"), "cnt", "cnt", True),
         ]
     )
-    attention = _issue_items(tasks, out_dir) + _attention(tasks, out_dir)
+    attention = _issue_items(tasks, out_dir, merge_file) + _attention(tasks, out_dir)
     attention_html = (
         '<div class="attn">' + "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in attention) + "</div>"
         if attention

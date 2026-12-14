@@ -117,9 +117,10 @@ def main() -> None:
     judge_options(cr, "the task prompt and every trial's code")
     cr.add_argument("--seed", type=int, help="Shuffle seed (default: random, recorded)")
     mi = sub.add_parser("merge-issues", help="The judge merges the runs' suggested fixes into the summary's "
-                                             "issues (SUMMARY_DIR/issues_judge.json), then rewrites the summary")
+                                             "issues (<summary>.issues.json), then rewrites the summary")
     mi.add_argument("run_dirs", nargs="+", type=Path)
-    mi.add_argument("--out", type=Path, required=True, help="The summary file (its folder gets issues_judge.json)")
+    mi.add_argument("--out", type=Path, required=True, help="The summary file (the merge is saved beside it, "
+                                                             "as <summary>.issues.json)")
     judge_options(mi, "every run's suggested fixes")
     sf = sub.add_parser("suggest-fixes", help="The judge's suggested fixes for the Why (RUN_DIR/why_judge.json), then report.md")
     sf.add_argument("run_dir", type=Path)
@@ -188,14 +189,17 @@ def main() -> None:
 
         runs = args.run_dirs or summary.find_runs(args.jobs_dir, commit=args.commit, agent=args.agent)
         tasks = summary.collect(runs)
-        text = summary.render(runs, tasks, args.out.parent if args.out else None)
+        from skill_uplift import issues
+
+        merged = issues.merge_file(args.out) if args.out else None
+        text = summary.render(runs, tasks, args.out.parent if args.out else None, merged)
         if args.out:
             args.out.write_text(text)
             if tasks:
                 from skill_uplift.summary_html import render_html
 
                 page = args.out.with_suffix(".html")
-                page.write_text(render_html(tasks, page.parent.resolve()))
+                page.write_text(render_html(tasks, page.parent.resolve(), merged))
                 args.out.with_suffix(".json").write_text(summary.to_json(tasks))
                 # The terminal gets the headline; the details are in the files.
                 print(summary.console(tasks))
@@ -234,13 +238,14 @@ def main() -> None:
         from skill_uplift import issues, summary
 
         tasks = summary.collect(args.run_dirs)
-        done = issues.merge(tasks, args.out.parent, args.judge, args.judge_model)
-        args.out.write_text(summary.render(args.run_dirs, tasks, args.out.parent))
+        merged = issues.merge_file(args.out)
+        done = issues.merge(tasks, merged, args.judge, args.judge_model)
+        args.out.write_text(summary.render(args.run_dirs, tasks, args.out.parent, merged))
         if tasks:
             from skill_uplift.summary_html import render_html
 
             page = args.out.with_suffix(".html")
-            page.write_text(render_html(tasks, page.parent.resolve()))
+            page.write_text(render_html(tasks, page.parent.resolve(), merged))
         print(f"Issues: merged by the judge into {done}; refreshed {args.out}" if done
               else "Issues: no suggested fixes to merge")
     elif args.command == "suggest-fixes":

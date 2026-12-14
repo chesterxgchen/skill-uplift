@@ -45,12 +45,12 @@ def _na_reason(score) -> str | None:
     return "overall score not computed"
 
 
-def collect(tasks: list[dict], out_dir: Path | None = None) -> list[dict]:
+def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
     """The sweep's issues, most severe first. ``tasks`` as summary.collect returns them.
 
-    The judge's suggestions come merged (issues_judge.json in OUT_DIR, while current);
+    The judge's suggestions come merged (MERGE_FILE, beside the summary, while current);
     without a current merge they are listed per run."""
-    merged = merged_issues(tasks, out_dir)
+    merged = merged_issues(tasks, merge_file)
     from skill_uplift import why, why_judge
     from skill_uplift.loaders.harbor import load_run
     from skill_uplift.plugins import load_plugin
@@ -76,14 +76,15 @@ def collect(tasks: list[dict], out_dir: Path | None = None) -> list[dict]:
                      task, x.trial, run, x.exception[:160])
                 continue
             rewards = x.valid_rewards
-            named = [c for c, v in rewards.items() if c != "reward" and not v]
-            if not rewards or (not rewards.get("reward") and not named):
+            # The table's pass rule: a score of 1 or more passes.
+            named = [c for c, v in rewards.items() if c != "reward" and v < 1]
+            if not rewards or (rewards.get("reward", 0) < 1 and not named):
                 # Failed (or unscored) with no named check to explain it: the verdict itself is the issue.
                 why_failed = "no valid verifier scores" if not rewards else "no named check failed"
                 _add(get(("check", "reward"), "Trial failed without a named check", "Harness", 0, "pass lost"),
                      task, x.trial, run, why_failed)
             for check, value in rewards.items():
-                if check == "reward" or value:
+                if check == "reward" or value >= 1:
                     continue
                 label = plugin.label(check)
                 issue = get(("check", check), f"{label} check failed", "Skill", 0, "pass lost")
@@ -152,7 +153,10 @@ def markdown(issues: list[dict], out_dir: Path | None, run_dirs: dict[str, Path]
 
 # --- The judge's merge pass over the sweep (run by `uplift sweep`; `report` only reads it). ---
 
-RESULT_FILE = "issues_judge.json"
+def merge_file(summary: Path) -> Path:
+    """Where a summary's judge merge lives: beside it, named after it, so two
+    summaries in one folder never share (or overwrite) a merge."""
+    return summary.with_suffix(".issues.json")
 SCHEMA = "issues-judge/1"
 MERGE_PROMPT = """You merge suggested fixes from several benchmark runs of one SDK's agent skills into a
 short list of distinct issues. Each suggestion below came from one run, with its target
@@ -188,8 +192,8 @@ def _fingerprint(suggestions: list[dict]) -> str:
     return hashlib.sha256(json.dumps(suggestions, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def merge(tasks: list[dict], out_dir: Path, judge_name: str = "auto", model: str | None = None) -> Path | None:
-    """Ask the judge to merge the runs' suggestions into issues; writes OUT_DIR/issues_judge.json."""
+def merge(tasks: list[dict], out: Path, judge_name: str = "auto", model: str | None = None) -> Path | None:
+    """Ask the judge to merge the runs' suggestions into issues; writes OUT (see merge_file)."""
     import json
 
     from skill_uplift import judge as judges
@@ -216,20 +220,18 @@ def merge(tasks: list[dict], out_dir: Path, judge_name: str = "auto", model: str
                        "suggestions": numbers, "evidence": str(item.get("evidence") or "")[:400]})
     from skill_uplift.runlock import write_report_file
 
-    out = out_dir / RESULT_FILE
     # Atomic and never through a link, as every report file.
     write_report_file(out, json.dumps({"schema": SCHEMA, "judge": judges.label(judge_name, model),
                                        "based_on": _fingerprint(suggestions), "issues": merged}, indent=2) + "\n")
     return out
 
 
-def merged_issues(tasks: list[dict], out_dir: Path | None) -> list[dict] | None:
+def merged_issues(tasks: list[dict], path: Path | None) -> list[dict] | None:
     """The merge pass's issues while they match the runs' current suggestions; None otherwise."""
     import json
 
-    if out_dir is None:
+    if path is None:
         return None
-    path = out_dir / RESULT_FILE
     if path.is_symlink() or not path.is_file():
         return None
     try:

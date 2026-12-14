@@ -174,7 +174,8 @@ NVFLARE SDK or harness). From the runs' recorded evidence: with-skills checks
 that failed (for a source edit, which files), agent or infrastructure failures,
 results that could not be scored, and a converter opened before the one the
 agent used. Then the runs' suggested fixes, merged by the judge after the sweep
-(one call, the same judge as the runs; `issues_judge.json` in the sweep folder)
+(one call, the same judge as the runs; saved beside the summary as
+`summary.issues.json`)
 so the same problem seen in several runs is one issue. `uplift report` reuses
 that merge while the runs' suggestions are unchanged, and otherwise lists them
 per run; it never calls a model.

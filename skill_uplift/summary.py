@@ -224,7 +224,8 @@ def console(tasks: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path | None = None) -> str:
+def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path | None = None,
+           merge_file: Path | None = None) -> str:
     tasks = collect(run_dirs) if tasks is None else tasks
     rows, gaps, token_flags = [], [], []
     commits = {t["commit"] for t in tasks}
@@ -278,7 +279,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
     ]
     from skill_uplift import issues as found_issues
 
-    lines += found_issues.markdown(found_issues.collect(tasks, out_dir), out_dir, {t["run"]: t["run_dir"] for t in tasks})
+    lines += found_issues.markdown(found_issues.collect(tasks, merge_file), out_dir, {t["run"]: t["run_dir"] for t in tasks})
     if token_flags:
         lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
     if gaps:

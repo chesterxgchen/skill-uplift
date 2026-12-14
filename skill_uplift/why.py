@@ -237,9 +237,12 @@ def _skills_opened(actions: list[dict]) -> list[str]:
             texts = [a.get("skill_text") or ""]
         else:
             texts = []
+        output = a.get("output") or ""
         for text in texts:
             for name in _SKILL_FILE.findall(text):
-                if name not in seen:
+                # A read that failed (the file was not there) read nothing.
+                missing = re.search(re.escape(name) + r"/SKILL\.md['\"]?: No such file", output)
+                if name not in seen and not missing and not (a.get("failed") and len(texts) == 1):
                     seen.append(name)
     return seen
 
