@@ -141,3 +141,17 @@ def test_rescore_runs_fixes_after_the_report_with_the_chosen_judge(tmp_path):
     steps = [next(w for w in ("review-code", "report", "suggest-fixes") if f" {w} " in f" {c} ") for c in calls]
     assert steps == ["review-code", "report", "suggest-fixes"]
     assert all("--judge codex --judge-model gpt-x" in c for c in (calls[0], calls[2]))
+
+
+def test_report_of_a_sweep_reuses_the_merge_beside_the_summary_it_wrote(tmp_path):
+    fake = _fake_uv(tmp_path)
+    run = tmp_path / "run1"
+    run.mkdir()
+    sweep = tmp_path / "sweep"
+    sweep.mkdir()
+    (sweep / "sweep.json").write_text('{"summary": "/elsewhere/custom.md"}')
+    (sweep / "runs.txt").write_text(f"{run}\n")
+    done = subprocess.run([str(UPLIFT), "report", "sweep"], cwd=tmp_path, env=fake["env"],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert "--issues-from /elsewhere/custom.md" in fake["log"].read_text()

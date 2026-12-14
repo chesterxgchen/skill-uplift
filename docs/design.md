@@ -757,6 +757,27 @@ their providers, so this is not a constraint; comparability is.
 `uplift rescore RUN --fixes`). Earlier `code_review.json` files record Claude
 as their judge.
 
+### Issues: what to fix, across a sweep
+
+*Status: built.* The per-run Why and suggested fixes stay inside one run, so a
+problem seen on several tasks showed up as several unrelated entries, or not at
+all. The sweep summary now opens with Issues: problems, not observations,
+merged across runs and ordered by impact.
+
+- **Counted, no model:** a failed with-skills check (for a source edit, the files),
+  an agent or infrastructure failure, a result that could not be scored (with
+  the reason), and a routing detour: a skill from an SDK-declared group of
+  alternatives (`ALTERNATIVE_SKILLS` in the plugin; NVFLARE: the converters)
+  opened before the one the agent used. The order skills were opened is
+  recorded per trial (`skills_opened` in why.json).
+- **Merged by the judge:** the runs' suggested fixes, grouped by one judge call
+  after the sweep. An issue must cite the suggestions it merges; one that cites
+  none is dropped. The result is tied to the suggestions it read, so a later
+  `uplift report` reuses it or, once stale, lists the suggestions per run.
+- **Order:** passes lost, then unscored results, then cost, then the judge's
+  issues; each names where the fix belongs (skill, SDK, harness).
+- Baseline failures are not issues: the baseline is expected to struggle.
+
 ## Roadmap
 
 Open:
