@@ -455,3 +455,12 @@ def test_a_gate_suggestion_uses_the_scanner_note(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_gates, "load", lambda run_dir: {"skills": [skill]})
     (fix,) = why._gate_suggestions(tmp_path)
     assert fix["text"] == fix["action"] == "scanner size limit: scripts/x.py is 193 KB; split the file"
+
+
+def test_reading_install_help_is_not_an_install():
+    from skill_uplift.why import phase_of
+
+    assert phase_of("uv --version && uv pip install --help | rg -A 6 -e '--only-binary'") == "explore"
+    assert phase_of("uv help pip install | sed -n '/--python/,+31p'") == "explore"
+    assert phase_of("uv pip install --help && uv pip install -r requirements.txt") == "install"
+    assert phase_of("python -m pip install pandas") == "install"
