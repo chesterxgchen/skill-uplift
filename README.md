@@ -216,7 +216,9 @@ uplift run pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check si
 
 In both cases the agent works in `/workspace`, with your project at
 `./source`. Write the prompt as a user would, without mentioning the skills.
-The agent gets the prompt exactly as written: the harness never changes it.
+The harness never changes the prompt: the task's `instruction.md` is your
+prompt file byte for byte, line endings included (Harbor may still normalize
+line endings when it hands the text to the agent).
 Runs are unattended, so each prompt in `tasks/` ends with an authorization to
 install needed dependencies after an audited install plan (agent-skills-bench's
 `--unattended-dependency-install` text). Add the same paragraph to your own
