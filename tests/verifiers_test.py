@@ -913,3 +913,11 @@ def test_only_site_inputs_count_as_data_changes(fedstats, monkeypatch):
     delta = {"created": ["source/summary.csv", "source/client.py", "source/site-1/extra.csv"], "modified": [], "deleted": []}
     assert fedstats.input_changes(delta, "tabular") == ["source/site-1/extra.csv"]
     assert fedstats.input_changes(delta, "image") == []
+
+
+@pytest.mark.parametrize("template", ["train", "fedstats"])
+def test_simulations_under_the_collected_artifacts_folder_are_searched(template):
+    # An agent ran its simulation under /logs/artifacts (convert-huggingface__TL2vNCB);
+    # the verifier must look there too.
+    check = _load(f"{template}_roots", TEMPLATES / template / "tests" / "check.py")
+    assert Path("/logs/artifacts") in check.SEARCH_ROOTS

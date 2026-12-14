@@ -324,12 +324,23 @@ def _loops(actions: list[dict]) -> list[dict]:
     return loops
 
 
+def _retry_class(a: dict) -> str:
+    """A counted retry's class. A failed read or search prints file text, so
+    its output says what the files contain, not why the command failed:
+    only a missing file is taken from it."""
+    if a["job"]:
+        return "job rerun"
+    if a.get("base_phase", a["phase"]) in ("read skills", "explore"):
+        return "missing file" if _ERROR_CLASSES[0][1].search(a["output"]) else "read or search failed"
+    return error_class(a["output"])
+
+
 def _retry_classes(actions: list[dict]) -> dict[str, int]:
     """What the counted retries were: a job rerun, or the error class of a failed command."""
     out: dict[str, int] = {}
     for a in actions:
         if a.get("retry"):
-            name = "job rerun" if a["job"] else error_class(a["output"])
+            name = _retry_class(a)
             out[name] = out.get(name, 0) + 1
     return out
 
@@ -725,9 +736,10 @@ def _gate_suggestions(run_dir: Path) -> list[dict]:
         for f in skill.get("top_findings") or []:
             if f.get("severity") in ("critical", "high") and f.get("suggestion"):
                 where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
+                # A known scanner limit explains the finding better than the scanner's own text.
+                text = "; ".join(skill.get("scanner_notes") or []) or skill_gates.short_suggestion(f["suggestion"])
                 out.append({"target": "skill", "title": f"{skill['name']}: {f['check']}",
-                            "action": skill_gates.short_suggestion(f["suggestion"]),
-                            "text": skill_gates.short_suggestion(f["suggestion"]),
+                            "action": text, "text": text,
                             "evidence": [f"{f['severity']} {f.get('area', '')} finding at {where} (SkillEvaluator Tier-1)"]})
     return out
 

@@ -432,3 +432,26 @@ def test_a_generic_wrapper_or_source_line_never_replaces_the_specific_error():
     assert _last_error_line(f'File "train.py", line 9\n{source}\n{resolved}') == resolved
     fuller = "ERROR ValueError: bad lr 0.5 in client.py --lr (site-2, round 3)"
     assert _last_error_line(resolved, [fuller]) == fuller  # repeats the message and adds detail
+
+
+def test_a_failed_read_is_not_classed_by_the_text_it_printed():
+    from skill_uplift.why import _retry_class
+
+    doc = "If import fails with No module named 'nvflare', install it first."
+    read = {"job": False, "phase": "read skills", "base_phase": "read skills", "output": doc}
+    assert _retry_class(read) == "read or search failed"
+    assert _retry_class({**read, "output": doc + "\ncat: x.md: No such file or directory"}) == "missing file"
+    run = {"job": False, "phase": "run and validate", "base_phase": "run and validate",
+           "output": "ModuleNotFoundError: No module named 'nvflare'"}
+    assert _retry_class(run) == "missing module"
+
+
+def test_a_gate_suggestion_uses_the_scanner_note(tmp_path, monkeypatch):
+    from skill_uplift import skill_gates, why
+
+    skill = {"name": "nvflare-autofl", "scanner_notes": ["scanner size limit: scripts/x.py is 193 KB; split the file"],
+             "top_findings": [{"severity": "high", "check": "AE1", "area": "security", "file": "SKILL.md", "line": 17,
+                               "suggestion": "Referenced artifact scripts/x.py was not completely inspected."}]}
+    monkeypatch.setattr(skill_gates, "load", lambda run_dir: {"skills": [skill]})
+    (fix,) = why._gate_suggestions(tmp_path)
+    assert fix["text"] == fix["action"] == "scanner size limit: scripts/x.py is 193 KB; split the file"
