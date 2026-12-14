@@ -159,6 +159,7 @@ tests/                unit tests
 
 .cache/sdk/           produced: SDK builds, one per revision (git-ignored)
 jobs/                 produced: one folder per run (git-ignored)
+sweeps/               produced: one folder per sweep: summary, settings, logs (git-ignored)
 ```
 
 ## Requirements
