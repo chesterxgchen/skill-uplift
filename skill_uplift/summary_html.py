@@ -686,6 +686,8 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
                     detail = f" ({_e(', '.join(checks))})" if checks else ""
                     where = f" in {_e(', '.join(gates['tasks']))}" if len(sets) > 1 else ""
                     area_fix = fix if top and top.get("area") == area_name else ""
+                    if skill.get("scanner_notes"):  # a scanner limit explains the result better than its fix text
+                        area_fix = _e("; ".join(skill["scanner_notes"]))
                     group = SECURITY if area_name == "security" and state == "failed" else GATES
                     items.append((group, _item(
                         f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)",

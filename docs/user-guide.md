@@ -347,7 +347,8 @@ Each skill gets two verdicts:
 |---|---|
 | passed | every check in the area passed |
 | failed | a check failed, e.g. a high finding; the finding and SkillEvaluator's suggested fix are shown |
-| incomplete | no check failed, but the scanner could not analyze everything. Most often it could not resolve a reference: the report lists where (file:line) and the names on that line, so you can tell a missing file from a name the scanner mistook for one (a module, a version, a file the agent generates) |
+| incomplete | no check failed, but the scanner could not analyze everything. Most often it could not resolve a reference: the report lists where (file:line) and the names on that line, so you can tell a missing file from a name the scanner mistook for one (a module, a version, a file the agent generates). When every unresolved name is such a mistake and nothing else is missing, the skill counts as passed, with a scanner note |
+| scanner notes | known scanner limits behind a result: false reference misses, a file over about 175 KB reported as obfuscated text (split the file), the scanner's cap on findings |
 | error | the scan did not run (see `skill_gates.log`) |
 
 Gates warn; they never change scores, pass rates or exit codes. A sweep scans
