@@ -222,16 +222,31 @@ def trial_breakdown(record: Path) -> dict | None:
 
 
 _SKILL_FILE = re.compile(r"([A-Za-z0-9_.-]+)/SKILL\.md\b")
+# Commands that print a file's text; a listing (ls, find, rg --files) or a search is not a read.
+_READERS = {"cat", "sed", "head", "tail", "less", "more", "bat", "nl", "awk"}
+_READ_TOOLS = {"read", "view", "skill"}
 
 
 def _skills_opened(actions: list[dict]) -> list[str]:
-    """Skills whose SKILL.md the agent opened, in first-opened order."""
+    """Skills whose SKILL.md the agent read, in first-read order."""
     seen: list[str] = []
     for a in actions:
-        for name in _SKILL_FILE.findall(a.get("skill_text") or a["command"]):
-            if name not in seen:
-                seen.append(name)
+        if a["is_command"]:
+            texts = [seg for seg in re.split(r"[;&|\n]+", a["command"]) if _reads(seg)]
+        elif a["command"].lower() in _READ_TOOLS:
+            texts = [a.get("skill_text") or ""]
+        else:
+            texts = []
+        for text in texts:
+            for name in _SKILL_FILE.findall(text):
+                if name not in seen:
+                    seen.append(name)
     return seen
+
+
+def _reads(segment: str) -> bool:
+    words = [w for w in segment.split() if "=" not in w.split("/")[0]]  # skip VAR=value prefixes
+    return bool(words) and words[0].rsplit("/", 1)[-1] in _READERS
 
 
 def _mark_retries(actions: list[dict]) -> None:
@@ -449,7 +464,8 @@ def analyze(run_dir: Path) -> dict | None:
                                         "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
             "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"]}
-                             for t in ts] for arm, ts in trials.items()}}
+                             for t in ts]
+                       for arm, ts in trials.items()}}
     data["why"] = explain(data)
     data["suggestions"] = suggest(data, run_dir)
     return data

@@ -30,15 +30,15 @@ def test_counted_issues_come_first_with_their_evidence(tmp_path, monkeypatch):
                    suggestions=[{"target": "skill", "title": "Route by framework", "evidence": ["x"]}])
     found = issues.collect(tasks)
     assert [i["title"] for i in found] == ["Agent changed the user's existing files",
-                                           "Agent opened another converter before the right one",
+                                           "Agent read more than one alternative skill",
                                            "Route by framework"]
     assert found[0]["trials"][0]["detail"] == "edited README.md, train.py"
-    assert found[1]["trials"][0]["detail"] == ("opened nvflare-convert-huggingface before nvflare-convert-lightning")
+    assert found[1]["trials"][0]["detail"] == "read nvflare-convert-huggingface, then nvflare-convert-lightning"
 
 
 def test_a_clean_sweep_says_no_issues(tmp_path, monkeypatch):
     tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 1})])
-    assert issues.markdown(issues.collect(tasks), tmp_path, {})[2].startswith("No issues")
+    assert issues.markdown(issues.collect(tasks), tmp_path, {})[2] == "No issues found in the recorded evidence."
 
 
 def test_the_merge_drops_issues_that_cite_no_given_suggestion(tmp_path, monkeypatch):
@@ -55,3 +55,51 @@ def test_the_merge_drops_issues_that_cite_no_given_suggestion(tmp_path, monkeypa
     # New suggestions make the merge stale: they are listed per run again.
     monkeypatch.setattr("skill_uplift.why_judge.load", lambda _: {"suggestions": suggestions[:1]})
     assert [i["title"] for i in issues.collect(tasks, tmp_path)] == ["Route A"]
+
+
+def test_only_reads_count_as_opening_a_skill():
+    from skill_uplift.why import _skills_opened
+
+    def cmd(text):
+        return {"is_command": True, "command": text}
+
+    actions = [cmd("ls /root/.agents/skills/nvflare-convert-huggingface/SKILL.md"),
+               cmd("rg --files skills | grep nvflare-convert-lightning/SKILL.md"),
+               cmd("cd x && sed -n 1,80p /root/.agents/skills/nvflare-convert-pytorch/SKILL.md"),
+               {"is_command": False, "command": "Read", "skill_text": "/s/nvflare-orient/SKILL.md"},
+               {"is_command": False, "command": "Glob", "skill_text": "/s/nvflare-shared/SKILL.md"}]
+    assert _skills_opened(actions) == ["nvflare-convert-pytorch", "nvflare-orient"]
+
+
+def test_a_rejected_trial_without_a_named_check_is_an_issue(tmp_path, monkeypatch):
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 0})])
+    found = issues.collect(tasks)
+    assert [i["title"] for i in found] == ["Trial failed without a named check"]
+
+
+def test_a_partial_merge_keeps_the_uncited_suggestion_and_counts_runs_once(tmp_path, monkeypatch):
+    suggestions = [{"target": "skill", "title": t, "evidence": ["e"]} for t in ("A", "B", "C")]
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 1})], suggestions=suggestions)
+    reply = {"issues": [{"title": "A and B", "fix_in": "skill", "suggestions": [1, 2]}]}
+    monkeypatch.setattr("skill_uplift.judge.resolve", lambda *a: ("codex", "m"))
+    monkeypatch.setattr("skill_uplift.judge.ask", lambda *a: json.dumps(reply))
+    issues.merge(tasks, tmp_path)
+    found = issues.collect(tasks, tmp_path)
+    assert [i["title"] for i in found] == ["A and B", "C"]
+    text = "\n".join(issues.markdown(found, tmp_path, {"run1": tmp_path / "run1"}))
+    assert "1 run(s) in convert-lightning" in text and "2 run(s)" not in text
+
+
+def test_the_merge_never_writes_through_a_link(tmp_path, monkeypatch):
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 1})],
+                   suggestions=[{"target": "skill", "title": "A", "evidence": ["e"]}])
+    target = tmp_path / "fixture.txt"
+    target.write_text("keep")
+    (tmp_path / issues.RESULT_FILE).symlink_to(target)
+    monkeypatch.setattr("skill_uplift.judge.resolve", lambda *a: ("codex", "m"))
+    monkeypatch.setattr("skill_uplift.judge.ask", lambda *a: json.dumps({"issues": []}))
+    try:
+        issues.merge(tasks, tmp_path)
+    except (SystemExit, OSError):
+        pass
+    assert target.read_text() == "keep"
