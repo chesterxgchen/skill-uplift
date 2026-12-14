@@ -140,6 +140,8 @@ def test_a_failed_read_tool_call_is_not_a_read(tmp_path):
 
     events = [assistant("a", "/s/nvflare-convert-huggingface/SKILL.md"),
               result("a", "File does not exist.", True),
-              assistant("b", "/s/nvflare-convert-pytorch/SKILL.md"), result("b", "# PyTorch")]
+              assistant("b", "/s/nvflare-convert-pytorch/SKILL.md"),
+              result("b", "# PyTorch\nIf the checkpoint does not exist, stop."),  # succeeded: its text is no error
+              assistant("c", "/s/nvflare-convert-lightning/SKILL.md"), result("c", "# Lightning")]
     (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps(e) for e in events))
-    assert trial_breakdown(tmp_path)["skills_opened"] == ["nvflare-convert-pytorch"]
+    assert trial_breakdown(tmp_path)["skills_opened"] == ["nvflare-convert-pytorch", "nvflare-convert-lightning"]
