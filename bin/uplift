@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# uplift: the skill-uplift command.
+#
+#   uplift run TASK [options]           one task, with and without the SDK's skills
+#   uplift sweep [TASK ...] [options]   several tasks against one SDK build, then a summary
+#   uplift report RUN|SWEEP|RUN ...     rebuild a run's reports, a sweep's summary,
+#                                       or one summary over several runs (--out FILE)
+#   uplift rescore RUN --gates|--models|--code-review
+#                                       redo one measurement of a run, then rebuild its reports
+#   uplift diagnose RUN [--agent A]     opt-in root-cause agent for a run
+#   uplift sdk prepare [options]        build an SDK revision's wheels and skills ahead of time
+#
+# A RUN is a folder under jobs/ (one task, both arms); a SWEEP is a folder under
+# sweeps/ (several tasks). TASK is a task name under tasks/<sdk>/ or a path.
+# Outputs go under this repository (jobs/, sweeps/), wherever uplift is run from.
+# `uplift COMMAND --help` shows each command's options.
+set -euo pipefail
+
+# This file's real folder, through links (macOS bash 3.2 has no readlink -f).
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" == /* ]] || src="$dir/$src"
+done
+BIN="$(cd -P "$(dirname "$src")" && pwd)"
+ROOT="$(dirname "$BIN")"
+
+usage() { sed -n '2,/^set -euo/p' "$BIN/uplift" | sed '$d' | sed 's/^# \{0,1\}//'; }
+die() { echo "uplift: $*" >&2; exit 2; }
+abspath() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
+# The Python CLI, run in the repository's environment; path arguments are made absolute first.
+py() { (cd "$ROOT" && uv run --quiet python -m skill_uplift "$@"); }
+
+# Options whose value is a path the scripts use after changing into the
+# repository (--sdk-repo, --out): made absolute from the caller's folder.
+ARGS=()
+path_opts() {
+  ARGS=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --sdk-repo|--out) [[ $# -ge 2 ]] || die "$1 needs a value"; ARGS+=("$1" "$(abspath "$2")"); shift 2 ;;
+      *) ARGS+=("$1"); shift ;;
+    esac
+  done
+}
+
+# A task name -> its folder (tasks/<sdk>/NAME), unless it is already a path.
+task_path() {
+  local t="$1" sdk="${2:-nvflare}"
+  if [[ -e "$t" ]]; then abspath "$t"
+  elif [[ -d "$ROOT/tasks/$sdk/$t" ]]; then printf '%s\n' "$ROOT/tasks/$sdk/$t"
+  else die "no task '$t' (not a path, and not under tasks/$sdk/)"
+  fi
+}
+
+cmd="${1:-help}"
+[[ $# -gt 0 ]] && shift
+case "$cmd" in
+  help|-h|--help)
+    usage ;;
+
+  run)
+    [[ $# -gt 0 ]] || exec "$BIN/run.sh" --help
+    case "$1" in
+      -h|--help) exec "$BIN/run.sh" "$@" ;;
+      pair) shift; path_opts "$@"; exec "$BIN/run.sh" pair ${ARGS[@]+"${ARGS[@]}"} ;;
+    esac
+    task="$(task_path "$1")"; shift
+    path_opts "$@"
+    exec "$BIN/run.sh" "$task" ${ARGS[@]+"${ARGS[@]}"} ;;
+
+  sweep)
+    path_opts "$@"
+    exec "$BIN/sweep.sh" ${ARGS[@]+"${ARGS[@]}"} ;;
+
+  report)
+    [[ $# -gt 0 ]] || die "report needs a RUN folder, a SWEEP folder, or several RUN folders (uplift report --help)"
+    case "$1" in
+      -h|--help)
+        cat <<'EOF'
+uplift report RUN                rebuild RUN/report.md, RUN/why.json and the full report (RUN/bench/)
+uplift report RUN --judge claude also ask the judge for suggested fixes (sends why.json, the task
+                                 prompt and the skills to it; RUN/why_judge.json)
+uplift report SWEEP              rebuild the sweep's summary (SWEEP/summary.md, .html, .json)
+uplift report RUN RUN ... --out FILE
+                                 one summary over several runs (e.g. from different sweeps)
+EOF
+        exit 0 ;;
+    esac
+    paths=() ; out="" ; judge=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --out) out="$(abspath "$2")"; shift 2 ;;
+        --judge) [[ $# -ge 2 ]] || die "--judge needs a value"; judge=(--judge "$2"); shift 2 ;;
+        -*) die "report: unknown option $1" ;;
+        *) [[ -d "$1" ]] || die "report: no folder $1"; paths+=("$(abspath "$1")"); shift ;;
+      esac
+    done
+    if [[ ${#judge[@]} -gt 0 ]] && [[ ${#paths[@]} -ne 1 || -f "${paths[0]}/sweep.json" ]]; then
+      die "report: --judge is for one RUN folder (it asks the judge for that run's suggested fixes)"
+    fi
+    if [[ ${#paths[@]} -eq 1 && -f "${paths[0]}/sweep.json" ]]; then
+      sweep="${paths[0]}"
+      [[ -f "$sweep/runs.txt" ]] || die "report: $sweep has no runs.txt (no run finished)"
+      runs=()
+      # runs.txt holds run folder names under the repository's jobs/ (one per line).
+      while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        [[ "$name" == /* ]] || name="$ROOT/jobs/$name"
+        [[ -d "$name" ]] && runs+=("$name")
+      done < <(sort -u "$sweep/runs.txt")
+      [[ ${#runs[@]} -gt 0 ]] || die "report: no run folder of $sweep exists any more"
+      py summary "${runs[@]}" --out "${out:-$sweep/summary.md}"
+    elif [[ ${#paths[@]} -eq 1 ]]; then
+      args=("${paths[0]}")
+      [[ -z "$out" ]] || args+=(--out "$out")
+      py report "${args[@]}" ${judge[@]+"${judge[@]}"}
+    else
+      [[ -n "$out" ]] || die "report: several runs need --out FILE for their summary"
+      py summary "${paths[@]}" --out "$out"
+    fi ;;
+
+  rescore)
+    [[ $# -gt 0 ]] || die "rescore needs a RUN folder (uplift rescore --help)"
+    case "$1" in
+      -h|--help)
+        cat <<'EOF'
+uplift rescore RUN [--gates] [--models] [--code-review [--judge claude]]
+  --gates        scan the run's skills again with SkillEvaluator Tier-1 (e.g. after a Docker error)
+  --models       measure the trained models again (e.g. after updating the task's evaluator)
+  --code-review  blind review of every trial's code by --judge (default claude)
+Then rebuilds the run's reports. At least one of --gates, --models, --code-review.
+Exit status: 0 when the reports were rebuilt (a run without agent events, such as
+nop or oracle, has only report.md); 3 when a full-report rebuild (RUN/bench/) was
+attempted and failed, while report.md was rebuilt; otherwise the failing step's status.
+EOF
+        exit 0 ;;
+    esac
+    run="$(abspath "$1")"; shift
+    [[ -d "$run" ]] || die "rescore: no run folder $run"
+    gates=0 models=0 review=0 judge="claude"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --gates) gates=1; shift ;;
+        --models) models=1; shift ;;
+        --code-review) review=1; shift ;;
+        --judge) judge="$2"; shift 2 ;;
+        *) die "rescore: unknown option $1" ;;
+      esac
+    done
+    [[ $((gates + models + review)) -gt 0 ]] || die "rescore: say what to redo: --gates, --models or --code-review"
+    [[ $gates -eq 0 ]] || py skill-gates "$run"
+    [[ $models -eq 0 ]] || py evaluate-models "$run"
+    [[ $review -eq 0 ]] || py review-code "$run" --judge "$judge"
+    # The rebuilt reports are the point of a rescore: a failed report fails the command.
+    report_out="$(py report "$run")" || { rc=$?; echo "uplift: rescore: rebuilding the reports of $run failed" >&2; exit "$rc"; }
+    grep -E '^(Summary|Full report):' <<<"$report_out" || true
+    # A partial rebuild (report.md written, the full report not, e.g. while
+    # diagnostics hold the run's lock) is not a success either.
+    if grep -q '^Full report: failed' <<<"$report_out"; then
+      echo "uplift: rescore: report.md was rebuilt, but the full report was not (see above); rerun uplift report $run" >&2
+      exit 3
+    fi ;;
+
+  diagnose)
+    [[ $# -gt 0 ]] || exec "$BIN/diagnose.sh" --help
+    case "$1" in -h|--help) exec "$BIN/diagnose.sh" --help ;; esac
+    run="$(abspath "$1")"; shift
+    exec "$BIN/diagnose.sh" "$run" "$@" ;;
+
+  sdk)
+    sub="${1:-}"
+    [[ $# -gt 0 ]] && shift
+    case "$sub" in
+      prepare) path_opts "$@"; exec "$BIN/prepare-sdk.sh" ${ARGS[@]+"${ARGS[@]}"} ;;
+      *) die "sdk: the only subcommand is 'prepare' (uplift sdk prepare --help)" ;;
+    esac ;;
+
+  *)
+    echo "uplift: unknown command '$cmd'" >&2
+    usage >&2
+    exit 2 ;;
+esac

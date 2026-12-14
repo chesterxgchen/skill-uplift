@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run several catalog tasks against one SDK build, then write one summary table.
 #
-#   bin/sweep.sh [options] [TASK ...]
+#   uplift sweep [options] [TASK ...]
 #
 # TASK is a folder under tasks/<sdk>/ (e.g. fedstats-tabular) or a path.
 # Default tasks: fedstats-tabular fedstats-image convert-pytorch convert-lightning
