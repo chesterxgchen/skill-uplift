@@ -595,7 +595,7 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
         trials_b = sorted({lp["trial"] for lp in loops_b if lp["trigger"] == trig})
         cost = f"{sum(lp['commands'] for lp in mine) / n_s:.1f} commands and {sum(lp['seconds'] for lp in mine) / n_s:.0f}s per trial"
         example = mine[0]
-        evidence = [f"{lp['trial']}: `{' '.join(lp['command'].split())[:80]}`" + (f" -> {lp['error'][:120]}" if lp["error"] else "")
+        evidence = [f"{lp['trial']}: `{' '.join(lp['command'].split())[:80]}`" + (f" -> {lp['error']}" if lp["error"] else "")
                     for lp in mine[:2]]
         if len(trials_s) * 2 < n_s:
             continue  # one trial's loop is not a pattern
@@ -789,7 +789,7 @@ def markdown(data: dict | None) -> list[str]:
                 cmd = " ".join(lp["command"].split())[:80]
                 lines.append(f"- {label}, {lp['trial']}: {lp['trigger']} in {lp['phase']} ({fixed}{skills}; "
                              f"{lp['commands']} commands, {lp['seconds']:.0f}s): `{cmd}`"
-                             + (f" -> {lp['error'][:100]}" if lp.get("error") else ""))
+                             + (f" -> {lp['error']}" if lp.get("error") else ""))
     guessed = {p: f for p, f in (data.get("missing_skill_files") or {}).items() if f["reference"] is None}
     if guessed:
         lines += ["", "Failed skill-file lookups (no skill refers to these paths, so they are the agent's guesses, "
