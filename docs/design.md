@@ -127,6 +127,34 @@ SkillEvaluator judges the skill and the agent's behavior, broadly and mostly
 with a model. skill-uplift executes what the agent built, with and without the
 skill, and measures the difference.
 
+```mermaid
+flowchart LR
+  SK["Skill change<br/>(SKILL.md, references, assets)"]
+
+  subgraph SE["SkillEvaluator: is the skill right, is it followed?"]
+    direction TB
+    T1["Tier-1 static checks<br/>security · quality"]
+    EV["evals.json cases<br/>agent behavior, model-graded"]
+  end
+
+  subgraph SU["skill-uplift: does the skill produce a working result?"]
+    direction TB
+    G["Skill gates<br/>(runs SkillEvaluator Tier-1)"]
+    A["Two arms on the same image<br/>baseline · with skills"]
+    V["Verifier<br/>checks the container's final state"]
+    R["Reports<br/>scores · Why · Issues"]
+    G --> A --> V --> R
+  end
+
+  SK -->|every change| T1
+  SK -->|every change| EV
+  SK -->|"changes to what the agent builds,<br/>releases, new agents or models"| G
+  G -.->|runs the same checks, pinned| T1
+  R -->|"outcome failure becomes<br/>an assertion"| EV
+  R -->|"scanner false positive,<br/>reported upstream"| T1
+  R -->|"suggested fix (text)"| SK
+```
+
 ### Responsibilities
 
 ✅ owns it · ➖ partly · ❌ not covered
