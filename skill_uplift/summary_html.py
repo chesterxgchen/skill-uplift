@@ -653,7 +653,7 @@ def _issue_items(tasks: list[dict], out_dir: Path | None) -> list[str]:
     items = []
     for i in issues.collect(tasks, out_dir):
         trials = [x for x in i["trials"] if x["trial"]]
-        count = f"{len(trials)} trial(s)" if trials else f"{len(i['trials'])} run(s)"
+        count = f"{len(trials)} trial(s)" if trials else f"{len({x['run'] for x in i['trials']})} run(s)"
         runs = {t["run"]: Path(t["run_dir"]) for t in tasks if t.get("run_dir")}
         per = "".join(
             f'<span class="per"><b>{_e(x["trial"] or x["task"])}</b>: {_e(x["detail"])} '

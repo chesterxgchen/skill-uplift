@@ -76,6 +76,12 @@ def collect(tasks: list[dict], out_dir: Path | None = None) -> list[dict]:
                      task, x.trial, run, x.exception[:160])
                 continue
             rewards = x.valid_rewards
+            named = [c for c, v in rewards.items() if c != "reward" and not v]
+            if not rewards or (not rewards.get("reward") and not named):
+                # Failed (or unscored) with no named check to explain it: the verdict itself is the issue.
+                why_failed = "no valid verifier scores" if not rewards else "no named check failed"
+                _add(get(("check", "reward"), "Trial failed without a named check", "Harness", 0, "pass lost"),
+                     task, x.trial, run, why_failed)
             for check, value in rewards.items():
                 if check == "reward" or value:
                     continue
@@ -98,10 +104,8 @@ def collect(tasks: list[dict], out_dir: Path | None = None) -> list[dict]:
             for group in plugin.alternative_skills:
                 used = [s for s in opened if s in group]
                 if len(used) > 1:
-                    wrong = ", ".join(used[:-1])
-                    _add(get(("detour", group), "Agent opened another converter before the right one", "Skill",
-                             2, "extra skill text read"), task, tr["trial"], run,
-                         f"opened {wrong} before {used[-1]}")
+                    _add(get(("detour", group), "Agent read more than one alternative skill", "Skill",
+                             2, "extra skill text read"), task, tr["trial"], run, "read " + ", then ".join(used))
         judged = {} if merged is not None else (why_judge.load(run_dir) or {})
         for s in judged.get("suggestions") or []:
             fix = FIX_IN.get(str(s.get("target")), str(s.get("target") or "?").capitalize())
@@ -128,11 +132,11 @@ def markdown(issues: list[dict], out_dir: Path | None, run_dirs: dict[str, Path]
 
     lines = ["## Issues", ""]
     if not issues:
-        return lines + ["No issues: every with-skills trial passed, was scored, and routed directly.", ""]
+        return lines + ["No issues found in the recorded evidence.", ""]
     base = (out_dir or Path.cwd()).resolve()
     for n, i in enumerate(issues, 1):
         trials = [x for x in i["trials"] if x["trial"]]
-        count = f"{len(trials)} trial(s)" if trials else f"{len(i['trials'])} run(s)"
+        count = f"{len(trials)} trial(s)" if trials else f"{len({x['run'] for x in i['trials']})} run(s)"
         where = ", ".join(i["tasks"])
         lines.append(f"{n}. **{i['title']}** — {i['impact']}; {count} in {where}. Fix in: {i['fix_in']}.")
         if i.get("evidence"):
@@ -210,9 +214,12 @@ def merge(tasks: list[dict], out_dir: Path, judge_name: str = "auto", model: str
         fix = str(item.get("fix_in") or "").lower()
         merged.append({"title": str(item["title"]).strip(), "fix_in": fix if fix in FIX_IN else "harness",
                        "suggestions": numbers, "evidence": str(item.get("evidence") or "")[:400]})
+    from skill_uplift.runlock import write_report_file
+
     out = out_dir / RESULT_FILE
-    out.write_text(json.dumps({"schema": SCHEMA, "judge": judges.label(judge_name, model),
-                               "based_on": _fingerprint(suggestions), "issues": merged}, indent=2) + "\n")
+    # Atomic and never through a link, as every report file.
+    write_report_file(out, json.dumps({"schema": SCHEMA, "judge": judges.label(judge_name, model),
+                                       "based_on": _fingerprint(suggestions), "issues": merged}, indent=2) + "\n")
     return out
 
 
@@ -242,4 +249,12 @@ def merged_issues(tasks: list[dict], out_dir: Path | None) -> list[dict] | None:
             _add(issue, s["task"], "", s["run"], s["title"])
         issue["evidence"] = m.get("evidence", "")
         found.append(issue)
+    # A suggestion the merge did not cite stays as its own issue: a partial merge loses nothing.
+    cited = {n for m in data.get("issues") or [] for n in m["suggestions"]}
+    for s in suggestions:
+        if s["n"] not in cited:
+            issue = _issue(("merged", s["n"]), s["title"], FIX_IN.get(str(s["target"]), "Harness"), 3,
+                           "suggested by the judge")
+            _add(issue, s["task"], "", s["run"], s["evidence"])
+            found.append(issue)
     return found
