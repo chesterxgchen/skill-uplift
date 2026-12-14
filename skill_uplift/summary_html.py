@@ -584,9 +584,9 @@ def _slug(name: str) -> str:
 GRADED_LABELS = {"outcome": "outcome", "skill_quality": "skill quality", "overall": "overall"}
 
 
-SCORES, GATES = "Scores and cost", "Skill gates"
+SCORES, SECURITY, GATES = "Scores and cost", "Security gate failures", "Skill gates"
 # Where a fix goes first, then what to watch: one group each, in this order.
-GROUP_ORDER = ("Fix in Skill", "Fix in NVFLARE SDK", "Fix in Harness", SCORES, GATES)
+GROUP_ORDER = ("Fix in Skill", "Fix in NVFLARE SDK", "Fix in Harness", SECURITY, SCORES, GATES)
 
 
 def _fix_group(target: str) -> str:
@@ -606,7 +606,8 @@ def _attention_html(pairs: list[tuple[str, str]]) -> str:
     out = []
     for g in order:
         flags = "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in groups[g])
-        # Gate findings repeat the gate cards below: folded; everything else open.
+        # Other gate states repeat the gate cards below: folded; everything else,
+        # failed security gates included, open.
         state = "" if g == GATES else " open"
         out.append(f'<details class="agroup"{state}><summary>{_e(g)} <span class="n">{len(groups[g])}</span></summary>'
                    f'<div class="attn">{flags}</div></details>')
@@ -685,7 +686,8 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
                     detail = f" ({_e(', '.join(checks))})" if checks else ""
                     where = f" in {_e(', '.join(gates['tasks']))}" if len(sets) > 1 else ""
                     area_fix = fix if top and top.get("area") == area_name else ""
-                    items.append((GATES, _item(
+                    group = SECURITY if area_name == "security" and state == "failed" else GATES
+                    items.append((group, _item(
                         f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)",
                         area_fix, [f'<a href="#{_slug(skill["name"])}">gate card</a>'])))
     return items
@@ -707,7 +709,9 @@ def _issue_items(tasks: list[dict], out_dir: Path | None, merge_file: Path | Non
         evidence = f'<span class="per">{_e(i["evidence"])}</span>' if i.get("evidence") else ""
         # Few trials: shown open, as they are the issue; the judge's merged runs fold away.
         fold = "<details open>" if trials and len(i["trials"]) <= 3 else "<details>"
-        items.append((f'Fix in {i["fix_in"]}', _item(
+        group = f'Fix in {i["fix_in"]}'
+        # An unscored result (fix in harness or skill) is a scoring gap, not a fix target.
+        items.append((group if group in GROUP_ORDER else SCORES, _item(
             f'<b>{_e(i["title"])}</b>: {_e(i["impact"])}; {count} in '
             f'{_e(", ".join(i["tasks"]))}{evidence}',
             "", [f"{fold}<summary>{'trials' if trials else 'runs'}</summary>{per}</details>"])))
