@@ -821,9 +821,11 @@ Decisions:
   cites only baseline trials is dropped in code, not only by instruction. It is
   told that both arms share one image and that the harness never changes the
   agent's input, so it does not propose either.
-- **Errors keep their detail.** A recovery loop records the most detailed line
-  for its exception (a config path and value, not only a final "Also reported"
-  line), clipped around the exception name. The detail is taken from the
+- **Errors keep their detail.** A recovery loop records its error line, or a
+  fuller report of the same error: a line that repeats the message and adds
+  detail (a config path and value), clipped around it. Source lines
+  (`raise ...`, `File "..."`) and generic wrappers that do not repeat the
+  message never replace it. The detail is taken from the
   failing command's output or from what the loop's later commands printed,
   such as a log the agent read after the failure.
 - **Every command counts.** Codex can run commands from a script (code mode),

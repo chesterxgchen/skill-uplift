@@ -398,8 +398,8 @@ def test_a_loop_error_takes_the_detail_its_later_commands_printed():
     from skill_uplift.why import _last_error_line
 
     failing = "Traceback ...\nAlso reported  nvflare.fuel.common.excepts.ConfigError: bad parameterized"
-    log = ("2026 ERROR ConfigError: Error processing 'config_fed_client.json' in element "
-           "'{\"<pad>\":0}': path: 'executors.#1.executor.args.task_script_args.#8'")
+    log = ("2026 ERROR ConfigError: bad parameterized expression '{\"<pad>\":0}' in "
+           "'config_fed_client.json': path: 'executors.#1.executor.args.task_script_args.#8'")
     assert _last_error_line(failing) == "Also reported  nvflare.fuel.common.excepts.ConfigError: bad parameterized"
     detailed = _last_error_line(failing, ["ls -la", log])
     assert "task_script_args.#8" in detailed and "<pad>" in detailed
@@ -408,8 +408,8 @@ def test_a_loop_error_takes_the_detail_its_later_commands_printed():
 
 
 def test_the_report_shows_the_whole_recovered_error_excerpt(tmp_path):
-    detail = ("ConfigError: Error processing 'site-2/config/config_fed_client.json' in element "
-              "'{\"<pad>\":0,\"<unk>\":1}' path: 'executors.#1.executor.args.task_script_args.#8'")
+    detail = ("ConfigError: bad parameterized expression '{\"<pad>\":0,\"<unk>\":1}' in "
+              "'site-2/config/config_fed_client.json': path: 'executors.#1.executor.args.task_script_args.#8'")
     fail = ("python -u job.py", 1, "Traceback\nAlso reported  ConfigError: bad parameterized")
     log = ("grep -r ConfigError /tmp/run/log.txt", 0, detail)
     for t in ("a", "b"):
@@ -419,3 +419,16 @@ def test_the_report_shows_the_whole_recovered_error_excerpt(tmp_path):
     assert data["loops"]["with_skills"][0]["error"] == detail  # from the log read after the failure
     text = "\n".join(why.markdown(data))
     assert "config_fed_client.json" in text and "task_script_args.#8" in text  # not cut in the report
+
+
+def test_a_generic_wrapper_or_source_line_never_replaces_the_specific_error():
+    from skill_uplift.why import _last_error_line
+
+    specific = "Also reported  RuntimeError: site-3 completed 6 of 3 local epochs"
+    wrapper = "RuntimeError: Simulation failed with return code 2; see the simulator log for details of every site run"
+    assert _last_error_line(wrapper + "\n" + specific) == specific
+    resolved = "ValueError: bad lr 0.5"
+    source = 'raise ValueError(f"bad lr {lr}: expected a value below 0.1 for this optimizer and scheduler")'
+    assert _last_error_line(f'File "train.py", line 9\n{source}\n{resolved}') == resolved
+    fuller = "ERROR ValueError: bad lr 0.5 in client.py --lr (site-2, round 3)"
+    assert _last_error_line(resolved, [fuller]) == fuller  # repeats the message and adds detail

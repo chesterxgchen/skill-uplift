@@ -349,22 +349,29 @@ _EXCEPTION = re.compile(r"\b\w+(?:Error|Exception)\b")
 _ERROR_CHARS = 300
 
 
+_SOURCE_LINE = re.compile(r'^(raise\b|File "|Traceback\b|\^+$|~+$)')
+
+
 def _last_error_line(output: str, later: list[str] | None = None) -> str:
-    """The last error line; when a line reports the same exception with more
-    detail (a config path, the bad value), that line, clipped around the
-    exception. The detail may sit in this output or in what the recovery's
-    later commands printed (e.g. a log the agent read after the failure)."""
+    """The last error line, or a fuller report of the same error: a line that
+    repeats its message and adds detail (a config path, the bad value), from
+    this output or what the recovery's later commands printed (e.g. a log the
+    agent read after the failure). Source lines (raise ..., File "...") and
+    lines that do not repeat the message, such as a generic wrapper, never
+    replace it. Clipped around the message."""
     lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
     extra = [x.strip() for o in later or [] for x in (o or "").splitlines() if x.strip()]
     last = next((x for x in reversed(lines) if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x)),
                 lines[-1] if lines else "")
     name = _EXCEPTION.search(last)
-    if name:
-        same = [x for x in lines + extra if name.group(0) in x]
-        last = max(same, key=len)
-        start = max(0, last.find(name.group(0)) - _ERROR_CHARS // 2)
-        return last[start:start + _ERROR_CHARS]
-    return last[:_ERROR_CHARS]
+    if not name:
+        return last[:_ERROR_CHARS]
+    message = last[name.end():].lstrip(":' ").strip()[:40]
+    fuller = [x for x in lines + extra
+              if message and message in x and name.group(0) in x and len(x) > len(last) and not _SOURCE_LINE.match(x)]
+    chosen = max(fuller, key=len) if fuller else last
+    start = max(0, chosen.find(name.group(0)) - _ERROR_CHARS // 2)
+    return chosen[start:start + _ERROR_CHARS]
 
 
 def _phase_totals(actions: list[dict]) -> dict:
