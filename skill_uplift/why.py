@@ -90,7 +90,7 @@ _ERROR_CLASSES = (
 
 
 _HELP = re.compile(r"(^|\s)(--help|-h)(\s|$)|\b(uv|pip|nvflare|python -m pip)\s+help\b")
-_SEGMENT = re.compile(r"&&|\|\||;|\|")
+_SEGMENT = re.compile(r"&&|\|\||;|\||\n")
 
 
 def _help_only(command: str) -> bool:
@@ -759,6 +759,10 @@ def _cites(line: str, want: str, skill: Path, here: Path) -> bool:
     return False
 
 
+# Findings that say the scanner could not finish a file: the ones a scanner limit explains.
+_INCOMPLETE_ANALYSIS = re.compile(r"\bAE\d+\b|analysis-evasion|incomplete .*analysis", re.I)
+
+
 def _gate_suggestions(run_dir: Path) -> list[dict]:
     """The skill gates' own fix suggestions for critical and high findings."""
     from skill_uplift import skill_gates
@@ -770,9 +774,11 @@ def _gate_suggestions(run_dir: Path) -> list[dict]:
             if f.get("severity") in ("critical", "high") and f.get("suggestion"):
                 where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
                 # A known scanner limit explains the finding better than the scanner's own text.
-                # Only a note naming a path in this finding: other findings keep their own fix.
+                # A scanner limit explains only an incomplete-analysis finding on a path the note
+                # names; any other finding (a secret in the same file, say) keeps its own fix.
                 paths = re.findall(r"[\w./-]+\.\w+", f"{f.get('message') or ''} {f['suggestion']}")
-                notes = [n for n in skill.get("scanner_notes") or [] if any(x in n for x in paths)]
+                incomplete = _INCOMPLETE_ANALYSIS.search(f"{f.get('check', '')} {f.get('message') or ''}")
+                notes = [n for n in skill.get("scanner_notes") or [] if incomplete and any(x in n for x in paths)]
                 text = "; ".join(notes) or skill_gates.short_suggestion(f["suggestion"])
                 out.append({"target": "skill", "title": f"{skill['name']}: {f['check']}",
                             "action": text, "text": text,
