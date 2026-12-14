@@ -311,7 +311,7 @@ def _loops(actions: list[dict]) -> list[dict]:
         stop = actions[last + 1]["t"] if last + 1 < len(actions) else span[-1]["t"]
         loops.append({
             "trigger": error_class(a["output"]),
-            "error": _last_error_line(a["output"]),
+            "error": _last_error_line(a["output"], [x["output"] for x in span[1:] if x["is_command"]]),
             "command": a["command"][:160],
             "phase": a["base_phase"],
             "fixed": end is not None,
@@ -349,16 +349,18 @@ _EXCEPTION = re.compile(r"\b\w+(?:Error|Exception)\b")
 _ERROR_CHARS = 300
 
 
-def _last_error_line(output: str) -> str:
-    """The last error line; when an earlier line reports the same exception
-    with more detail (a config path, the bad value), that line, clipped
-    around the exception."""
+def _last_error_line(output: str, later: list[str] | None = None) -> str:
+    """The last error line; when a line reports the same exception with more
+    detail (a config path, the bad value), that line, clipped around the
+    exception. The detail may sit in this output or in what the recovery's
+    later commands printed (e.g. a log the agent read after the failure)."""
     lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
+    extra = [x.strip() for o in later or [] for x in (o or "").splitlines() if x.strip()]
     last = next((x for x in reversed(lines) if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x)),
                 lines[-1] if lines else "")
     name = _EXCEPTION.search(last)
     if name:
-        same = [x for x in lines if name.group(0) in x]
+        same = [x for x in lines + extra if name.group(0) in x]
         last = max(same, key=len)
         start = max(0, last.find(name.group(0)) - _ERROR_CHARS // 2)
         return last[start:start + _ERROR_CHARS]
