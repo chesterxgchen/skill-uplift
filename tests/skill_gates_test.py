@@ -367,3 +367,17 @@ def test_another_incomplete_check_keeps_its_verdict(tmp_path):
               "quality": {"status": "passed"}, "unresolved_references": skill_gates.unresolved_references(report, tmp_path)}
     out = skill_gates.apply_scanner_notes(result, report, tmp_path)
     assert out["status"] == "incomplete" and out["security"]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("line", [
+    'For `2.9.0`, read "conversion-common.md".',
+    "Read `" + "references/" + "a" * 90 + ".md`.",
+])
+def test_every_name_on_the_line_is_classified(tmp_path, line):
+    (tmp_path / "SKILL.md").write_text("---\n" + line + "\n")
+    report = _ref_report()
+    result = {"status": "incomplete", "security": {"status": "incomplete", "incomplete_checks": ["Security Scan"]},
+              "quality": {"status": "passed"}, "incomplete": ["skillspector"],
+              "unresolved_references": skill_gates.unresolved_references(report, tmp_path)}
+    out = skill_gates.apply_scanner_notes(result, report, tmp_path)
+    assert out["status"] == "incomplete"

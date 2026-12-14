@@ -220,7 +220,10 @@ def unresolved_references(report: dict, skill_dir: Path, full: bool = False) -> 
         if target.is_relative_to(skill_dir.resolve()) and target.is_file():
             lines = target.read_text(errors="replace").splitlines()
             text = lines[line - 1] if 0 < line <= len(lines) else ""
-        names = re.findall(r"`([^`]{1,80})`", text) or re.findall(r'"([^"]{1,40})"', text)
+        if full:  # for decisions: every backticked and quoted name, any length
+            names = re.findall(r"`([^`]+)`", text) + re.findall(r'"([^"]+)"', text)
+        else:  # for display: short names, backticked first
+            names = re.findall(r"`([^`]{1,80})`", text) or re.findall(r'"([^"]{1,40})"', text)
         out.append({"at": f"{path}:{line}", "names": names if full else names[:4]})
     return out if full else out[:MAX_UNRESOLVED]
 
