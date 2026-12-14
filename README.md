@@ -325,7 +325,9 @@ Use `harbor view jobs/` to browse trials and agent conversations.
 checks: security, secrets, PII, license, quality and more; no LLM, no API key),
 pinned at 1.4.0 in a container, before the trials (never alongside them). Results go to
 `jobs/<run>/skill_gates.json`, a Skill gates section in `report.md`, and the
-sweep summary's Skill gates and Needs attention sections. A failed gate warns;
+sweep summary's Skill gates and Needs attention sections. An incomplete gate
+names the references the scanner could not resolve (file:line and the names on
+that line). A failed gate warns;
 it never changes scores, pass rates or exit codes. Each skill gets a **security** verdict (security scan,
 secrets, code risk, PII, Unicode smuggling, dependency audit, code integrity) and
 a **quality** verdict (schema, quality score 0-100, script lint, license, harness

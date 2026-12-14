@@ -374,3 +374,21 @@ def test_the_judge_gets_each_trials_result_and_the_input_rules(tmp_path, monkeyp
     prompt = why_judge.build_prompt("{}", "task", "skills", '[{"trial": "t1"}]')
     assert 'TRIALS:\n<<<\n[{"trial": "t1"}]' in prompt
     assert "Never suggest giving the agent more" in prompt and "same task image" in prompt
+
+
+def test_a_skill_fix_citing_only_baseline_trials_is_dropped():
+    from skill_uplift import why_judge
+
+    arms = {"convert-pytorch__Np5ZFwJ": "baseline", "convert-pytorch__9BUftTS": "with_skills"}
+
+    def item(target, evidence):
+        return {"target": target, "title": f"{target} {evidence}", "text": "x", "evidence": [evidence]}
+
+    reply = {"suggestions": [item("skill", "trial Np5ZFwJ raised KeyError"),        # baseline only: dropped
+                             item("sdk", "convert-pytorch__Np5ZFwJ failed"),          # baseline only: dropped
+                             item("skill", "trial 9BUftTS hit ConfigError"),          # with skills: kept
+                             item("harness", "trial Np5ZFwJ log"),                    # not a skill fix: kept
+                             item("skill", "SKILL.md:12 says y")]}                    # cites no trial: kept
+    kept = why_judge.validate(reply, [], arms)
+    assert [k["evidence"][0] for k in kept] == ["trial 9BUftTS hit ConfigError", "trial Np5ZFwJ log", "SKILL.md:12 says y"]
+    assert "must cite a with-skills trial" in why_judge.build_prompt("{}", "t", "s")
