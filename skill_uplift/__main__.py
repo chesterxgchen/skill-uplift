@@ -183,7 +183,7 @@ def main() -> None:
 
         runs = args.run_dirs or summary.find_runs(args.jobs_dir, commit=args.commit, agent=args.agent)
         tasks = summary.collect(runs)
-        text = summary.render(runs, tasks)
+        text = summary.render(runs, tasks, args.out.parent if args.out else None)
         if args.out:
             args.out.write_text(text)
             if tasks:
