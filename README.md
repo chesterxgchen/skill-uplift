@@ -216,9 +216,12 @@ uplift run pair --sdk nvflare --prompt prompt.txt /path/to/job-folder --check si
 
 In both cases the agent works in `/workspace`, with your project at
 `./source`. Write the prompt as a user would, without mentioning the skills.
-Runs are unattended, so every prompt, in both arms, ends with the same
-authorization to install needed dependencies after an audited install plan
-(agent-skills-bench's `--unattended-dependency-install` text).
+The agent gets the prompt exactly as written: the harness never changes it.
+Runs are unattended, so each prompt in `tasks/` ends with an authorization to
+install needed dependencies after an audited install plan (agent-skills-bench's
+`--unattended-dependency-install` text). Add the same paragraph to your own
+prompt if the agent may need to install packages; without it, an agent that
+asks before installing waits for an answer that never comes.
 
 The project is copied into the container image as it is, except for files that
 commonly hold secrets (`.env`, key files, `.ssh/`, …); see
