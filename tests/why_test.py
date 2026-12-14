@@ -457,6 +457,17 @@ def test_a_gate_suggestion_uses_the_scanner_note(tmp_path, monkeypatch):
     assert fix["text"] == fix["action"] == "scanner size limit: scripts/x.py is 193 KB; split the file"
 
 
+def test_a_scanner_note_does_not_replace_an_unrelated_findings_fix(tmp_path, monkeypatch):
+    from skill_uplift import skill_gates, why
+
+    skill = {"name": "s", "scanner_notes": ["scanner size limit: scripts/x.py is 193 KB; split the file"],
+             "top_findings": [{"severity": "high", "check": "Secret", "area": "security", "file": "config.yaml",
+                               "message": "hardcoded token in config.yaml", "suggestion": "Remove the token."}]}
+    monkeypatch.setattr(skill_gates, "load", lambda run_dir: {"skills": [skill]})
+    (fix,) = why._gate_suggestions(tmp_path)
+    assert "split the file" not in fix["text"]
+
+
 def test_reading_install_help_is_not_an_install():
     from skill_uplift.why import phase_of
 
@@ -464,6 +475,7 @@ def test_reading_install_help_is_not_an_install():
     assert phase_of("uv help pip install | sed -n '/--python/,+31p'") == "explore"
     assert phase_of("uv pip install --help && uv pip install -r requirements.txt") == "install"
     assert phase_of("python -m pip install pandas") == "install"
+    assert phase_of("uv pip install pandas && uv pip install --help") == "install"
 
 
 def test_skill_reads_cut_by_the_agents_tool_are_recorded():

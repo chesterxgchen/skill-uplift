@@ -90,15 +90,20 @@ _ERROR_CLASSES = (
 
 
 _HELP = re.compile(r"(^|\s)(--help|-h)(\s|$)|\b(uv|pip|nvflare|python -m pip)\s+help\b")
-# A help read chained with a real action is still that action.
-_HELP_ACTION = re.compile(r"(&&|;|\|\|)\s*(?!.*(--help|\bhelp\b))[^|;&]*\b(pip|uv pip|uv)\s+(install|sync|add)\b")
+_SEGMENT = re.compile(r"&&|\|\||;|\|")
+
+
+def _help_only(command: str) -> bool:
+    """A help read with no real install in any chained command."""
+    return bool(_HELP.search(command)) and not any(
+        _INSTALL.search(seg) and not _HELP.search(seg) for seg in _SEGMENT.split(command))
 
 
 def phase_of(command: str, output: str = "", job_run: bool = False) -> str:
     """The phase of one shell command (before retries are marked as recover)."""
     if _SKILLS.search(command):
         return "read skills"
-    if _HELP.search(command) and not _HELP_ACTION.search(command):
+    if _help_only(command):
         return "explore"  # reading a tool's help (uv pip install --help) installs nothing
     if _INSTALL.search(command):
         return "install"
@@ -765,7 +770,10 @@ def _gate_suggestions(run_dir: Path) -> list[dict]:
             if f.get("severity") in ("critical", "high") and f.get("suggestion"):
                 where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
                 # A known scanner limit explains the finding better than the scanner's own text.
-                text = "; ".join(skill.get("scanner_notes") or []) or skill_gates.short_suggestion(f["suggestion"])
+                # Only a note naming a path in this finding: other findings keep their own fix.
+                paths = re.findall(r"[\w./-]+\.\w+", f"{f.get('message') or ''} {f['suggestion']}")
+                notes = [n for n in skill.get("scanner_notes") or [] if any(x in n for x in paths)]
+                text = "; ".join(notes) or skill_gates.short_suggestion(f["suggestion"])
                 out.append({"target": "skill", "title": f"{skill['name']}: {f['check']}",
                             "action": text, "text": text,
                             "evidence": [f"{f['severity']} {f.get('area', '')} finding at {where} (SkillEvaluator Tier-1)"]})
