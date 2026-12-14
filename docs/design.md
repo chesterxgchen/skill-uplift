@@ -732,6 +732,13 @@ and the README say exactly what it sends. (Earlier, `--judge` on `run` sent
 only the prompt and code, so the fixes were kept to a separate `report --judge`
 to avoid widening it silently; documenting one option for both replaces that.)
 
+*Where it goes.* To the judge's provider: Anthropic for a Claude judge, OpenAI
+for a Codex judge. With `auto` that is the provider the agent under test
+already used in the run, which has already seen the skills, the code and the
+conversation, so no new party receives them. A named judge from another
+provider (for example `--judge claude` on a Codex run) sends them to a second
+provider; `--judge` help says so before the run starts.
+
 *Tradeoffs.*
 - **Self-judging.** With `auto`, an agent reviews its own arm's work. Both arms
   of a run get the same judge, so the comparison within a run is fair;
