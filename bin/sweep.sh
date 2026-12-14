@@ -18,8 +18,8 @@
 #                  agent reads each trial, which takes minutes and API tokens)
 #   Any other option (--agent, --model, --judge, --ref, --attempts,
 #   --concurrent, ...) is passed to bin/run.sh for every task; e.g.
-#   --judge claude grades code quality with a blind Claude review
-#   (default none: deterministic metrics).
+#   --judge claude grades every agent with one judge (default auto: the
+#   run's own agent; none: deterministic metrics, rule-based fixes).
 #
 # Each task still runs as before: bin/run.sh creates its run folder under jobs/
 # (two Harbor jobs, baseline/ and with_skills/, plus the report). The sweep's

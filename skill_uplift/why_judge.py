@@ -1,6 +1,6 @@
 """Model-written suggested fixes for the Why (docs/design.md, "Why an arm differs").
 
-Run by `uplift run`/`sweep` with the run's judge (default Claude), or again
+Run by `uplift run`/`sweep` with the run's judge (default auto: the run's own agent), or again
 with `uplift rescore RUN --fixes`. The judge (skill_uplift/judge.py: no tools,
 sandboxed),
 reads the run's why.json, the task prompt and the run's skills, and proposes
