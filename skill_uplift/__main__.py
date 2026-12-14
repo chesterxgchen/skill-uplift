@@ -79,6 +79,8 @@ def main() -> None:
     s.add_argument("--commit", help="Only runs whose SDK commit starts with this (e.g. 8587f97)")
     s.add_argument("--agent", help="Only runs by this agent (e.g. codex)")
     s.add_argument("--out", type=Path, help="Also write the table to this file")
+    s.add_argument("--issues-from", type=Path, help="The summary whose judge merge to reuse (default: --out); "
+                                                    "for a rebuild of a sweep written elsewhere")
     me = sub.add_parser(
         "evaluate-models",
         help="Model quality on the host, in a clean container from the task image (RUN_DIR/model_quality.json)",
@@ -191,7 +193,8 @@ def main() -> None:
         tasks = summary.collect(runs)
         from skill_uplift import issues
 
-        merged = issues.merge_file(args.out) if args.out else None
+        source = args.issues_from or args.out
+        merged = issues.merge_file(source) if source else None
         text = summary.render(runs, tasks, args.out.parent if args.out else None, merged)
         if args.out:
             args.out.write_text(text)

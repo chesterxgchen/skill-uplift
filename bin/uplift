@@ -106,7 +106,12 @@ EOF
         [[ -d "$name" ]] && runs+=("$name")
       done < <(sort -u "$sweep/runs.txt")
       [[ ${#runs[@]} -gt 0 ]] || die "report: no run folder of $sweep exists any more"
-      py summary "${runs[@]}" --out "${out:-$sweep/summary.md}"
+      # The judge's issue merge sits beside the summary the sweep wrote (sweep.json), wherever this one goes.
+      recorded="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("summary") or "")' \
+        "$sweep/sweep.json" 2>/dev/null || true)"
+      merge_from=()
+      [[ -n "$recorded" ]] && merge_from=(--issues-from "$recorded")
+      py summary "${runs[@]}" --out "${out:-$sweep/summary.md}" "${merge_from[@]+"${merge_from[@]}"}"
     elif [[ ${#paths[@]} -eq 1 ]]; then
       args=("${paths[0]}")
       [[ -z "$out" ]] || args+=(--out "$out")
