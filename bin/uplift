@@ -131,8 +131,9 @@ uplift rescore RUN [--gates] [--models] [--code-review [--judge claude]]
   --models       measure the trained models again (e.g. after updating the task's evaluator)
   --code-review  blind review of every trial's code by --judge (default claude)
 Then rebuilds the run's reports. At least one of --gates, --models, --code-review.
-Exit status: 0 when the reports were rebuilt; 3 when report.md was rebuilt but the
-full report (RUN/bench/) was not; otherwise the failing step's status.
+Exit status: 0 when the reports were rebuilt (a run without agent events, such as
+nop or oracle, has only report.md); 3 when a full-report rebuild (RUN/bench/) was
+attempted and failed, while report.md was rebuilt; otherwise the failing step's status.
 EOF
         exit 0 ;;
     esac
