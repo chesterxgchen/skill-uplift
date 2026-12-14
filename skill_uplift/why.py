@@ -89,10 +89,17 @@ _ERROR_CLASSES = (
 )
 
 
+_HELP = re.compile(r"(^|\s)(--help|-h)(\s|$)|\b(uv|pip|nvflare|python -m pip)\s+help\b")
+# A help read chained with a real action is still that action.
+_HELP_ACTION = re.compile(r"(&&|;|\|\|)\s*(?!.*(--help|\bhelp\b))[^|;&]*\b(pip|uv pip|uv)\s+(install|sync|add)\b")
+
+
 def phase_of(command: str, output: str = "", job_run: bool = False) -> str:
     """The phase of one shell command (before retries are marked as recover)."""
     if _SKILLS.search(command):
         return "read skills"
+    if _HELP.search(command) and not _HELP_ACTION.search(command):
+        return "explore"  # reading a tool's help (uv pip install --help) installs nothing
     if _INSTALL.search(command):
         return "install"
     if job_run or _RUN.search(command):
