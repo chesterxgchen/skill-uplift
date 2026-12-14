@@ -38,7 +38,7 @@ BUILD_TIMEOUT_SECONDS = 1200  # the image build
 INSPECT_TIMEOUT_SECONDS = 60  # checking whether the image exists
 TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
-SCHEMA = 5  # 5: unresolved_references
+SCHEMA = 6  # 5: unresolved_references; 6: scanner_notes
 # SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
 # These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
 # an upgrade, compare them with a real report's results[].validator, or a
@@ -190,15 +190,16 @@ def _scan(image: str, skills: Path, name: str, out: Path) -> dict:
         return summarize(name, None, f"no report (exit {done.returncode}): {why}"[:300])
     result = summarize(name, report)
     result["unresolved_references"] = unresolved_references(report, skills / name)
-    return result
+    return apply_scanner_notes(result, report, skills / name)
 
 
 MAX_UNRESOLVED = 20
 
 
-def unresolved_references(report: dict, skill_dir: Path) -> list[dict]:
+def unresolved_references(report: dict, skill_dir: Path, full: bool = False) -> list[dict]:
     """Where the scanner could not resolve a reference, and the names on that
-    line: the report gives only the location, so the line is read back."""
+    line: the report gives only the location, so the line is read back. Kept
+    short for the report unless full (every location and name, for decisions)."""
     found: dict[tuple, dict] = {}
 
     def walk(node):
@@ -219,9 +220,85 @@ def unresolved_references(report: dict, skill_dir: Path) -> list[dict]:
         if target.is_relative_to(skill_dir.resolve()) and target.is_file():
             lines = target.read_text(errors="replace").splitlines()
             text = lines[line - 1] if 0 < line <= len(lines) else ""
-        names = re.findall(r"`([^`]{1,80})`", text) or re.findall(r'"([^"]{1,40})"', text)
-        out.append({"at": f"{path}:{line}", "names": names[:4]})
-    return out[:MAX_UNRESOLVED]
+        if full:  # for decisions: every backticked and quoted name, any length
+            names = re.findall(r"`([^`]+)`", text) + re.findall(r'"([^"]+)"', text)
+        else:  # for display: short names, backticked first
+            names = re.findall(r"`([^`]{1,80})`", text) or re.findall(r'"([^"]{1,40})"', text)
+        out.append({"at": f"{path}:{line}", "names": names if full else names[:4]})
+    return out if full else out[:MAX_UNRESOLVED]
+
+
+# The scanner reports a file it stopped analyzing at an internal limit as
+# "obfuscated instruction text"; found by bisection: 175,022 bytes passes,
+# 175,541 bytes (the same file padded with comments) is flagged.
+SIZE_LIMIT_BYTES = 175_000
+# An unresolved name that could be a file the skill ships: a path, or a
+# document. Anything else (a version, a module, a command, a file the agent
+# writes such as job.py) is the scanner reading backticked text as a file.
+_FILE_REFERENCE = re.compile(r"/|\.(md|txt|ya?ml|json|toml)$")
+
+
+def _ledger_reasons(report: dict) -> list[dict]:
+    """The scanner's ledger exceptions: why it left part of the skill unanalyzed."""
+    out = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for exc in node.get("ledger_exceptions") or []:
+                if isinstance(exc, dict):
+                    out.append(exc)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(report)
+    return out
+
+
+def apply_scanner_notes(result: dict, report: dict, skill_dir: Path) -> dict:
+    """Say what scanner limits are behind a result, and do not count a scan
+    as incomplete when only false reference misses made it so."""
+    notes = []
+    reasons = _ledger_reasons(report)
+    sized = set()
+    for exc in reasons:
+        path = str(exc.get("path") or "")
+        target = (skill_dir / path).resolve() if path else None
+        if (exc.get("reason_code") == "obfuscated_instruction_text" and path not in sized and target
+                and target.is_relative_to(skill_dir.resolve()) and target.is_file()
+                and target.stat().st_size > SIZE_LIMIT_BYTES):
+            sized.add(path)
+            notes.append(f"scanner size limit: {path} is {target.stat().st_size // 1000} KB; the scanner reports "
+                         f"files over about {SIZE_LIMIT_BYTES // 1000} KB as obfuscated text; split the file")
+    capped = sorted({str(exc.get("path")) for exc in reasons if exc.get("reason_code") == "output_limit"})
+    if capped:
+        notes.append(f"scanner output limit reported at {', '.join(capped[:3])}: the scanner hit its cap on "
+                     "findings there, a scanner limit rather than a finding in that file")
+    # Decided on every location and name, not the shortened list the report shows.
+    refs = unresolved_references(report, skill_dir, full=True)
+    codes = {str(exc.get("reason_code")) for exc in reasons}
+    real = {r["at"] for r in refs if not r["names"] or any(_FILE_REFERENCE.search(n) for n in r["names"])}
+    for r in result.get("unresolved_references") or []:
+        r["false_positive"] = r["at"] not in real
+    if refs and not real:
+        notes.append(f"scanner false positives: {len(refs)} unresolved names are not files "
+                     "(versions, modules, commands, files the agent writes)")
+    # Only SkillSpector's scan is explained by its ledger: any other incomplete
+    # check (a dependency audit, say) keeps its verdict.
+    only_ledger = (set(result.get("incomplete") or []) <= {"skillspector"}
+                   and all(set((result.get(a) or {}).get("incomplete_checks") or []) <= {"Security Scan"}
+                           for a in ("security", "quality")))
+    if refs and not real and codes <= {"reference_missing"} and only_ledger:
+        if result.get("status") == "incomplete":
+            result["status"] = "passed"
+        for area in ("security", "quality"):
+            if result.get(area, {}).get("status") == "incomplete":
+                result[area]["status"] = "passed"
+    if notes:
+        result["scanner_notes"] = notes
+    return result
 
 
 def skill_digest(skills: Path, name: str) -> str:
@@ -375,6 +452,8 @@ def counts(data: dict | None) -> dict:
 
 def short_reason(skill: dict) -> str:
     """Why a skill did not pass, in a few words (the full reason stays in the file)."""
+    if skill.get("scanner_notes"):
+        return "; ".join(skill["scanner_notes"])
     reason = skill.get("reason") or ""
     if "reference_missing" in reason:
         refs = skill.get("unresolved_references") or []
@@ -411,7 +490,9 @@ def describe(skill: dict) -> str:
         text += f"; {top['severity']}{area}: {top['check']}: {top['message']} ({where})"
         if top.get("suggestion"):
             text += f"; fix: {short_suggestion(top['suggestion'])}"
-    elif skill.get("reason"):
+    elif skill.get("reason") and skill.get("status") != "passed" and not skill.get("scanner_notes"):
         text += f"; {short_reason(skill)}"
+    for note in skill.get("scanner_notes") or []:
+        text += f"; {note}"
     return text
 
