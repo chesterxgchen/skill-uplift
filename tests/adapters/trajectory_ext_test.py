@@ -840,3 +840,22 @@ def test_a_failed_patch_keeps_its_error():
     assert results["c#1"]["content"] == error and results["c#1"]["extra"]["is_error"] is True
     assert out["extra"]["tool_call_details"]["c#1"]["metadata"]["exit_code"] == 1
     assert "c#2" not in results  # never ran
+
+
+def test_a_patch_call_with_spaces_is_recognized():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    script = 'text(await tools.apply_patch ("*** Begin Patch")); text(await tools.exec_command({cmd:"ls"}))'
+    assert [n for n, _ in _code_mode_calls(script)] == ["apply_patch", "exec_command"]
+
+
+def test_a_failed_patch_that_is_not_recognized_keeps_the_script_and_its_error():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    script = 'const t = tools; text(await t.apply_patch("*** Begin Patch")); text(await tools.exec_command({cmd:"ls"}))'
+    content = "Script failed\nOutput:\n\nScript error:\napply_patch verification failed: Failed to find expected lines"
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c", "content": content}]}}
+    out = _expand_code_mode(step)
+    assert [c["tool_call_id"] for c in out["tool_calls"]] == ["c"]
+    assert out["observation"]["results"][0]["content"] == content
