@@ -8,6 +8,7 @@ a skill change can be judged across tasks at once.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from skill_uplift import skill_gates, why
@@ -149,7 +150,19 @@ def to_json(tasks: list[dict]) -> str:
     return json.dumps({"tasks": tasks}, indent=2, default=str) + "\n"
 
 
-def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
+def _run_links(t: dict, out_dir: Path | None) -> str:
+    """The run name, linked to its report and full report where they exist (agents read this file)."""
+    run_dir = t.get("run_dir")
+    if run_dir is None:
+        return t["run"]
+    base = (out_dir or Path.cwd()).resolve()
+    links = [f"[{text}]({os.path.relpath(Path(run_dir).resolve() / rel, base)})"
+             for rel, text in (("report.md", "report"), ("bench/metrics_report.html", "full report"))
+             if (Path(run_dir) / rel).is_file()]
+    return f"{t['run']} " + " · ".join(links) if links else t["run"]
+
+
+def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path | None = None) -> str:
     tasks = collect(run_dirs) if tasks is None else tasks
     rows, gaps, token_flags = [], [], []
     commits = {t["commit"] for t in tasks}
@@ -173,7 +186,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
             f"| {_fmt(b['tokens'], 'int')} | {_fmt(k['tokens'], 'int')} | {_change_pct(b['tokens'], k['tokens'])} "
             f"| {_delta(b['cost'], k['cost'], 'usd')} "
             f"| {b['source_modified']}/{b['trials']} | {k['source_modified']}/{k['trials']} "
-            f"| {b['failures'] + k['failures']} | {t['run']} |"
+            f"| {b['failures'] + k['failures']} | {_run_links(t, out_dir)} |"
         )
         if t["gaps"]:
             gaps.append(f"- **{task}**: " + "; ".join(t["gaps"]))
