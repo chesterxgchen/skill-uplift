@@ -123,9 +123,11 @@ different runner changes one module.
 >
 > **skill-uplift** asks: *does the user end up with a working result because of the skill?*
 
-SkillEvaluator judges the skill and the agent's behavior, broadly and mostly
-with a model. skill-uplift executes what the agent built, with and without the
-skill, and measures the difference.
+Both can compare runs with and without a skill (SkillEvaluator's Tier-3
+reports lift and resource deltas). They differ in the evidence and the
+grader: SkillEvaluator grades the agent's transcript and outputs, broadly and
+mostly with a model; skill-uplift executes what the agent built in the
+container and decides with deterministic checks, on a few real projects.
 
 ```mermaid
 flowchart LR
@@ -166,8 +168,8 @@ flowchart LR
 | Advice-only tasks (no artifact to run) | ✅ | ❌ |
 | Many cases per skill | ✅ | ❌ |
 | The result runs and is correct on a real project | ➖ from the transcript | ✅ |
-| The skill's effect: with vs. without skills | ❌ | ✅ |
-| The skill's cost: time, tokens, commands, retries | ➖ efficiency signal | ✅ |
+| The skill's effect: with vs. without skills | ✅ Tier-3 lift, model-graded from transcripts | ✅ from the executed result, deterministic checks |
+| The skill's cost: time, tokens, commands, retries | ✅ Tier-3 resource deltas | ✅ per trial and per arm, with the phases behind it |
 | The SDK under the skill: routing, recipe defaults, runtime errors | ➖ from the transcript | ✅ |
 | Why an arm did worse, and where to fix it | ❌ | ✅ |
 | A lasting regression check for a found failure | ✅ `evals.json` | ❌ reports it as text |
