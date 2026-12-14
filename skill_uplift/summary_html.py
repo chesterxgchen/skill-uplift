@@ -29,19 +29,19 @@ WEIGHT_LABELS = {
 CSS = """
 :root { --bg:#f3f1ec; --card:#fffdf9; --fg:#1b1d22; --muted:#5f6470; --faint:#9096a0; --line:#e3ded4;
   --head:#efebe3; --zebra:#faf8f3; --hover:#f1ede4;
-  --base:#a39e94; --skill:#1f6feb; --skill-soft:#e3ecfb;
+  --base:#c46a12; --skill:#1f6feb; --skill-soft:#e3ecfb;
   --good:#127a46; --good-bg:#dff2e6; --bad:#b4321f; --bad-bg:#fae3de; --warn:#a15c00; --warn-bg:#fdf1dc;
   --na:#e9e5dc; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
   --head:#1b1f27; --zebra:#181c23; --hover:#1f2430;
-  --base:#757a84; --skill:#5b9bff; --skill-soft:#18253b;
+  --base:#c97a22; --skill:#5b9bff; --skill-soft:#18253b;
   --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410;
   --na:#20242c; color-scheme: dark } }
 :root[data-theme="dark"] {
   --bg:#0e1013; --card:#161920; --fg:#e8e6e1; --muted:#9ea3ad; --faint:#6c717b; --line:#262a33;
   --head:#1b1f27; --zebra:#181c23; --hover:#1f2430;
-  --base:#757a84; --skill:#5b9bff; --skill-soft:#18253b;
+  --base:#c97a22; --skill:#5b9bff; --skill-soft:#18253b;
   --good:#5fd08f; --good-bg:#132a1d; --bad:#ff8f7c; --bad-bg:#351a16; --warn:#f2b45a; --warn-bg:#2f2410;
   --na:#20242c; color-scheme: dark }
 * { box-sizing:border-box; }
@@ -70,7 +70,7 @@ body { background:var(--bg); color:var(--fg); margin:0;
 .brd { display:grid; grid-template-columns:96px 1fr 46px; gap:10px; align-items:center; font-size:12px; color:#c3cfe0; }
 .brd .bar { height:10px; border-radius:5px; background:rgba(255,255,255,.08); overflow:hidden; }
 .brd .bar i { display:block; height:100%; border-radius:5px; }
-.brd.b .bar i { background:#8494ab; } .brd.s .bar i { background:linear-gradient(90deg, #3f86ff, #35c48a); }
+.brd.b .bar i { background:#d98a2e; } .brd.s .bar i { background:linear-gradient(90deg, #3f86ff, #35c48a); }
 .brd b { font:650 14px ui-monospace, Menlo, monospace; color:#f4f7fc; text-align:right; }
 .meta { display:flex; flex-wrap:wrap; gap:6px 18px; font-size:12px; color:#93a3bb; letter-spacing:.04em; }
 .meta b { color:#eef3fb; font-weight:600; }
@@ -375,7 +375,7 @@ def _matrix(tasks: list[dict]) -> str:
 
 
 def _dumbbells(tasks: list[dict]) -> str:
-    """Per score, one row per task: a grey dot (baseline) to a blue dot (skills) on 0-1."""
+    """Per score, one row per task: an orange dot (baseline) to a blue dot (skills) on 0-1."""
     panels = []
     for key, label in (("outcome", "Outcome"), ("skill_quality", "Skill quality"), ("overall", "Overall")):
         rows = []
@@ -405,7 +405,7 @@ def _dumbbells(tasks: list[dict]) -> str:
 
 WEIGHT_COLORS = {
     "outcome": "#1f6feb", "time": "#0f8a7e", "tokens": "#2ea39a", "commands": "#7a5af5", "retries": "#9b7df7",
-    "code_quality": "#c47a12", "source_unmodified": "#8c8f96", "layout": "#a8abb2",
+    "code_quality": "#b0569e", "source_unmodified": "#8c8f96", "layout": "#a8abb2",
 }
 
 
