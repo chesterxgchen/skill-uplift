@@ -6,7 +6,7 @@ Harbor task inside the run folder:
 
     <run>/task/<name>/
     ├── task.toml            template task.toml + the input's [harbor.*] overrides
-    ├── instruction.md       the prompt, verbatim, then the unattended-install authorization
+    ├── instruction.md       the prompt, verbatim (the harness never changes the input)
     ├── environment/         template environment/ + sdk/ (wheels, lock.json) + source/
     │                        + task_setup.sh (the input's setup command, run at image build)
     ├── tests/               template tests/ + task_checks.json + runtime.json (Harbor's skills_dir)
@@ -31,7 +31,6 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from skill_uplift.analysis.harness.scenario_prompt import UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION
 from skill_uplift.sdk import CACHE_DIR, ROOT, SDKS_DIR, load_profile, prepare
 
 # Harbor's environment.skills_dir default.
@@ -192,7 +191,7 @@ def load_task_input(task_dir: Path) -> TaskInput:
     return TaskInput(
         name=task_dir.name,
         sdk=config.get("sdk") or task_dir.parent.name,
-        prompt=prompt_path.read_text(),
+        prompt=_read_verbatim(prompt_path),
         source_path=source_path,
         source_sdk_path=source_sdk_path,
         source_exclude=source_exclude,
@@ -206,6 +205,11 @@ def load_task_input(task_dir: Path) -> TaskInput:
     )
 
 
+def _read_verbatim(path: Path) -> str:
+    """The prompt as written, line endings included (read_text turns CRLF into LF)."""
+    return path.read_bytes().decode("utf-8")
+
+
 def adhoc_task_input(
     sdk: str, prompt_file: Path, job_dir: Path, checks: dict | None = None, template: str | None = None
 ) -> TaskInput:
@@ -216,7 +220,7 @@ def adhoc_task_input(
     return TaskInput(
         name=job_dir.resolve().name,
         sdk=sdk,
-        prompt=prompt_file.read_text(),
+        prompt=_read_verbatim(prompt_file),
         source_path=job_dir.resolve(),
         checks=checks or {},
         template=template,
@@ -341,10 +345,10 @@ def materialize(
     config = _deep_merge(config, task.harbor)
     config.setdefault("metadata", {}).update({"task": task.name, "template": template_name})
     (out / "task.toml").write_text(_dump_toml(config) + "\n")
-    # Runs are unattended: no one can approve an install. Both arms get the same
-    # explicit authorization agent-skills-bench appends with --unattended-dependency-install.
-    separator = "\n" if task.prompt.endswith("\n") else "\n\n"
-    (out / "instruction.md").write_text(f"{task.prompt}{separator}{UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION}")
+    # The prompt exactly as written: the harness never changes the input. Anything
+    # the agent should be told (such as the unattended-install authorization) is
+    # in the task's prompt.md, where it can be read.
+    (out / "instruction.md").write_bytes(task.prompt.encode("utf-8"))
 
     sdk_dir = out / "environment" / "sdk"
     sdk_dir.mkdir(parents=True, exist_ok=True)
