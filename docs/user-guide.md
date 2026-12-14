@@ -194,38 +194,57 @@ under test. The shell keeps network access (for package installs).
 
 ## Output folders
 
-A run:
+Runs go under `jobs/`, sweeps under `sweeps/`. A sweep's own folder holds its
+summary and logs; the runs it started stay in `jobs/`, listed in its
+`runs.txt` and `sweep.json`. Sweeps are kept out of `jobs/` because Harbor's
+tools read every folder there as a Harbor job.
+
+**A run** (`jobs/<YYYYMMDD_HHMMSS>-<task>-<agent>-<id>/`):
 
 ```text
-jobs/20261206_153000-convert-pytorch-claude-<id>/
-├── report.md          the run report (re-create with: uplift report <folder>)
-├── bench/             full report: benchmark_insights.md, metrics_report.md/.html, reports/scenario_report.md
-├── task/              the exact Harbor task that ran: prompt, project, Dockerfile, checks
-├── task_input.json    which task input or pair produced it
-├── why.json           phase breakdown per trial and suggested fixes (from report)
-├── why_judge.json     the judge's suggested fixes for the Why
-├── code_review.json   the judge's blind code review
-├── model_quality.json host-side model evaluation (tasks that declare it)
-├── skill_gates.json   SkillEvaluator Tier-1 results for the run's skills
-├── sdk.lock.json      SDK revision, wheel hashes, skill list
-├── baseline/          one folder per trial: result, agent logs, verifier checks and evidence
-└── with_skills/
+jobs/20261214_070812-convert-pytorch-codex-hcVw/
+├── report.md            the run report (rebuild: uplift report <folder>)
+├── bench/               the full report: benchmark_insights.md, metrics_report.md/.html, reports/scenario_report.md
+├── why.json             phase breakdown per trial and rule-based suggested fixes (from report)
+├── why_judge.json       the judge's suggested fixes for the Why
+├── code_review.json     the judge's blind code review
+├── model_quality.json   host-side model evaluation (tasks that declare it)
+├── skill_gates.json     SkillEvaluator Tier-1 results for the run's skills
+├── skill_gates.log      the gate scan's log
+├── sdk.lock.json        SDK revision, wheel hashes, skill list
+├── task_input.json      which task input or pair produced it
+├── task/                the exact Harbor task that ran: prompt, project, Dockerfile, checks
+├── skills/              the skills injected in the with-skills arm
+├── baseline/            Harbor job for the baseline arm
+│   ├── config.json        the Harbor job settings
+│   └── convert-pytorch__<trial>/   one folder per trial
+│       ├── agent/           agent logs and trajectory
+│       ├── verifier/        verifier checks and evidence
+│       ├── artifacts/       files collected from the container
+│       ├── result.json      Harbor's result: reward, exception, timing
+│       └── trial.log
+└── with_skills/         the same, for the with-skills arm
 ```
 
-A sweep (`sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/`):
+**A sweep** (`sweeps/<YYYY-MM-DD__HH-MM-SS>-<agent>-<id>/`):
 
 ```text
-summary.md / summary.html / summary.json   the sweep summary
-summary.md.issues.json                     the judge's merge of the runs' suggested fixes
-sweep.json                                 settings and run folders
-sweep.log                                  the console
-skill_gates.json, skill_gates.log          the skill gates scan, once before the tasks
-logs/                                      each task's log
+sweeps/2026-12-14__07-07-25-codex-DG1i/
+├── summary.html         the sweep summary page (open this)
+├── summary.md           the same summary as Markdown
+├── summary.json         the summary's data
+├── summary.issues.json  the judge's merge of the runs' suggested fixes into Issues
+├── sweep.json           settings: agent, SDK ref, tasks, run folders
+├── runs.txt             the run folders under jobs/, one per line
+├── sweep.log            the console
+├── prepare.log          the SDK build (wheel and skills) used by every task
+├── skill_gates.json     the skill gates scan, once before the tasks
+├── skill_gates.log
+└── logs/                each task's log: <task>.log
 ```
 
-The task runs themselves stay in `jobs/`; sweeps are kept out of it because
-Harbor's tools read every folder there as a Harbor job. Use `harbor view jobs/`
-to browse trials and agent conversations.
+The terminal prints the summary's per-task lines and its paths when a sweep
+ends. Use `harbor view jobs/` to browse trials and agent conversations.
 
 ## Reports
 
@@ -350,7 +369,7 @@ impact, the trials that show it and where the fix belongs:
   than one skill from an SDK-declared group of alternatives (NVFLARE: the
   converters).
 - Then the runs' suggested fixes, merged by the judge after the sweep (one
-  call, saved as `summary.md.issues.json`) so a problem seen in several runs is
+  call, saved as `summary.issues.json`) so a problem seen in several runs is
   one issue.
 - Baseline failures are not issues: the baseline is expected to struggle.
 

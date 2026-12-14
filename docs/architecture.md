@@ -390,7 +390,7 @@ A sweep adds a third report, `sweeps/{sweep}/summary.md`, `.html` and
 | Part | Built from |
 |---|---|
 | Task table, verdict tiles, matrix | each run's graded scores (`scoring.py`), averaged over measured trials with the count |
-| Issues | `issues.py`: failed with-skills checks, failures, unscored results and alternative-skill reads from the runs' records and `why.json`; then one judge call merging the runs' `why_judge.json` suggestions (`summary.md.issues.json`, reused while they are unchanged) |
+| Issues | `issues.py`: failed with-skills checks, failures, unscored results and alternative-skill reads from the runs' records and `why.json`; then one judge call merging the runs' `why_judge.json` suggestions (`summary.issues.json`, reused while they are unchanged) |
 | Needs attention | the Issues and per-task flags as (group, item) pairs, grouped by where the fix goes, then security gate failures, scores and cost, and other gate states |
 | Skill gates | the sweep's single scan (`skill_gates.json`) |
 
