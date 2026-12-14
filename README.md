@@ -199,16 +199,28 @@ search inside trials is on only when testing the latest release (see the
 
 ## Status
 
-Working: NVFLARE SDK builds; task generation with prompts used verbatim;
-credential discovery; verifiers for conversions and federated statistics with
-graded scores and host-side model evaluation; paired runs with Claude Code and
-Codex; sweeps with an Issues list and grouped Needs attention; the phase
-breakdown of every trial with rule-based and judge-suggested fixes; one judge
-for code review and fixes, grounded in each trial's result; SkillEvaluator
-Tier-1 skill gates; agent-skills-bench's full report; and opt-in diagnostics.
-Not yet done: scenarios (agents × models × tasks in one file), generic capture
-inside the container, and a second SDK. See the
-[roadmap](docs/design.md#roadmap).
+**Working**
+
+| Area | What works |
+|---|---|
+| SDKs | NVFLARE: builds from a ref or the latest release, cached per revision |
+| Tasks | Catalog tasks and ad hoc `pair` runs; prompts reach the agent verbatim |
+| Agents | Claude Code and Codex, with sign-in discovery |
+| Verifiers | Conversions and federated statistics; graded scores; host-side model evaluation |
+| Runs and sweeps | Paired arms with repeats (pass@k, paired deltas); sweeps over one SDK build |
+| Reports | Run report, full report (All Trials), sweep summary with Issues and grouped Needs attention |
+| Why the arms differ | Phase breakdown of every trial; rule-based and judge-suggested fixes |
+| Judge | One judge for code review and fixes, grounded in each trial's result |
+| Skill gates | SkillEvaluator Tier-1 security and quality verdicts, never scored |
+| Diagnostics | Opt-in root-cause agent in a sandbox container |
+
+**Not yet done**
+
+- Scenarios: agents × models × tasks in one file
+- Generic capture inside the container, from the SDK's capture spec
+- A second SDK, to prove the plugin boundary
+
+See the [roadmap](docs/design.md#roadmap) for the full list.
 
 ## Documentation
 
