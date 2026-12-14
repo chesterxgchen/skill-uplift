@@ -5,7 +5,7 @@
 #   uplift sweep [TASK ...] [options]   several tasks against one SDK build, then a summary
 #   uplift report RUN|SWEEP|RUN ...     rebuild a run's reports, a sweep's summary,
 #                                       or one summary over several runs (--out FILE)
-#   uplift rescore RUN --gates|--models|--code-review
+#   uplift rescore RUN --gates|--models|--code-review|--fixes
 #                                       redo one measurement of a run, then rebuild its reports
 #   uplift diagnose RUN [--agent A]     opt-in root-cause agent for a run
 #   uplift sdk prepare [options]        build an SDK revision's wheels and skills ahead of time
@@ -80,26 +80,21 @@ case "$cmd" in
       -h|--help)
         cat <<'EOF'
 uplift report RUN                rebuild RUN/report.md, RUN/why.json and the full report (RUN/bench/)
-uplift report RUN --judge claude also ask the judge for suggested fixes (sends why.json, the task
-                                 prompt and the skills to it; RUN/why_judge.json)
 uplift report SWEEP              rebuild the sweep's summary (SWEEP/summary.md, .html, .json)
 uplift report RUN RUN ... --out FILE
                                  one summary over several runs (e.g. from different sweeps)
 EOF
         exit 0 ;;
     esac
-    paths=() ; out="" ; judge=()
+    paths=() ; out=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --out) out="$(abspath "$2")"; shift 2 ;;
-        --judge) [[ $# -ge 2 ]] || die "--judge needs a value"; judge=(--judge "$2"); shift 2 ;;
+        --judge) die "report does not call a model; for the judge's suggested fixes: uplift rescore RUN --fixes" ;;
         -*) die "report: unknown option $1" ;;
         *) [[ -d "$1" ]] || die "report: no folder $1"; paths+=("$(abspath "$1")"); shift ;;
       esac
     done
-    if [[ ${#judge[@]} -gt 0 ]] && [[ ${#paths[@]} -ne 1 || -f "${paths[0]}/sweep.json" ]]; then
-      die "report: --judge is for one RUN folder (it asks the judge for that run's suggested fixes)"
-    fi
     if [[ ${#paths[@]} -eq 1 && -f "${paths[0]}/sweep.json" ]]; then
       sweep="${paths[0]}"
       [[ -f "$sweep/runs.txt" ]] || die "report: $sweep has no runs.txt (no run finished)"
@@ -115,7 +110,7 @@ EOF
     elif [[ ${#paths[@]} -eq 1 ]]; then
       args=("${paths[0]}")
       [[ -z "$out" ]] || args+=(--out "$out")
-      py report "${args[@]}" ${judge[@]+"${judge[@]}"}
+      py report "${args[@]}"
     else
       [[ -n "$out" ]] || die "report: several runs need --out FILE for their summary"
       py summary "${paths[@]}" --out "$out"
@@ -126,11 +121,13 @@ EOF
     case "$1" in
       -h|--help)
         cat <<'EOF'
-uplift rescore RUN [--gates] [--models] [--code-review [--judge claude]]
+uplift rescore RUN [--gates] [--models] [--code-review] [--fixes] [--judge J] [--judge-model M]
   --gates        scan the run's skills again with SkillEvaluator Tier-1 (e.g. after a Docker error)
   --models       measure the trained models again (e.g. after updating the task's evaluator)
-  --code-review  blind review of every trial's code by --judge (default claude)
-Then rebuilds the run's reports. At least one of --gates, --models, --code-review.
+  --code-review  the judge's blind review of every trial's code (task prompt and code)
+  --fixes        the judge's suggested fixes for the Why (why.json, task prompt, skills)
+  --judge        auto (default: the run's own agent and model), claude or codex; --judge-model its model
+Then rebuilds the run's reports. At least one of --gates, --models, --code-review, --fixes.
 Exit status: 0 when the reports were rebuilt (a run without agent events, such as
 nop or oracle, has only report.md); 3 when a full-report rebuild (RUN/bench/) was
 attempted and failed, while report.md was rebuilt; otherwise the failing step's status.
@@ -139,20 +136,23 @@ EOF
     esac
     run="$(abspath "$1")"; shift
     [[ -d "$run" ]] || die "rescore: no run folder $run"
-    gates=0 models=0 review=0 judge="claude"
+    gates=0 models=0 review=0 fixes=0 judge=(--judge auto)
+    model=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --gates) gates=1; shift ;;
         --models) models=1; shift ;;
         --code-review) review=1; shift ;;
-        --judge) judge="$2"; shift 2 ;;
+        --fixes) fixes=1; shift ;;
+        --judge) [[ $# -ge 2 ]] || die "--judge needs a value"; judge=(--judge "$2"); shift 2 ;;
+        --judge-model) [[ $# -ge 2 ]] || die "--judge-model needs a value"; model=(--judge-model "$2"); shift 2 ;;
         *) die "rescore: unknown option $1" ;;
       esac
     done
-    [[ $((gates + models + review)) -gt 0 ]] || die "rescore: say what to redo: --gates, --models or --code-review"
+    [[ $((gates + models + review + fixes)) -gt 0 ]] || die "rescore: say what to redo: --gates, --models, --code-review or --fixes"
     [[ $gates -eq 0 ]] || py skill-gates "$run"
     [[ $models -eq 0 ]] || py evaluate-models "$run"
-    [[ $review -eq 0 ]] || py review-code "$run" --judge "$judge"
+    [[ $review -eq 0 ]] || py review-code "$run" "${judge[@]}" ${model[@]+"${model[@]}"}
     # The rebuilt reports are the point of a rescore: a failed report fails the command.
     report_out="$(py report "$run")" || { rc=$?; echo "uplift: rescore: rebuilding the reports of $run failed" >&2; exit "$rc"; }
     grep -E '^(Summary|Full report):' <<<"$report_out" || true
@@ -161,7 +161,9 @@ EOF
     if grep -q '^Full report: failed' <<<"$report_out"; then
       echo "uplift: rescore: report.md was rebuilt, but the full report was not (see above); rerun uplift report $run" >&2
       exit 3
-    fi ;;
+    fi
+    # Suggested fixes need the why.json this report just wrote; they refresh report.md.
+    [[ $fixes -eq 0 ]] || py suggest-fixes "$run" "${judge[@]}" ${model[@]+"${model[@]}"} ;;
 
   diagnose)
     [[ $# -gt 0 ]] || exec "$BIN/diagnose.sh" --help

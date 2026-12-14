@@ -498,20 +498,15 @@ follows the model-judge rules above:
   swallowed exception or a hardcoded path). Each score cites a file and line.
 - **Bounded:** the review moves only the code-quality part (0.06 of the
   overall score); it never changes a gate or the outcome score. Its scores and
-  reasons are saved with the run. The review is opt-in
-  (`--judge claude`, separate from `--agent` so every agent is graded on the
-  same scale; Codex is not offered, as it cannot run
-  without tools or host file reads), since it sends the task
-  prompt and every trial's code to the named provider; without it, or if it
-  fails or omits a rubric item for a trial, code quality comes from the
-  deterministic metrics alone, scored with the same benchmark rule as time and
-  tokens, and the report says so. Claude reviews with no tools, MCP servers or
-  host settings, from an empty folder; file contents come only from evidence
-  paths checked for links in every component.
-- **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
-  in the scoring version. (To become one default judge for every
-  agent: see
-  [One judge](#one-judge-consistent-selectable-for-code-review-and-suggested-fixes).)
+  reasons are saved with the run. The review is done by the run's judge
+  (`--judge`, default the run's own agent and model: see
+  [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes));
+  with `--judge none`, or if the judge fails or omits a rubric item for a
+  trial, code quality comes from the deterministic metrics alone, scored with
+  the same benchmark rule as time and tokens, and the report says so. File
+  contents come only from evidence paths checked for links in every component.
+- **Consistent:** one judge agent and model for every agent under test, a fixed
+  prompt and rubric; the judge and model are recorded with the review.
 
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
@@ -653,20 +648,18 @@ its environment, or `harness`), a short action, and its evidence.
   (security and quality, no model). `skill_gates.json` keeps it, the reports
   show a short form, and critical and high findings join the suggested fixes
   with target `skill`.
-- **Optional model suggestions** only with an explicit `uplift report RUN --judge claude`
-  (`uplift run --judge` keeps to its blind code review, which sends only the
-  task prompt and code; this request also sends skill text and transcript
-  excerpts, so it is asked for separately). The judge gets why.json, the task prompt and the run's skill
-  files with line numbers, through the code review's sandboxed command (no
-  tools, no host settings), and follows SkillEvaluator's rules: each
+- **Model suggestions** from the run's judge (see
+  [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes)),
+  after the report. The judge gets why.json, the task prompt and the run's
+  skill files with line numbers, and follows SkillEvaluator's rules: each
   suggestion cites evidence; one whose cause is not established starts with
   "Hypothesis:" and says how to test it; environment problems are not skill
   defects; a guessed skill path is not a missing skill file; a check is never
   loosened so an agent passes; at most four. Suggestions without evidence or a
   known target, or that repeat a rule, are dropped. The result,
-  `why_judge.json`, records the why.json it read and is shown only while that
-  breakdown is current, apart from the rule-based fixes. Judge tokens never
-  count.
+  `why_judge.json`, records the why.json it read and its judge, and is shown
+  only while that breakdown is current, apart from the rule-based fixes. Judge
+  tokens never count.
 
 Suggestions are text in the reports. skill-uplift never edits the skills and
 never opens pull requests to them: the suggestions are input for skill changes
@@ -686,31 +679,33 @@ Reported beside the scores, never in them. Everything except the optional
 model suggestions is deterministic. Built from the engine's agent events in
 skill-uplift's own modules, so the copied report engine stays unchanged.
 
-### One judge: consistent, selectable, for code review and suggested fixes
+### One judge: selectable, for code review and suggested fixes
 
-*Status: designed, not built. It replaces the opt-in Claude reviewer in
-"Graded scores" and the separate `report --judge` of the "Why" once built.*
+*Status: built (`skill_uplift/judge.py`).*
 
-*Problem.* Two model calls do the same kind of work through two paths, both
-opt-in: `--judge` on `run` and `sweep` does the blind code review, and
-`report RUN --judge` asks for suggested fixes. Agents under test vary (Claude
-Code, Codex, and later others such as Pi or OpenCode), so results are only
-comparable when one judge grades them all.
+*Problem.* Two model calls did the same kind of work through two paths, both
+opt-in and fixed to Claude: `--judge` on `run` and `sweep` did the blind code
+review, and `report RUN --judge` asked for suggested fixes. Agents under test
+vary (Claude Code, Codex, and later others such as Pi or OpenCode), and Claude
+is not available everywhere.
 
 *Design.*
 
 - **One option, both uses, on by default.** `uplift run` and `uplift sweep`
-  take `--judge claude|codex|none`, default `claude`. After the trials the
+  take `--judge auto|claude|codex|none`, default `auto`. After the trials the
   judge does both the blind code review (code quality) and the suggested fixes
   for "Why". `uplift rescore RUN --code-review` and `uplift rescore RUN
   --fixes` redo either one later. `report` does not call a model. On by
   default because the fixes are asked for anyway after a run; a call made
   later costs the same.
-- **Consistent judge.** The judge does not follow the agent under test: every
-  run, whatever its agent, is judged by the same judge (Claude by default), so
-  code-quality scores and suggestions are on one scale across agents.
-  `--judge codex` selects Codex instead, and `--judge-model` the judge's model;
-  a sweep or comparison should keep one judge throughout.
+- **`auto` by default; a named judge to compare agents.** `auto` uses the
+  run's own agent and model (from the run's Harbor config), so judging needs no
+  provider beyond the one the run already used: Claude is not available in
+  every region, so a Claude default would fail there. Within a run both arms
+  get the same judge, so the comparison is fair. To compare agents on one
+  scale, name one judge (`--judge claude` or `codex`) for every run;
+  `--judge-model` chooses its model. An agent with no judge (neither Claude
+  nor Codex) needs a named judge or `none`.
 - **One mechanism.** One judge module runs both prompts the same way, with the
   same rules: it judges artifacts and evidence, never decides a pass, cites
   evidence, and marks unestablished causes "Hypothesis:". Code review stays
@@ -720,8 +715,11 @@ comparable when one judge grades them all.
   with no tools: Claude as today (no tools, MCP servers or host settings, from
   an empty folder); Codex, which has no such mode, in the diagnostics
   investigator container (`docker/investigator/`) with only its inputs mounted
-  read-only, which needs Docker and `OPENAI_API_KEY` (a ChatGPT sign-in cannot
-  be passed into the container, as for diagnostics).
+  read-only, when `OPENAI_API_KEY` is set. A ChatGPT sign-in cannot be passed
+  into the container, so without a key Codex runs on the host with that
+  sign-in, in Codex's read-only sandbox from an empty directory, as diagnostics
+  does in host mode. That is weaker isolation than the container; the judge
+  info in `code_review.json` and `why_judge.json` records which mode ran.
 - **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
   and model; the scoring version includes them. A summary over runs with
   different judges says so.
@@ -739,45 +737,45 @@ their providers, so this is not a constraint; comparability is.
 *Tradeoffs.*
 - **Cost and time.** Two judge calls per run by default; `--judge none` skips
   them.
-- **One judge's view.** A single judge may favor some styles; fixing it keeps
-  that bias equal across agents and arms, which is what comparison needs.
+- **Self-judging with `auto`.** An agent judges its own runs. Both arms get
+  the same judge, so a run's comparison is fair; across agents the judges
+  differ, so scores are not on one scale, and the summary says so. A named
+  judge keeps one judge's view across agents, at the price of needing that
+  provider.
 
-*Migration.* Until this is built, `--judge claude` on `run` and `sweep` does
-the code review and `report RUN --judge claude` the fixes, as today. Earlier
-`code_review.json` files record Claude as their judge.
+*Migration.* `report` no longer takes `--judge` (it points to
+`uplift rescore RUN --fixes`). Earlier `code_review.json` files record Claude
+as their judge.
 
 ## Roadmap
 
 Open:
 
-1. **One judge** for code review and suggested fixes, on by default (Claude),
-   the same for every agent under test, selectable, as designed in
-   [One judge](#one-judge-consistent-selectable-for-code-review-and-suggested-fixes).
-2. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
+1. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
    the result-root format, so agent and model comparisons come from
    agent-skills-bench's aggregation. (Repeated attempts of one pair already
    map to repeats: pass@k and paired deltas; a sweep already runs many tasks
    for one agent.)
-3. **Generic capture inside the container.** Run agent-skills-bench's capture
+2. **Generic capture inside the container.** Run agent-skills-bench's capture
    with the SDK's capture spec in the verifier, instead of each template
    choosing its evidence files.
-4. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
+3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
    report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
    id, so one folder holds everything for an SDK.
-5. **A second SDK** to prove the plugin boundary.
-6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
+4. **A second SDK** to prove the plugin boundary.
+5. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures. (Started: Harbor exceptions
    are split into agent and infrastructure failures, and agent setup gets a
    longer limit.)
-7. **Why an arm differs**, as designed in
+6. **Why an arm differs**, as designed in
    [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
    a phase breakdown of every trial, and the phases behind each difference in
    time, tokens, commands, retries and cost, with suggested fixes. Built (see
    Done).
-8. **Ship/keep rule** over repeated attempts (Problem, question 3).
-9. **Findings to evals.** A routine to turn an outcome failure found here into
+7. **Ship/keep rule** over repeated attempts (Problem, question 3).
+8. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
-10. **SkillEvaluator beyond Tier-1** (deferred, see
+9. **SkillEvaluator beyond Tier-1** (deferred, see
    [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
    LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
    and overlaps with what skill-uplift measures by execution. Revisit when the
@@ -785,6 +783,10 @@ Open:
 
 Done:
 
+- **One judge** for the code review and the suggested fixes: on by default
+  (`auto`, the run's own agent and model), or Claude or Codex for every agent
+  (Codex in the diagnostics container), a chosen model; recorded, and mixed
+  judges flagged.
 - **Why an arm differs:** every agent action of every trial in one phase
   (commands and retries match the summary); for each measure that got worse
   with skills, the phases behind it, with the measured difference and what the

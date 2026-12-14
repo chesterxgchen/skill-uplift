@@ -135,10 +135,7 @@ def test_review_output_replaces_a_planted_link(tmp_path, monkeypatch):
     monkeypatch.setattr(code_review, "created_files", lambda t: [("job.py", "x = 1\n")])
     monkeypatch.setattr(code_review, "_task_prompt", lambda _: "task")
 
-    class Done:
-        returncode, stdout, stderr = 0, '{"S1": {"summary": "ok"}}', ""
-
-    monkeypatch.setattr(code_review.subprocess, "run", lambda *a, **k: Done())
+    monkeypatch.setattr(code_review.judges, "ask", lambda *a, **k: '{"S1": {"summary": "ok"}}')
     out = code_review.review_run(run, "claude", seed=1)
     assert target.read_text() == "keep" and not out.is_symlink()
 

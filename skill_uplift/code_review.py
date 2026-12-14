@@ -12,28 +12,15 @@ from __future__ import annotations
 import json
 import random
 import re
-import subprocess
-import tempfile
 from pathlib import Path
 
+from skill_uplift import judge as judges
 from skill_uplift.adapters.bench import _unlinked_path
 from skill_uplift.loaders.harbor import load_run, read_bytes_no_follow
 from skill_uplift.runlock import run_lock, write_report_file
 from skill_uplift.scoring import CODE_REVIEW_FILE, code_metrics, created_files, required_bases
 
 RUBRIC = ("framework_fit", "simplicity", "readability", "correctness_risks")
-REVIEWERS = {
-    # Fixed reviewer command; the model is part of the scoring version. The
-    # prompt (task prompt plus the trials' code, which is untrusted) goes only to
-    # the named provider. Claude runs from an empty temporary folder with no
-    # tools, no MCP servers, no host settings, skills or commands, and no saved
-    # session, so trial content in the prompt cannot reach host files.
-    # Codex is not offered: it has no mode without tools or host file reads.
-    "claude": [
-        "claude", "-p", "--model", "claude-opus-5-5", "--tools", "", "--strict-mcp-config",
-        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
-    ],
-}
 REVIEW_VERSION = "review-2"
 MAX_FILE_CHARS = 20_000
 MAX_PROMPT_BYTES = 200_000
@@ -115,7 +102,8 @@ def score_solution(review: dict) -> float | None:
     return round(sum(values) / len(values), 3)
 
 
-def review_run(run_dir: Path, reviewer: str, seed: int | None = None) -> Path:
+def review_run(run_dir: Path, reviewer: str = judges.DEFAULT_JUDGE, seed: int | None = None,
+               model: str | None = None) -> Path:
     checked = {t.trial: (t, created_files(t)) for t in load_run(run_dir)}
     trials = [t for t, files in checked.values() if files]
     if not trials:
@@ -129,16 +117,15 @@ def review_run(run_dir: Path, reviewer: str, seed: int | None = None) -> Path:
         files = checked[t.trial][1]
         solutions.append(_solution(labels[t.trial], files, code_metrics(files, required_bases(t))))
     prompt = PROMPT.replace("{task}", _task_prompt(run_dir)).replace("{solutions}", "\n\n".join(solutions))
-    command = REVIEWERS[reviewer]
-    with tempfile.TemporaryDirectory(prefix="skill-uplift-review-") as empty:
-        done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=1800, cwd=empty)
-    if done.returncode != 0:
-        detail = (done.stderr.strip() or done.stdout.strip())[-2000:]
-        raise SystemExit(f"Reviewer {reviewer} failed ({done.returncode}): {detail}")
-    reply = parse_reply(done.stdout)
+    try:
+        reviewer, model = judges.resolve(reviewer, run_dir, model)
+        reply = parse_reply(judges.ask(reviewer, prompt, model))
+    except judges.JudgeError as error:
+        raise SystemExit(f"Reviewer {reviewer} failed: {error}") from error
     result = {
         "review_version": REVIEW_VERSION,
-        "reviewer": f"{reviewer} ({' '.join(command[:4])})",
+        "reviewer": judges.label(reviewer, model),
+        "judge": judges.describe(reviewer, model),
         "rubric": list(RUBRIC),
         "seed": seed,
         "trials": {},

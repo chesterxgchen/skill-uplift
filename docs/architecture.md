@@ -101,7 +101,8 @@ flowchart TB
 | Full report engine | `skill_uplift/analysis/` | agent-skills-bench's analysis: insights, metrics, scenario report, "Why", NVFLARE report plugin | The result-root format |
 | Skill gates | `skill_uplift/skill_gates.py`, `docker/skill-gates/` | SkillEvaluator Tier-1 (static, no LLM) on the run's skills, in a pinned container, before the trials: a sweep scans once after prepare and each run copies that result without scanning; a standalone run scans, cached per skill content and day; Ctrl-C stops before any trial; reported, never scored | Run's `skills/`, the sweep's `skill_gates.json`; run's `skill_gates.json` |
 | Why the arms differ | `skill_uplift/why.py` | Put each agent action in a phase from the engine's agent events (commands and retries use the summary's own counting); the phases behind each difference; recovery loops; rule-based suggested fixes plus the gates' suggestions; reported, never scored | Engine records in `bench/records/`, `skill_gates.json`; run's `why.json` |
-| Why: model suggestions | `skill_uplift/why_judge.py` | Optional (`uplift report RUN --judge claude`): a judge model, through the code review's sandboxed command, proposes at most four cited fixes from why.json, the task prompt and the skills; tied to the why.json it read | Run's `why.json`, `skills/`, task prompt; run's `why_judge.json` |
+| Judge | `skill_uplift/judge.py` | One judge for the code review and the suggested fixes: by default the run's own agent and model (`auto`), or a named judge for every agent (Claude or Codex, a chosen model): Claude without tools on the host, Codex in the diagnostics container; records its agent and model | Claude CLI, the investigator image |
+| Why: model suggestions | `skill_uplift/why_judge.py` | The judge's suggested fixes (after the report, by `uplift run`/`sweep` or `uplift rescore --fixes`): at most four cited fixes from why.json, the task prompt and the skills; tied to the why.json it read | Run's `why.json`, `skills/`, task prompt; run's `why_judge.json` |
 | Diagnostics | `skill_uplift/diagnostics.py`, `bin/diagnose.sh`, `docker/investigator/` | Opt-in investigator agent for root-cause analysis and code quality, in a sandbox container | Result root, investigator image |
 | Run lock | `skill_uplift/runlock.py` | One writer per `RUN/bench/` | Run folder layout |
 
@@ -114,7 +115,7 @@ bin/
   diagnose.sh            opt-in diagnostics for a finished run
   lib/credentials.sh     agent sign-in discovery
 skill_uplift/            engine (Python, SDK-neutral)
-  __main__.py            Python CLI behind `uplift` (prepare, materialize, report, summary, skill-gates, evaluate-models, review-code, diagnose)
+  __main__.py            Python CLI behind `uplift` (prepare, materialize, report, summary, skill-gates, evaluate-models, review-code, suggest-fixes, diagnose)
   sdk.py                 stage 1: SDK build and cache
   task.py                stage 2: task generation, skill selection, runtime.json
   report.py              stage 5: summary report, failure classification
@@ -134,7 +135,8 @@ skill_uplift/            engine (Python, SDK-neutral)
   diagnostics.py         investigator orchestration
   skill_gates.py         SkillEvaluator Tier-1 on the run's skills
   why.py                 phase breakdown per trial and suggested fixes
-  why_judge.py           optional model suggestions for the Why (--judge)
+  judge.py               one judge for code review and suggested fixes
+  why_judge.py           the judge's suggested fixes for the Why
   runlock.py             write lock for RUN/bench/
 sdks/nvflare/            the NVFLARE plugin
   profile.toml           build recipe, skills path, release package
