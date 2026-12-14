@@ -386,8 +386,10 @@ def _retries(actions: list[dict]) -> list[dict]:
     for a in actions:
         if a.get("retry"):
             kind = _retry_class(a)
-            # A failed read prints file text: no line of it is the command's error.
-            error = "" if kind == "read or search failed" else _last_error_line(a["output"])[:200]
+            # Only a failed command has an error line: a successful rerun counts as a retry but
+            # did not fail, and a failed read prints file text, no line of which is its error.
+            failed = a.get("failed") or a.get("job_failed")
+            error = _last_error_line(a["output"])[:200] if failed and kind != "read or search failed" else ""
             out.append({"phase": a.get("base_phase", a["phase"]), "class": kind,
                         "command": " ".join(a["command"].split())[:200], "error": error})
     return out
