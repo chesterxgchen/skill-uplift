@@ -715,11 +715,16 @@ is not available everywhere.
   with no tools: Claude as today (no tools, MCP servers or host settings, from
   an empty folder); Codex, which has no such mode, in the diagnostics
   investigator container (`docker/investigator/`) with only its inputs mounted
-  read-only, with the same credentials as a `--agent codex` run: a copy of
-  the sign-in (`CODEX_AUTH_JSON_PATH`, else `~/.codex/auth.json`), else
-  `OPENAI_API_KEY`.
+  read-only, with the same credentials and endpoint as a `--agent codex` run:
+  a copy of the sign-in (`CODEX_AUTH_JSON_PATH`, else `~/.codex/auth.json`),
+  else `OPENAI_API_KEY`, plus `config.toml` and `OPENAI_BASE_URL`. Its tools
+  are turned off (commands, code mode, images, web search), so it cannot read
+  that sign-in; the copy is removed afterwards, also on SIGTERM. The
+  suggested fixes rebuild `why.json` first and are never asked about an older
+  breakdown.
 - **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
-  and model; the scoring version includes them. A summary over runs with
+  and model; the scoring version includes them. A summary warns when code quality was scored differently across runs
+  (a judge vs deterministic metrics, or different judges). A summary over runs with
   different judges says so.
 - **Never blocks a run.** Without the judge's credentials, or if the judge
   fails, the run still completes: code quality comes from the deterministic

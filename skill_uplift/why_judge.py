@@ -133,11 +133,15 @@ def build_prompt(why_text: str, task: str, skills: str) -> str:
 
 
 def judge(run_dir: Path, judge_name: str = "auto", model: str | None = None) -> Path | None:
-    """Ask the judge for suggestions on the run's current why.json; None when there is no breakdown."""
+    """Rebuild why.json, then ask the judge for suggestions on it; None when there is no breakdown."""
     from skill_uplift import judge as judges
     from skill_uplift.code_review import _task_prompt, parse_reply
     from skill_uplift.runlock import run_lock, write_report_file
 
+    # Rebuild first: never send the judge a breakdown older than the records.
+    # A failed rebuild raises, so no request is made.
+    if why.write(run_dir) is None:
+        return None
     data, stamp = why.load(run_dir), _fingerprint(run_dir)
     if data is None or stamp is None:
         return None

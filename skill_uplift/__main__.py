@@ -225,9 +225,12 @@ def main() -> None:
     elif args.command == "suggest-fixes":
         from skill_uplift import why_judge
 
-        done = why_judge.judge(args.run_dir, args.judge, args.judge_model)
+        try:
+            done = why_judge.judge(args.run_dir, args.judge, args.judge_model)
+        except Exception as error:  # noqa: BLE001 - a failed rebuild: no judge call was made
+            raise SystemExit(f"Suggested fixes: could not rebuild the breakdown ({type(error).__name__}: {error})")
         if done is None:
-            raise SystemExit(f"Suggested fixes: no current why.json in {args.run_dir}; run `uplift report` first")
+            raise SystemExit(f"Suggested fixes: no breakdown for {args.run_dir} (no engine records for both arms)")
         out = args.run_dir / "report.md"
         out.write_text(render(args.run_dir, why_current=True))
         print(f"Suggested fixes: {done}; refreshed {out}")

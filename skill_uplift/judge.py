@@ -28,10 +28,13 @@ with only an empty folder mounted, and with the same credentials as a
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 JUDGES = ("claude", "codex")
@@ -40,6 +43,9 @@ DEFAULT_JUDGE = "auto"
 # The model is part of the scoring version; None: the judge CLI's own default.
 DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": None}
 TIMEOUT = 1800
+# Codex settings that remove every tool: commands, code mode, images, web.
+NO_TOOLS = ("features.shell_tool=false", "features.unified_exec=false", "features.code_mode_host=false",
+            "tools.view_image=false", "web_search=disabled")
 
 
 class JudgeError(RuntimeError):
@@ -105,6 +111,9 @@ def codex_command(model: str | None = None) -> list[str]:
     from skill_uplift.analysis.harness.rca import _CONTAINER_EVIDENCE_DIR, _codex_cli_args
 
     args = _codex_cli_args(_CONTAINER_EVIDENCE_DIR, sandboxed=True)
+    # The judge gets everything in its prompt and needs no tools. Without them
+    # it cannot run a command or read a file, such as the sign-in in its home.
+    args[-1:-1] = [flag for tool in NO_TOOLS for flag in ("-c", tool)]
     chosen = model_of("codex", model)
     if chosen:
         args[-1:-1] = ["-m", chosen]  # before the trailing "-" (prompt on stdin)
@@ -115,10 +124,27 @@ def ask(judge: str, prompt: str, model: str | None = None, timeout: int = TIMEOU
     """The judge's reply to one prompt."""
     if judge not in JUDGES:
         raise JudgeError(f"unknown judge {judge!r}; choose from {', '.join(JUDGES)}")
-    with tempfile.TemporaryDirectory(prefix="skill-uplift-judge-") as empty:
+    with _cleanup_on_sigterm(), tempfile.TemporaryDirectory(prefix="skill-uplift-judge-") as empty:
         if judge == "claude":
             return _ask_claude(prompt, model, timeout, Path(empty))
         return _ask_codex(prompt, model, timeout, Path(empty))
+
+
+@contextlib.contextmanager
+def _cleanup_on_sigterm():
+    """SIGTERM exits through the cleanup (the staged sign-in copy), not around it."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _ask_claude(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
@@ -134,9 +160,19 @@ def _ask_claude(prompt: str, model: str | None, timeout: int, empty: Path) -> st
 
 def codex_auth_json() -> Path | None:
     """The sign-in a `--agent codex` run copies into its container, if any."""
-    path = os.environ.get("CODEX_AUTH_JSON_PATH") or str(
-        Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json")
+    path = os.environ.get("CODEX_AUTH_JSON_PATH") or str(_codex_home() / "auth.json")
     return Path(path) if Path(path).is_file() else None
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def codex_home_files() -> dict[str, Path]:
+    """What a `--agent codex` run gives its container: the sign-in and config.toml
+    (its model provider and endpoint), when present."""
+    files = {"auth.json": codex_auth_json(), "config.toml": _codex_home() / "config.toml"}
+    return {name: path for name, path in files.items() if path and path.is_file()}
 
 
 def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
@@ -156,14 +192,16 @@ def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str
         "-v", f"{empty}:{rca._CONTAINER_EVIDENCE_DIR}:ro", "-w", rca._CONTAINER_EVIDENCE_DIR,
         "--env", f"{adapter.agent_home_env}={adapter.container_home}",
     ]
-    auth = codex_auth_json()
-    if auth:  # a copy, as the agent run uploads one: Codex may refresh it in place
-        home = Path(tempfile.mkdtemp(prefix="skill-uplift-judge-home-", dir=empty.parent))
-        shutil.copy2(auth, home / "auth.json")
-        args += ["-v", f"{home}:{adapter.container_home}"]
-    elif not os.environ.get("OPENAI_API_KEY"):
+    files = codex_home_files()
+    if "auth.json" not in files and not os.environ.get("OPENAI_API_KEY"):
         raise JudgeError("no Codex credentials: sign in once with `codex login`, or set OPENAI_API_KEY")
-    for key in adapter.passthrough_env_names():
+    # Copies, as the agent run uploads them (Codex may refresh the sign-in in place).
+    home = Path(tempfile.mkdtemp(prefix="skill-uplift-judge-home-", dir=empty.parent))
+    for target, source in files.items():
+        shutil.copy2(source, home / target)
+    args += ["-v", f"{home}:{adapter.container_home}"]
+    # The run's endpoint as well as its key, as Harbor passes them to the agent.
+    for key in (*adapter.passthrough_env_names(), "OPENAI_BASE_URL"):
         args += ["--env", key]
     args.append(image)
     args += codex_command(model)
@@ -174,5 +212,4 @@ def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str
         raise JudgeError(f"codex: {error}") from error
     finally:
         rca._best_effort_docker_rm(name)
-        if auth:
-            shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)

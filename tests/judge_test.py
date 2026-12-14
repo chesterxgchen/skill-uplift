@@ -16,9 +16,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from skill_uplift import judge
+from skill_uplift import summary
 from skill_uplift.summary import judge_note
 
 
@@ -54,13 +57,33 @@ def test_results_record_the_judge_and_its_model():
     assert judge.label("codex") == "codex (the CLI's default)"
 
 
-def test_summary_names_the_judge_and_flags_mixed_judges():
-    one = [{"task": "a", "judges": ["claude (claude-opus-5-5)"]}, {"task": "b", "judges": ["claude (claude-opus-5-5)"]}]
-    assert judge_note(one) == "Judge: claude (claude-opus-5-5)."
-    mixed = one + [{"task": "c", "judges": ["codex (gpt-x)"]}, {"task": "d", "judges": []}]
-    note = judge_note(mixed)
-    assert "Judges differ" in note and "not on one scale" in note and "No judge for: d" in note
-    assert judge_note([{"task": "a", "judges": []}]).startswith("Judge: none")
+def test_summary_warns_when_code_quality_was_scored_differently():
+    claude = {"code_quality": "claude (claude-opus-5-5)", "fixes": "claude (claude-opus-5-5)"}
+    assert judge_note([{"task": "a", "judges": claude}, {"task": "b", "judges": claude}]) == (
+        "Code quality: claude (claude-opus-5-5). Suggested fixes: claude (claude-opus-5-5).")
+    # Same fixes judge, but one run's code quality came from deterministic metrics: not comparable.
+    fixes_only = {"code_quality": summary.DETERMINISTIC, "fixes": "claude (claude-opus-5-5)"}
+    note = judge_note([{"task": "a", "judges": claude}, {"task": "b", "judges": fixes_only}])
+    assert "scored differently" in note and "deterministic metrics" in note and "not on one scale" in note
+    assert judge_note([{"task": "a", "judges": {}}]) == (
+        "Code quality: deterministic metrics. Suggested fixes: rule-based only.")
+
+
+def test_summary_reads_the_code_quality_scorer_from_the_code_review(tmp_path):
+    assert summary.judges_of(tmp_path) == {"code_quality": summary.DETERMINISTIC, "fixes": None}
+    (tmp_path / "why_judge.json").write_text(json.dumps({"judge": "claude (m)"}))
+    assert summary.judges_of(tmp_path) == {"code_quality": summary.DETERMINISTIC, "fixes": "claude (m)"}
+
+
+def test_codex_judge_has_no_tools_and_gets_the_runs_config(monkeypatch, tmp_path):
+    cmd = judge.codex_command("gpt-x")
+    for setting in judge.NO_TOOLS:
+        assert cmd[cmd.index(setting) - 1] == "-c"
+    assert "features.shell_tool=false" in cmd and cmd[-1] == "-"
+    monkeypatch.delenv("CODEX_AUTH_JSON_PATH", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('model_provider = "gateway"')
+    assert judge.codex_home_files() == {"config.toml": tmp_path / "config.toml"}
 
 
 def _run_with_agent(tmp_path, name, model):
@@ -83,3 +106,25 @@ def test_auto_for_an_agent_with_no_judge_says_what_to_pass(tmp_path):
     run = _run_with_agent(tmp_path, "opencode", "x/y")
     with pytest.raises(judge.JudgeError, match="--judge claude, codex or none"):
         judge.resolve("auto", run)
+
+
+def test_sigterm_during_the_judge_removes_the_staged_sign_in(monkeypatch, tmp_path):
+    import os
+    import signal
+
+    monkeypatch.setenv("CODEX_AUTH_JSON_PATH", str(tmp_path / "auth.json"))
+    (tmp_path / "auth.json").write_text("{}")
+    staged = []
+
+    def fake_run(args, *_a, **_k):
+        staged.append(next(a.split(":")[0] for a in args if "judge-home" in a))
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    from skill_uplift.analysis.harness import rca
+    from skill_uplift import diagnostics
+    monkeypatch.setattr(diagnostics, "ensure_investigator_image", lambda _: "img")
+    monkeypatch.setattr(rca, "_checked_agent_run", fake_run)
+    monkeypatch.setattr(rca, "_best_effort_docker_rm", lambda _: None)
+    with pytest.raises(SystemExit):
+        judge.ask("codex", "prompt")
+    assert staged and not os.path.exists(staged[0])
