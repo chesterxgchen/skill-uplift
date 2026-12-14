@@ -359,6 +359,7 @@ def _steps_events(
 
 
 _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
+_CODE_MODE_MAPPED = re.compile(r"\btools\.exec_command\(\s*[A-Za-z_$]")
 # A JavaScript string literal in any of its three forms: "...", '...' or a
 # `...` template literal (Codex writes multi-line commands as templates).
 _JS_STRING = r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
@@ -393,9 +394,29 @@ _CODE_MODE_SESSION = re.compile(r"""["']?session_id["']?\s*:\s*(\d+)""")
 _CODE_MODE_RESULT_KEYS = ("chunk_id", "exit_code", "session_id", "output")
 
 
+def _mapped_commands(script: str, starts: list) -> list[str] | None:
+    """Commands from a list that a script maps over, one exec_command each:
+    cmds.map(x => tools.exec_command(x)) over {cmd: "..."} objects, or
+    cmds.map(cmd => tools.exec_command({cmd, ...})) over strings. In list
+    order; None when the script names its commands at each call instead."""
+    if any(_CODE_MODE_CMD.search(script, m.end(), m.end() + 400) for m in starts):
+        return None
+    call = _CODE_MODE_MAPPED.search(script) or (starts[0] if starts else None)
+    head = script[:call.start()] if call else ""
+    listed = head.find("[")
+    if listed < 0:
+        return None
+    region = head[listed:]
+    commands = [_js_string_value(m.group(1)) for m in _CODE_MODE_CMD.finditer(region)]
+    return commands or [_js_string_value(m.group(1)) for m in re.finditer(_JS_STRING, region)] or None
+
+
 def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
     """The exec_command and write_stdin calls in a Codex code-mode script, in order."""
     starts = list(_CODE_MODE_CALL.finditer(script))
+    mapped = _mapped_commands(script, starts)
+    if mapped is not None:
+        return [("exec_command", {"cmd": cmd}) for cmd in mapped]
     calls = []
     for index, match in enumerate(starts):
         body = script[match.end(): starts[index + 1].start() if index + 1 < len(starts) else len(script)]
