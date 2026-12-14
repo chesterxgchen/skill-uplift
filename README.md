@@ -164,16 +164,38 @@ sweeps/               produced: one folder per sweep: summary, settings, logs (g
 
 ## Requirements
 
-- Docker, Python 3.11+, and `uv` (the scripts run the tool with `uv run`, which
-  installs its one dependency, PyYAML, from `pyproject.toml`; tests:
-  `uv run --group dev python -m pytest tests`)
-- Harbor 0.27.0
-- For each SDK, its source checkout or wheels, as named in `sdks/<name>/profile.toml`
-- Claude Code and/or Codex signed in on this machine:
-  - Claude Code: an API-key or subscription login (macOS Keychain, `~/.claude.json`,
-    or `~/.claude/.credentials.json`), or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`
-  - Codex: `codex login` (`~/.codex/auth.json`) or `OPENAI_API_KEY`; your
-    `~/.codex/config.toml` settings apply
+**On the host, install these yourself:**
+
+| Dependency | Version | Used for |
+|---|---|---|
+| Docker | running daemon | trials, skill gates, the Codex judge, diagnostics |
+| Python | 3.11+ | the tool (`requires-python` in `pyproject.toml`) |
+| [uv](https://docs.astral.sh/uv/) | any recent | runs the tool (`uv run`), installs Harbor, builds SDK wheels (NVFLARE: `uv build --wheel`) |
+| [Harbor](https://github.com/harbor-framework/harbor) | 0.27.0 | runs the two arms (`uv tool install "harbor==0.27.0" --python 3.12`) |
+| git | any | reads the SDK checkout at a ref (`git archive`, tags) |
+| SDK source | per `sdks/<name>/profile.toml` | NVFLARE: a checkout at `~/projects/NVFlare` (or `--sdk-repo`, `SDK_REPO`); the latest release also needs PyPI access |
+| Claude Code CLI (`claude`) | signed in | to sign in for `--agent claude` (trials install their own CLI), and for `--judge claude`, which runs `claude -p` on the host with no tools |
+| Codex CLI (`codex`) | signed in | to sign in for `--agent codex` or `--judge codex` (both run their CLI in a container): `codex login` (`~/.codex/auth.json`), or `OPENAI_API_KEY` without the CLI; your `~/.codex/config.toml` settings apply |
+
+Agent sign-in: Claude Code uses an API-key or subscription login (macOS
+Keychain, `~/.claude.json`, or `~/.claude/.credentials.json`), or
+`ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`. On macOS the Keychain is read
+with the system `security` tool.
+
+**Installed for you** (pinned; nothing to do):
+
+| Dependency | Version | Where |
+|---|---|---|
+| PyYAML | >= 6.0 | the tool's one Python dependency, installed by `uv run` (`pyproject.toml`); tests add pytest (`uv run --group dev python -m pytest tests`) |
+| [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | 1.4.0 (commit-pinned) | skill gates image `docker/skill-gates/`, built on first use (a few minutes), with SkillSpector 2.13.7, Semgrep 1.172.0 and Gitleaks, every Python package pinned by a constraints file |
+| Agent CLIs in the trials | per Harbor agent | installed inside each trial container by Harbor |
+| Investigator image | Node 22.16.0 + the agent CLI | `docker/investigator/`, for the Codex judge and diagnostics, built on first use |
+| The SDK under test | the run's ref or release | built or downloaded once per revision into `.cache/sdk/` |
+
+**Network:** Docker images and PyPI packages on first use; the agents'
+providers during trials; OSV.dev for the skill gates' dependency audit. Web
+search inside trials is on only when testing the latest release (see the
+[user guide](docs/user-guide.md#sdk-source)).
 
 ## Status
 
