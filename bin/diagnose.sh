@@ -6,7 +6,7 @@
 # are refreshed when it finishes. bin/run.sh starts this in the background after
 # a Claude or Codex run when SKILL_UPLIFT_DIAGNOSTICS=1.
 #
-# Usage: bin/diagnose.sh RUN_DIR [--agent claude|codex]   (default: claude)
+# Usage: uplift diagnose RUN_DIR [--agent claude|codex]   (default: claude)
 #   Codex needs OPENAI_API_KEY: the container gets no host files, so a ChatGPT
 #   sign-in (~/.codex/auth.json) cannot be used by the investigator.
 set -euo pipefail

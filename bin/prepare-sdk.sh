@@ -2,7 +2,7 @@
 # Build or collect an SDK's wheels and skills into .cache/sdk/<name>/ from its
 # profile (sdks/<name>/profile.toml). Optional: bin/run.sh does this on demand.
 #
-# Usage: bin/prepare-sdk.sh [--sdk NAME] [--ref REF] [--sdk-repo PATH]
+# Usage: uplift sdk prepare [--sdk NAME] [--ref REF] [--sdk-repo PATH]
 #   --sdk       SDK plugin folder under sdks/ (default: nvflare)
 #   --ref       git ref for source.type = "repo" (default: the latest release when the
 #               profile sets source.release_package, otherwise the profile's default_ref)

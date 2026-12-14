@@ -331,7 +331,7 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
         names = " / ".join(CREDENTIAL_ENV[agent])
         raise SystemExit(
             f"The {agent} investigator needs {names} in the environment (the container gets no host files). "
-            "Run bin/diagnose.sh, which discovers them as bin/run.sh does."
+            "Run `uplift diagnose RUN`, which discovers them as `uplift run` does."
         )
     from skill_uplift.runlock import RUN_MARKER, run_lock
 

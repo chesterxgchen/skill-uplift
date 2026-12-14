@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Run a task with and without the SDK's skills, as two Harbor jobs.
 #
-# Catalog task (a folder with task.toml + prompt.md, e.g. under tasks/):
-#   bin/run.sh TASK_DIR [options]
+# Catalog task (a name under tasks/<sdk>/, or a folder with task.toml + prompt.md):
+#   uplift run TASK [options]
 #
 # Ad hoc pair (no task folder; like agent-skills-bench `run.sh pair`):
-#   bin/run.sh pair --sdk NAME --prompt FILE JOB_DIR [options]
+#   uplift run pair --sdk NAME --prompt FILE JOB_DIR [options]
 #
 # Options:
 #   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
