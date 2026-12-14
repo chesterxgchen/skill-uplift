@@ -446,7 +446,10 @@ in code and saved no `vocab.json`; a saved one is used). A model that cannot
 be measured is not a bad model, so it never scores 0. Model quality is still
 required, so the outcome and overall scores are n/a, with the cause as the
 reason; the passed gates alone never make a perfect score. Any other exit
-code (Docker, a Hub outage, a crash) is also n/a. Each run keeps the
+code (Docker, a Hub outage, a crash) is also n/a. Run and task averages
+of outcome, skill quality and overall cover the measured trials only and
+say so, e.g. `0.91 (2 of 3 measured)`; they are n/a only when no trial was
+measured. Each run keeps the
 evaluators it was created with in its `task/` folder.
 
 **Overall score.** The same parts for every task:
