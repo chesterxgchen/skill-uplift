@@ -739,7 +739,9 @@ their providers, so this is not a constraint; comparability is.
 
 *Tradeoffs.*
 - **Cost and time.** Two judge calls per run by default; `--judge none` skips
-  them.
+  them. This reverses the earlier choice to keep model suggestions opt-in
+  (rejected then for cost and data sent): with `auto` the data goes only to
+  the provider the run already used, and one command gives the full report.
 - **Self-judging with `auto`.** An agent judges its own runs. Both arms get
   the same judge, so a run's comparison is fair; across agents the judges
   differ, so scores are not on one scale, and the summary says so. A named
@@ -815,7 +817,8 @@ Done:
   300 SST-2 validation sentences outside the project's data;
   `model_eval/hf-loss/`, `model_eval/hf-wer/`: the project's generator with a
   verifier-only seed). A model that cannot be measured is n/a, not 0.
-- **Optional model judge** (`--judge claude`), under the rules in
+- **Model judge** (on by default since `--judge auto`; earlier opt-in with
+  `--judge claude`), under the rules in
   [How this differs from SkillEvaluator](#how-this-differs-from-skillevaluator):
   a blind review of every trial's code, in its own context, for code quality
   only; outcomes stay deterministic, and judge tokens never count.

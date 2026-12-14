@@ -18,12 +18,13 @@ By default (`auto`) the run's own agent judges it, with the run's model, so
 the judge needs no provider beyond the one the run already used (Claude is not
 available in every region). A named judge (`claude`, `codex`) grades every run
 the same, whatever agent is under test, for comparisons across agents. The judge reads untrusted
-code and transcripts, so it never runs with tools on the host: Claude runs with
-no tools, MCP servers, host settings or saved session, from an empty folder;
-Codex, which has no such mode, runs in the diagnostics investigator container
-with only an empty folder mounted, and with the same credentials as a
-`--agent codex` run: a copy of the sign-in (CODEX_AUTH_JSON_PATH, else
-~/.codex/auth.json) when there is one, else OPENAI_API_KEY.
+code and transcripts, so it runs without tools: Claude with no tools, MCP
+servers, host settings or saved session, from an empty folder; Codex in the
+diagnostics investigator container with every tool turned off (NO_TOOLS), so
+it cannot read the copy of the sign-in it gets, and with the same credentials
+and endpoint as a `--agent codex` run: a copy of the sign-in
+(CODEX_AUTH_JSON_PATH, else ~/.codex/auth.json) when there is one, else
+OPENAI_API_KEY; config.toml and OPENAI_BASE_URL.
 """
 
 from __future__ import annotations

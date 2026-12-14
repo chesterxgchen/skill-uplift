@@ -18,7 +18,7 @@
 #                          review (task prompt and the trials' code) and the suggested fixes for
 #                          report.md's Why (why.json, the task prompt and the skills). It runs
 #                          without tools: Claude on the host, Codex in the diagnostics container
-#                          (needs Docker and OPENAI_API_KEY). none = deterministic code metrics and
+#                          with its tools off and the same credentials as --agent codex. none = deterministic code metrics and
 #                          rule-based fixes only. Skipped for nop and oracle (no agent-written code).
 #                          A failed judge never fails the run.
 #   --judge-model MODEL    the judge's model (default: the run's for auto; claude-opus-5-5 for claude;
