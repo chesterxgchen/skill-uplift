@@ -8,7 +8,6 @@ import pytest
 from skill_uplift import __main__ as cli
 from skill_uplift import sdk
 from skill_uplift import task as tasks
-from skill_uplift.analysis.harness.scenario_prompt import UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION
 
 
 @pytest.fixture
@@ -128,8 +127,8 @@ def test_materialize_loads_validator_helpers_from_each_template(tmp_path, monkey
         task = tasks.TaskInput(name, "custom", "Example", template=name, checks=checks)
         generated, _ = tasks.materialize(task, prepared, tmp_path / name)
         assert json.loads((generated / "tests" / "task_checks.json").read_text()) == {**checks, "validated": True}
-        # Runs are unattended: every prompt ends with the install authorization.
-        assert (generated / "instruction.md").read_text() == f"Example\n\n{UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION}"
+        # The harness never changes the input: the agent gets the prompt byte for byte.
+        assert (generated / "instruction.md").read_text() == "Example"
         assert json.loads((generated / "tests" / "runtime.json").read_text()) == {"skills_dir": "/runtime/skills", "sdk_skills": []}
 
 
@@ -197,3 +196,20 @@ def test_materialize_refuses_a_case_alias_of_a_report_that_does_not_exist_yet(tm
     with pytest.raises(SystemExit, match="must not be inside"):
         tasks.materialize(task, None, outer / "BENCH" / "nested")
     assert sorted(p.name for p in outer.iterdir()) == ["task_input.json"]
+
+
+def test_every_task_prompt_states_the_unattended_install_authorization():
+    # Runs are unattended; the authorization lives in the prompt itself, visible
+    # in prompt.md, rather than being appended by the harness.
+    from skill_uplift.analysis.harness.scenario_prompt import UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION
+
+    prompts = sorted(Path(__file__).resolve().parents[1].glob("tasks/*/*/prompt.md"))
+    assert prompts
+    for prompt in prompts:
+        assert prompt.read_text().endswith(UNATTENDED_DEPENDENCY_INSTALL_AUTHORIZATION), prompt
+
+
+def test_prompt_line_endings_are_kept(tmp_path):
+    prompt = tmp_path / "prompt.md"
+    prompt.write_bytes(b"line one\r\nline two\r\n")
+    assert tasks._read_verbatim(prompt) == "line one\r\nline two\r\n"
