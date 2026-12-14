@@ -196,9 +196,10 @@ def _scan(image: str, skills: Path, name: str, out: Path) -> dict:
 MAX_UNRESOLVED = 20
 
 
-def unresolved_references(report: dict, skill_dir: Path) -> list[dict]:
+def unresolved_references(report: dict, skill_dir: Path, full: bool = False) -> list[dict]:
     """Where the scanner could not resolve a reference, and the names on that
-    line: the report gives only the location, so the line is read back."""
+    line: the report gives only the location, so the line is read back. Kept
+    short for the report unless full (every location and name, for decisions)."""
     found: dict[tuple, dict] = {}
 
     def walk(node):
@@ -220,8 +221,8 @@ def unresolved_references(report: dict, skill_dir: Path) -> list[dict]:
             lines = target.read_text(errors="replace").splitlines()
             text = lines[line - 1] if 0 < line <= len(lines) else ""
         names = re.findall(r"`([^`]{1,80})`", text) or re.findall(r'"([^"]{1,40})"', text)
-        out.append({"at": f"{path}:{line}", "names": names[:4]})
-    return out[:MAX_UNRESOLVED]
+        out.append({"at": f"{path}:{line}", "names": names if full else names[:4]})
+    return out if full else out[:MAX_UNRESOLVED]
 
 
 # The scanner reports a file it stopped analyzing at an internal limit as
@@ -272,15 +273,21 @@ def apply_scanner_notes(result: dict, report: dict, skill_dir: Path) -> dict:
     if capped:
         notes.append(f"scanner output limit reported at {', '.join(capped[:3])}: the scanner hit its cap on "
                      "findings there, a scanner limit rather than a finding in that file")
-    refs = result.get("unresolved_references") or []
+    # Decided on every location and name, not the shortened list the report shows.
+    refs = unresolved_references(report, skill_dir, full=True)
     codes = {str(exc.get("reason_code")) for exc in reasons}
-    real = [r for r in refs if not r["names"] or any(_FILE_REFERENCE.search(n) for n in r["names"])]
-    for r in refs:
-        r["false_positive"] = r not in real
+    real = {r["at"] for r in refs if not r["names"] or any(_FILE_REFERENCE.search(n) for n in r["names"])}
+    for r in result.get("unresolved_references") or []:
+        r["false_positive"] = r["at"] not in real
     if refs and not real:
         notes.append(f"scanner false positives: {len(refs)} unresolved names are not files "
                      "(versions, modules, commands, files the agent writes)")
-    if refs and not real and codes <= {"reference_missing"}:
+    # Only SkillSpector's scan is explained by its ledger: any other incomplete
+    # check (a dependency audit, say) keeps its verdict.
+    only_ledger = (set(result.get("incomplete") or []) <= {"skillspector"}
+                   and all(set((result.get(a) or {}).get("incomplete_checks") or []) <= {"Security Scan"}
+                           for a in ("security", "quality")))
+    if refs and not real and codes <= {"reference_missing"} and only_ledger:
         if result.get("status") == "incomplete":
             result["status"] = "passed"
         for area in ("security", "quality"):
