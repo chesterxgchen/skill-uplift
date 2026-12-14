@@ -509,7 +509,8 @@ follows the model-judge rules above:
   host settings, from an empty folder; file contents come only from evidence
   paths checked for links in every component.
 - **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
-  in the scoring version.
+  in the scoring version. (To become selectable: see
+  [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes).)
 
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
@@ -684,35 +685,96 @@ Reported beside the scores, never in them. Everything except the optional
 model suggestions is deterministic. Built from the engine's agent events in
 skill-uplift's own modules, so the copied report engine stays unchanged.
 
+### One judge: selectable, for code review and suggested fixes
+
+*Status: designed, not built. It replaces the fixed Claude reviewer in
+"Graded scores" and the separate `report --judge` of the "Why" once built.*
+
+*Problem.* Two model calls do the same kind of work through two paths:
+`--judge` on `run` and `sweep` does the blind code review, and
+`report RUN --judge` asks for suggested fixes. Both are fixed to Claude,
+because Claude's CLI can run with no tools on the host and Codex cannot. So a
+Codex run is judged by a different provider than the one under test, and the
+judge's model cannot be chosen.
+
+*Design.*
+
+- **One option, both uses.** `uplift run` and `uplift sweep` take
+  `--judge auto|claude|codex|none` (default `none`). When set, after the trials
+  the judge does both the blind code review (code quality) and the suggested
+  fixes for "Why". `uplift rescore RUN --code-review` and
+  `uplift rescore RUN --fixes` redo either one later. `report` does not call a
+  model.
+- **Selectable, `auto` by the run.** `auto` uses the run's own agent and model:
+  a Codex run is judged by Codex with its model, a Claude run by Claude. A named
+  judge (`claude`, `codex`) uses that agent, with `--judge-model` to choose its
+  model.
+- **One mechanism.** One judge module runs both prompts the same way, with the
+  same rules: it judges artifacts and evidence, never decides a pass, cites
+  evidence, and marks unestablished causes "Hypothesis:". Code review stays
+  blind (shuffled, arm hidden); suggested fixes keep their rules (at most four,
+  environment problems are not skill defects, checks are never loosened).
+- **Sandboxed for every agent.** The judge runs in the diagnostics investigator
+  container (`docker/investigator/`), with only its inputs mounted read-only
+  and no host files, for Claude and Codex alike. This is what makes Codex
+  possible as a judge; the price is Docker, a slower start, and for Codex an
+  `OPENAI_API_KEY` (a ChatGPT sign-in cannot be passed into the container,
+  as for diagnostics).
+- **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
+  and model; the scoring version includes them. A summary over runs with
+  different judges says so, because code-quality scores from different judges
+  are not on one scale.
+
+*What is sent, and the opt-in.* The code review sends the task prompt and each
+trial's code; the suggested fixes also send `why.json`, the skills' text and
+transcript-derived evidence. `--judge` is the one opt-in for both, and its help
+and the README say exactly what it sends. (Earlier, `--judge` on `run` sent
+only the prompt and code, so the fixes were kept to a separate `report --judge`
+to avoid widening it silently; documenting one option for both replaces that.)
+
+*Tradeoffs.*
+- **Self-judging.** With `auto`, an agent reviews its own arm's work. Both arms
+  of a run get the same judge, so the comparison within a run is fair;
+  comparisons across agents carry the judge difference, which the summary
+  flags. Use a named judge when comparing agents.
+- **Cost and time.** Two judge calls per run when set; none by default.
+
+*Migration.* `report RUN --judge claude` and `rescore --code-review --judge
+claude` keep working as `--judge claude` until this is built, then follow the
+same option. Earlier `code_review.json` files record Claude as their judge.
+
 ## Roadmap
 
 Open:
 
-1. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
+1. **One judge** for code review and suggested fixes, selectable (`auto` = the
+   run's agent and model), sandboxed in a container, as designed in
+   [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes).
+2. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
    the result-root format, so agent and model comparisons come from
    agent-skills-bench's aggregation. (Repeated attempts of one pair already
    map to repeats: pass@k and paired deltas; a sweep already runs many tasks
    for one agent.)
-2. **Generic capture inside the container.** Run agent-skills-bench's capture
+3. **Generic capture inside the container.** Run agent-skills-bench's capture
    with the SDK's capture spec in the verifier, instead of each template
    choosing its evidence files.
-3. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
+4. **SDK analysis plugins in the SDK folder.** Move NVFLARE's capture spec and
    report plugin from `skill_uplift/analysis/` to `sdks/nvflare/`, registered by
    id, so one folder holds everything for an SDK.
-4. **A second SDK** to prove the plugin boundary.
-5. **Infrastructure-stall detection** from Harbor trial timing and errors, so
+5. **A second SDK** to prove the plugin boundary.
+6. **Infrastructure-stall detection** from Harbor trial timing and errors, so
    provider stalls don't count as skill failures. (Started: Harbor exceptions
    are split into agent and infrastructure failures, and agent setup gets a
    longer limit.)
-6. **Why an arm differs**, as designed in
+7. **Why an arm differs**, as designed in
    [Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial):
    a phase breakdown of every trial, and the phases behind each difference in
    time, tokens, commands, retries and cost, with suggested fixes. Built (see
    Done).
-7. **Ship/keep rule** over repeated attempts (Problem, question 3).
-8. **Findings to evals.** A routine to turn an outcome failure found here into
+8. **Ship/keep rule** over repeated attempts (Problem, question 3).
+9. **Findings to evals.** A routine to turn an outcome failure found here into
    an assertion in the skill's own `evals.json`.
-9. **SkillEvaluator beyond Tier-1** (deferred, see
+10. **SkillEvaluator beyond Tier-1** (deferred, see
    [Skill gates](#skill-gates-skillevaluator-tier-1-on-every-run)): Tier-1's
    LLM checks and Tier-3 need a model and credentials, and Tier-3 takes hours
    and overlaps with what skill-uplift measures by execution. Revisit when the
