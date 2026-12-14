@@ -356,7 +356,10 @@ will get, in a pinned container (`docker/skill-gates/`), before any trial.
 A sweep scans once after prepare and each run copies that result; a
 standalone run scans, cached per skill content and day. Ctrl-C here stops the
 run before any trial. An incomplete verdict lists the references the scanner
-could not resolve (file:line and the names on that line). Results warn; they
+could not resolve (file:line and the names on that line). Scanner notes name
+known scanner limits: names that are not files (versions, modules, commands,
+files the agent writes; when these are the only gap, the skill passes), a file
+over about 175 KB reported as obfuscated text, and the scanner's cap on findings. Results warn; they
 never change scores, pass rates or exit codes.
 
 ## Stage 4: Run both arms

@@ -290,3 +290,54 @@ def test_unresolved_references_name_the_line_and_its_names(tmp_path):
 def test_the_cache_key_changes_with_the_result_format():
     # Results gained unresolved_references in schema 5: older cached results are not reused.
     assert skill_gates.SCHEMA >= 5
+
+
+def _ref_report(path="SKILL.md", line=2):
+    return {"results": [{"skillspector_completeness": {"records": [{"ledger_exceptions": [
+        {"path": path, "start_line": line, "reason_code": "reference_missing"}]}]}}]}
+
+
+def test_only_false_reference_misses_do_not_make_a_skill_incomplete(tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\n Pin `2.9.0` and write `job.py` with `torch.distributed`.\n")
+    report = _ref_report()
+    result = {"status": "incomplete", "security": {"status": "incomplete"}, "quality": {"status": "passed"},
+              "unresolved_references": skill_gates.unresolved_references(report, tmp_path)}
+    out = skill_gates.apply_scanner_notes(result, report, tmp_path)
+    assert out["status"] == "passed" and out["security"]["status"] == "passed"
+    assert out["unresolved_references"][0]["false_positive"] is True
+    assert "scanner false positives" in skill_gates.short_reason(out)
+
+
+def test_a_missing_document_keeps_the_skill_incomplete(tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\nSee `conversion-common.md`.\n")
+    report = _ref_report()
+    result = {"status": "incomplete", "security": {"status": "incomplete"}, "quality": {"status": "passed"},
+              "unresolved_references": skill_gates.unresolved_references(report, tmp_path)}
+    out = skill_gates.apply_scanner_notes(result, report, tmp_path)
+    assert out["status"] == "incomplete" and "scanner_notes" not in out
+
+
+def test_a_file_over_the_scanner_size_limit_is_named(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "big.py").write_text("#\n" * 90_000)
+    report = {"results": [{"skillspector_completeness": {"records": [{"ledger_exceptions": [
+        {"path": "scripts/big.py", "reason_code": "obfuscated_instruction_text"}]}]}}]}
+    result = {"status": "failed", "security": {"status": "failed"}, "quality": {"status": "passed"},
+              "unresolved_references": []}
+    out = skill_gates.apply_scanner_notes(result, report, tmp_path)
+    assert out["status"] == "failed"  # a note explains the failure; it does not clear it
+    assert out["scanner_notes"] == ["scanner size limit: scripts/big.py is 180 KB; the scanner reports files over "
+                                    "about 175 KB as obfuscated text; split the file"]
+    assert "scanner size limit" in skill_gates.describe({**out, "name": "s", "top_findings": []})
+
+
+def test_a_scanner_output_limit_is_named_and_keeps_the_skill_incomplete(tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\nPin `2.9.0`.\n")
+    report = _ref_report()
+    report["results"][0]["skillspector_completeness"]["records"][0]["ledger_exceptions"].append(
+        {"path": "assets/requirements.txt", "reason_code": "output_limit"})
+    result = {"status": "incomplete", "security": {"status": "incomplete"}, "quality": {"status": "passed"},
+              "unresolved_references": skill_gates.unresolved_references(report, tmp_path)}
+    out = skill_gates.apply_scanner_notes(result, report, tmp_path)
+    assert out["status"] == "incomplete"
+    assert out["scanner_notes"][0].startswith("scanner output limit") and "assets/requirements.txt" in out["scanner_notes"][0]
