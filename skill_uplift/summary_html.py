@@ -171,6 +171,9 @@ h2 { font:650 17px/1.3 -apple-system, "Segoe UI", sans-serif; margin:0; letter-s
 .gate .why { margin-top:6px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
 /* attention */
 .attn { display:grid; gap:8px; }
+.agroups { display:grid; gap:14px; }
+.agroup > summary { cursor:pointer; font-weight:650; margin-bottom:8px; }
+.agroup > summary .n { font:650 11px ui-monospace, Menlo, monospace; color:var(--muted); margin-left:4px; }
 .flag { display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:start; background:var(--card);
   border:1px solid var(--line); border-left:3px solid var(--warn); border-radius:8px; padding:9px 12px; font-size:13px; }
 .flag .k { font:700 10px/1.9 ui-monospace, Menlo, monospace; color:var(--warn); background:var(--warn-bg);
@@ -581,7 +584,37 @@ def _slug(name: str) -> str:
 GRADED_LABELS = {"outcome": "outcome", "skill_quality": "skill quality", "overall": "overall"}
 
 
-def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
+SCORES, GATES = "Scores and cost", "Skill gates"
+# Where a fix goes first, then what to watch: one group each, in this order.
+GROUP_ORDER = ("Fix in Skill", "Fix in NVFLARE SDK", "Fix in Harness", SCORES, GATES)
+
+
+def _fix_group(target: str) -> str:
+    from skill_uplift.issues import FIX_IN
+
+    return f"Fix in {FIX_IN.get(target, target.title())}"
+
+
+def _attention_html(pairs: list[tuple[str, str]]) -> str:
+    """Items grouped under one heading each, with its count, not one long list."""
+    if not pairs:
+        return '<div class="ok">Nothing flagged by the attention checks.</div>'
+    groups: dict[str, list[str]] = {}
+    for group, item in pairs:
+        groups.setdefault(group, []).append(item)
+    order = [g for g in GROUP_ORDER if g in groups] + [g for g in groups if g not in GROUP_ORDER]
+    out = []
+    for g in order:
+        flags = "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in groups[g])
+        # Gate findings repeat the gate cards below: folded; everything else open.
+        state = "" if g == GATES else " open"
+        out.append(f'<details class="agroup"{state}><summary>{_e(g)} <span class="n">{len(groups[g])}</span></summary>'
+                   f'<div class="attn">{flags}</div></details>')
+    return '<div class="agroups">' + "".join(out) + "</div>"
+
+
+def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str, str]]:
+    """(group, item) pairs: score and cost flags, suggested fixes by where they go, skill gates."""
     from skill_uplift import skill_gates
 
     items = []
@@ -597,29 +630,29 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
         fixes = data.get("suggestions") or []
         why_line = _e(skill_uplift_why_line(data))
         if b["tokens"] and k["tokens"] and k["tokens"] > b["tokens"]:
-            items.append(_item(
+            items.append((SCORES, _item(
                 f"<b>{name}</b>: skills used more tokens than baseline "
                 f"({_e(_fmt(k['tokens'], 'int'))} vs {_e(_fmt(b['tokens'], 'int'))})"
-                + (f"; {why_line}" if why_line else ""), "", links))
+                + (f"; {why_line}" if why_line else ""), "", links)))
         if k["overall"] is not None and b["overall"] is not None and k["overall"] < b["overall"]:
-            items.append(_item(f"<b>{name}</b>: skills scored below baseline overall ({k['overall']:.2f} vs {b['overall']:.2f})",
-                               "", links))
+            items.append((SCORES, _item(f"<b>{name}</b>: skills scored below baseline overall ({k['overall']:.2f} vs {b['overall']:.2f})",
+                               "", links)))
         if k["outcome"] is not None and b["outcome"] is not None and k["outcome"] < b["outcome"]:
-            items.append(_item(f"<b>{name}</b>: skills outcome below baseline ({k['outcome']:.2f} vs {b['outcome']:.2f})",
-                               "", links))
+            items.append((SCORES, _item(f"<b>{name}</b>: skills outcome below baseline ({k['outcome']:.2f} vs {b['outcome']:.2f})",
+                               "", links)))
         for arm, label in (("baseline", "baseline"), ("with_skills", "skills")):
             a = t["arms"][arm]
             if a["outcome"] is None and a["trials"]:
-                items.append(_item(f"<b>{name}</b>: {label} outcome is n/a (a required part was not measured)",
-                                   "", links))
+                items.append((SCORES, _item(f"<b>{name}</b>: {label} outcome is n/a (a required part was not measured)",
+                                   "", links)))
             else:
                 partial = [f"{GRADED_LABELS[key]} {a[f'{key}_measured']} of {a['trials']}"
                            for key in GRADED_LABELS
                            if a[key] is not None and a.get(f"{key}_measured", a["trials"]) < a["trials"]]
                 if partial:
-                    items.append(_item(f"<b>{name}</b>: {label} averages cover only measured trials ("
+                    items.append((SCORES, _item(f"<b>{name}</b>: {label} averages cover only measured trials ("
                                        + ", ".join(partial) + "); a required part was not measured in the others",
-                                       "", links))
+                                       "", links)))
         # Failed checks and failures are Issues (listed first, across tasks).
         for fix in fixes:
             if fix["target"] == "skill" and "SkillEvaluator" in " ".join(fix.get("evidence") or []):
@@ -628,19 +661,19 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
     for (target, title), hits in grouped.items():
         if len(hits) == 1:
             name, fix, links = hits[0]
-            items.append(_item(f"<b>{name}</b> [{_e(target)}]: {_e(title)}", _e(fix["text"]), links))
+            items.append((_fix_group(target), _item(f"<b>{name}</b> [{_e(target)}]: {_e(title)}", _e(fix["text"]), links)))
             continue
         names = ", ".join(n for n, _, _ in hits)
         detail = "".join(f'<span class="per"><b>{n}</b>: {_e(f["text"])} {" · ".join(x for x in ln if x)}</span>'
                          for n, f, ln in hits)
-        items.append(_item(f"<b>{len(hits)} tasks</b> [{_e(target)}]: {_e(title)} ({names})",
+        items.append((_fix_group(target), _item(f"<b>{len(hits)} tasks</b> [{_e(target)}]: {_e(title)} ({names})",
                            _e(hits[0][1].get("action") or hits[0][1]["text"]),
-                           [f"<details><summary>each task</summary>{detail}</details>"]))
+                           [f"<details><summary>each task</summary>{detail}</details>"])))
     from skill_uplift.summary import gate_sets, ungated
 
     sets = gate_sets(tasks)
     if sets:  # with no result at all, the gates section says so; no item per run
-        items += [_item(f"<b>{_e(r)}</b>: skill gates not run (see its skill_gates.log)") for r in ungated(tasks)]
+        items += [(GATES, _item(f"<b>{_e(r)}</b>: skill gates not run (see its skill_gates.log)")) for r in ungated(tasks)]
     for gates in sets:
         for skill in gates["skills"]:
             top = next((f for f in skill.get("top_findings") or [] if f.get("severity") in ("critical", "high")), None)
@@ -652,14 +685,14 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[str]:
                     detail = f" ({_e(', '.join(checks))})" if checks else ""
                     where = f" in {_e(', '.join(gates['tasks']))}" if len(sets) > 1 else ""
                     area_fix = fix if top and top.get("area") == area_name else ""
-                    items.append(_item(
+                    items.append((GATES, _item(
                         f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)",
-                        area_fix, [f'<a href="#{_slug(skill["name"])}">gate card</a>']))
+                        area_fix, [f'<a href="#{_slug(skill["name"])}">gate card</a>'])))
     return items
 
 
-def _issue_items(tasks: list[dict], out_dir: Path | None, merge_file: Path | None) -> list[str]:
-    """The sweep's issues (skill_uplift/issues.py), as attention items."""
+def _issue_items(tasks: list[dict], out_dir: Path | None, merge_file: Path | None) -> list[tuple[str, str]]:
+    """The sweep's issues (skill_uplift/issues.py), as (group, item) pairs."""
     from skill_uplift import issues
 
     items = []
@@ -674,10 +707,10 @@ def _issue_items(tasks: list[dict], out_dir: Path | None, merge_file: Path | Non
         evidence = f'<span class="per">{_e(i["evidence"])}</span>' if i.get("evidence") else ""
         # Few trials: shown open, as they are the issue; the judge's merged runs fold away.
         fold = "<details open>" if trials and len(i["trials"]) <= 3 else "<details>"
-        items.append(_item(
-            f'<b>{_e(i["title"])}</b> [fix in {_e(i["fix_in"])}]: {_e(i["impact"])}; {count} in '
+        items.append((f'Fix in {i["fix_in"]}', _item(
+            f'<b>{_e(i["title"])}</b>: {_e(i["impact"])}; {count} in '
             f'{_e(", ".join(i["tasks"]))}{evidence}',
-            "", [f"{fold}<summary>{'trials' if trials else 'runs'}</summary>{per}</details>"]))
+            "", [f"{fold}<summary>{'trials' if trials else 'runs'}</summary>{per}</details>"])))
     return items
 
 
@@ -735,11 +768,7 @@ def render_html(tasks: list[dict], out_dir: Path, merge_file: Path | None = None
         ]
     )
     attention = _issue_items(tasks, out_dir, merge_file) + _attention(tasks, out_dir)
-    attention_html = (
-        '<div class="attn">' + "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in attention) + "</div>"
-        if attention
-        else '<div class="ok">Nothing flagged by the attention checks.</div>'
-    )
+    attention_html = _attention_html(attention)
 
     accuracy = _pair_table(
         tasks,

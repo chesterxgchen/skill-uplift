@@ -757,3 +757,19 @@ def test_codex_code_mode_reads_template_and_single_quoted_commands(tmp_path: Pat
     command = 'mkdir -p /tmp/fs\nlog="$(mktemp /tmp/fs/sim.XXXXXX.log)"\nprintf \'Simulation log %s\\n\' "$log"\npython job.py >"$log" 2>&1'
     assert (command, 0, "completed") in spans
     assert ("ls -la", 0, "completed") in spans
+
+
+def test_code_mode_lists_mapped_to_exec_command_become_one_call_each():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    objects = ('const cmds = [\n{cmd:"cat /root/.agents/skills/a/SKILL.md",workdir:"/w"},\n{cmd:"ls",workdir:"/w"}\n];'
+               " await Promise.allSettled(cmds.map(x=>tools.exec_command(x)))")
+    strings = ('const cmds=[\n"cat /root/.agents/skills/b/SKILL.md",\n"sed -n \'1,5p\' train.py"\n];'
+               'await Promise.allSettled(cmds.map(cmd=>tools.exec_command({cmd,workdir:"/w"})))')
+    assert _code_mode_calls(objects) == [("exec_command", {"cmd": "cat /root/.agents/skills/a/SKILL.md"}),
+                                         ("exec_command", {"cmd": "ls"})]
+    assert _code_mode_calls(strings) == [("exec_command", {"cmd": "cat /root/.agents/skills/b/SKILL.md"}),
+                                         ("exec_command", {"cmd": "sed -n '1,5p' train.py"})]
+    # Commands named at each call are unchanged.
+    direct = 'await tools.exec_command({cmd:"pwd"}); await tools.exec_command({cmd:"ls"})'
+    assert [a["cmd"] for _, a in _code_mode_calls(direct)] == ["pwd", "ls"]

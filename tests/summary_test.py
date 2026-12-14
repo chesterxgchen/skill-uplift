@@ -196,3 +196,14 @@ def test_console_shows_failures_and_tells_repeated_tasks_apart():
     lines = summary.console([task("r-claude", 1), task("r-codex", 0)]).splitlines()[1:]
     assert lines[0].split()[:2] == ["fedstats-tabular", "(r-claude)"] and lines[0].endswith("failures 1")
     assert "(r-codex)" in lines[1] and "failures" not in lines[1]
+
+
+def test_needs_attention_is_grouped_by_where_the_fix_goes():
+    from skill_uplift.summary_html import _attention_html
+
+    page = _attention_html([("Scores and cost", "s1"), ("Fix in Harness", "h1"), ("Fix in Skill", "k1"),
+                            ("Fix in Skill", "k2")])
+    order = [page.index(g) for g in ("Fix in Skill", "Fix in Harness", "Scores and cost")]
+    assert order == sorted(order)
+    assert 'Fix in Skill <span class="n">2</span>' in page
+    assert "Nothing flagged" in _attention_html([])
