@@ -1,0 +1,176 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""One judge for the blind code review and the suggested fixes (docs/design.md, "One judge").
+
+By default (`auto`) the run's own agent judges it, with the run's model, so
+the judge needs no provider beyond the one the run already used (Claude is not
+available in every region). A named judge (`claude`, `codex`) grades every run
+the same, whatever agent is under test, for comparisons across agents. The judge reads untrusted
+code and transcripts, so it never runs with tools on the host: Claude runs with
+no tools, MCP servers, host settings or saved session, from an empty folder;
+Codex, which has no such mode, runs in the diagnostics investigator container
+with only an empty folder mounted read-only when OPENAI_API_KEY is set, and
+otherwise on the host with its sign-in, in its own read-only sandbox, from an
+empty folder, ignoring project rules (as diagnostics' host mode does).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+JUDGES = ("claude", "codex")
+CHOICES = ("auto", *JUDGES)
+DEFAULT_JUDGE = "auto"
+# The model is part of the scoring version; None: the judge CLI's own default.
+DEFAULT_MODELS = {"claude": "claude-opus-5-5", "codex": None}
+TIMEOUT = 1800
+
+
+class JudgeError(RuntimeError):
+    """The judge could not answer (missing credentials, CLI or container failure)."""
+
+
+def run_agent(run_dir: Path) -> tuple[str | None, str | None]:
+    """The agent under test and its model, from the run's Harbor job config
+    (e.g. skill_uplift.agents.codex:Codex, openai/gpt-6.2-sol -> codex, gpt-6.2-sol)."""
+    import json
+
+    for arm in ("with_skills", "baseline"):
+        path = Path(run_dir) / arm / "config.json"
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            agents = json.loads(path.read_text()).get("agents") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for a in agents:
+            name = str(a.get("name") or "").lower()
+            agent = next((j for j in JUDGES if j in name), None)
+            if agent:
+                model = str(a.get("model_name") or "").split("/", 1)[-1] or None
+                return agent, model
+    return None, None
+
+
+def resolve(judge: str, run_dir: Path, model: str | None = None) -> tuple[str, str | None]:
+    """The judge and model to use: `auto` is the run's own agent and model."""
+    if judge != "auto":
+        return judge, model
+    agent, run_model = run_agent(run_dir)
+    if agent is None:
+        raise JudgeError("no auto judge for this run's agent (not claude or codex); pass --judge claude, codex or none")
+    return agent, model or run_model
+
+
+def model_of(judge: str, model: str | None = None) -> str | None:
+    return model or DEFAULT_MODELS[judge]
+
+
+def describe(judge: str, model: str | None = None) -> dict:
+    """What results record about their judge."""
+    out = {"agent": judge, "model": model_of(judge, model) or "the CLI's default"}
+    if judge == "codex":
+        out["sandbox"] = codex_mode()
+    return out
+
+
+def label(judge: str, model: str | None = None) -> str:
+    d = describe(judge, model)
+    return f"{d['agent']} ({d['model']})"
+
+
+def claude_command(model: str | None = None) -> list[str]:
+    return [
+        "claude", "-p", "--model", model_of("claude", model), "--tools", "", "--strict-mcp-config",
+        "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
+    ]
+
+
+def codex_command(model: str | None = None, cwd: str | None = None) -> list[str]:
+    """codex exec as diagnostics runs it: in the container (cwd None), or on the
+    host in its read-only sandbox from cwd; with the chosen model."""
+    from skill_uplift.analysis.harness.rca import _CONTAINER_EVIDENCE_DIR, _codex_cli_args
+
+    args = _codex_cli_args(cwd or _CONTAINER_EVIDENCE_DIR, sandboxed=cwd is None)
+    chosen = model_of("codex", model)
+    if chosen:
+        args[-1:-1] = ["-m", chosen]  # before the trailing "-" (prompt on stdin)
+    return args
+
+
+def ask(judge: str, prompt: str, model: str | None = None, timeout: int = TIMEOUT) -> str:
+    """The judge's reply to one prompt."""
+    if judge not in JUDGES:
+        raise JudgeError(f"unknown judge {judge!r}; choose from {', '.join(JUDGES)}")
+    with tempfile.TemporaryDirectory(prefix="skill-uplift-judge-") as empty:
+        if judge == "claude":
+            return _ask_claude(prompt, model, timeout, Path(empty))
+        return _ask_codex(prompt, model, timeout, Path(empty))
+
+
+def _ask_claude(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
+    try:
+        done = subprocess.run(claude_command(model), input=prompt, capture_output=True, text=True,
+                              timeout=timeout, cwd=empty)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise JudgeError(f"claude: {error}") from error
+    if done.returncode != 0:
+        raise JudgeError(f"claude exited {done.returncode}: {(done.stderr.strip() or done.stdout.strip())[-2000:]}")
+    return done.stdout
+
+
+def codex_mode() -> str:
+    """container with an API key (which can be passed in); else host with the sign-in."""
+    return "container" if os.environ.get("OPENAI_API_KEY") else "host, read-only sandbox"
+
+
+def _ask_codex(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
+    from skill_uplift.analysis.harness import rca
+
+    if codex_mode() != "container":
+        try:
+            return rca._checked_agent_run(codex_command(model, str(empty)), empty, input_text=prompt,
+                                          env_prefixes=rca._CODEX_ENV_PREFIXES, timeout_seconds=timeout)
+        except Exception as error:  # noqa: BLE001 - one error type for callers
+            raise JudgeError(f"codex: {error}") from error
+    from skill_uplift.analysis.harness.agents.registry import load_agent_adapter
+    from skill_uplift.diagnostics import ensure_investigator_image
+
+    try:
+        image = ensure_investigator_image("codex")
+        adapter = load_agent_adapter("codex")
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - a missing Docker reports as SystemExit
+        raise JudgeError(f"codex judge container: {error}") from error
+    name = rca._next_container_name()
+    args = [
+        "docker", "run", "--rm", "-i", "--name", name,
+        # Only an empty folder, read-only: the judge gets everything in its prompt.
+        "-v", f"{empty}:{rca._CONTAINER_EVIDENCE_DIR}:ro", "-w", rca._CONTAINER_EVIDENCE_DIR,
+        "--env", f"{adapter.agent_home_env}={adapter.container_home}",
+    ]
+    for key in adapter.passthrough_env_names():
+        args += ["--env", key]
+    args.append(image)
+    args += codex_command(model)
+    try:
+        return rca._checked_agent_run(args, empty, input_text=prompt, env_prefixes=rca._CODEX_ENV_PREFIXES,
+                                      timeout_seconds=timeout)
+    except Exception as error:  # noqa: BLE001 - one error type for callers
+        raise JudgeError(f"codex: {error}") from error
+    finally:
+        rca._best_effort_docker_rm(name)

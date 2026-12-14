@@ -664,6 +664,8 @@ def _link(out_dir: Path, target: Path, text: str) -> str:
 
 
 def render_html(tasks: list[dict], out_dir: Path) -> str:
+    from skill_uplift.summary import judge_note
+
     commits = ", ".join(sorted({t["commit"] for t in tasks}))
     agents = ", ".join(sorted({t["agent"] for t in tasks}))
     weights = tasks[0]["weights"] if tasks else {}
@@ -773,7 +775,8 @@ def render_html(tasks: list[dict], out_dir: Path) -> str:
 <p class="verdict">{head}</p>
 <div class="sub">{sub}</div>
 <div class="meta"><span>agent <b>{_e(agents)}</b></span><span>SDK commit <b class="mono">{_e(commits)}</b></span>
-<span>tasks <b>{len(tasks)}</b></span><span>trials per arm <b>{n_trials}</b></span></div>
+<span>tasks <b>{len(tasks)}</b></span><span>trials per arm <b>{n_trials}</b></span>
+<span>{_e(judge_note(tasks))}</span></div>
 </div>{_board(*pass_rates(), _pass_counts(tasks))}</div></header>
 <main>
 <div class="tiles">{tiles}</div>

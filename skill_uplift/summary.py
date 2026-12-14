@@ -69,6 +69,36 @@ def _part_mean(graded: dict, arm: str, name: str) -> float | None:
     return sum(values) / len(values) if values and None not in values else None
 
 
+def judges_of(run_dir: Path) -> list[str]:
+    """The judges recorded by a run's code review and suggested fixes."""
+    from skill_uplift import why_judge
+    from skill_uplift.scoring import CODE_REVIEW_FILE
+
+    found = []
+    for name, key in ((CODE_REVIEW_FILE, "reviewer"), (why_judge.RESULT_FILE, "judge")):
+        path = run_dir / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            value = json.loads(path.read_text()).get(key)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if value and value not in found:
+            found.append(str(value))
+    return found
+
+
+def judge_note(tasks: list[dict]) -> str:
+    """One line on the judge: which one, or that runs used different judges."""
+    names = sorted({j for t in tasks for j in t.get("judges") or []})
+    unjudged = [t["task"] for t in tasks if not t.get("judges")]
+    if not names:
+        return "Judge: none (code quality from deterministic metrics, rule-based fixes only)."
+    text = (f"Judge: {names[0]}." if len(names) == 1 else
+            f"Judges differ across runs ({'; '.join(names)}): code-quality scores are not on one scale.")
+    return text + (f" No judge for: {', '.join(unjudged)}." if unjudged else "")
+
+
 def collect(run_dirs: list[Path]) -> list[dict]:
     """Per task: everything the markdown and HTML summaries show."""
     tasks = []
@@ -108,6 +138,8 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 # SkillEvaluator Tier-1 on the run's skills (None when not run).
                 "gates": skill_gates.load(run_dir),
                 "why": why.load(run_dir),
+                # Who judged the code review and the suggested fixes (None: no judge ran).
+                "judges": judges_of(run_dir),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
                 "gaps": [
                     f"{plugin.label(k)} {_rate(skill, k)}"
@@ -190,6 +222,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None) -> str:
         "- Efficiency: average agent time, commands, retries (a job run after the first, or a failed non-job command) and tokens (input plus output) per trial, and the with-skills change in tokens and cost. Skills that need more tokens than the baseline are flagged below.",
         "- Source modified: trials that edited the user's project. It never changes the outcome; it costs the small source-unmodified part of overall.",
         "- Failures: agent and infrastructure failures across both arms (these trials count as not passing).",
+        f"- {judge_note(tasks)}",
         "",
         "| Task | Agent | Pass (baseline) | Pass (skills) | Change | Outcome (baseline) | Outcome (skills) "
         "| Skill quality (baseline) | Skill quality (skills) "
