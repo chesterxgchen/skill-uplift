@@ -361,7 +361,7 @@ def _steps_events(
 _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
 # A file edit made from the script: tools.apply_patch(...). It prints no
 # command result, so it takes no part in matching results to commands.
-_CODE_MODE_PATCH = re.compile(r"\btools\.apply_patch\(")
+_CODE_MODE_PATCH = re.compile(r"\btools\s*\.\s*apply_patch\s*\(")
 # A list mapped one by one to exec_command: .map(x => tools.exec_command(x)),
 # .map(cmd => tools.exec_command({cmd, ...})) or .map(async ([n, a]) => ...).
 _CODE_MODE_MAP_CALL = re.compile(r"\.map\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>[^;]*?\btools\.exec_command\(")
@@ -500,6 +500,13 @@ def _expand_code_mode(step: dict) -> dict:
         # the first one after the commands that printed results, and nothing after
         # it ran.
         failed_patch, error = None, _code_mode_patch_error(content)
+        if error is not None and not any(name == "apply_patch" for name, _ in inner):
+            # A patch failed but none was recognized in the script: keep the
+            # script as one call with its whole output rather than lose the error.
+            new_calls.append(call)
+            if call_id in results:
+                new_results.append(results[call_id])
+            continue
         if error is not None:
             before = 0
             for index, (name, _) in enumerate(inner):
