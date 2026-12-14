@@ -185,3 +185,14 @@ def test_console_prints_one_short_line_per_task(tmp_path, monkeypatch):
     assert len(lines) == 2 and lines[0].startswith("Code quality:")
     assert lines[1].split() == ["fedstats-tabular", "pass", "0/1", "->", "1/1", "overall", "n/a", "->", "n/a",
                                 "time", "300s", "->", "200s", "tokens", "-10%"]
+
+
+def test_console_shows_failures_and_tells_repeated_tasks_apart():
+    def task(run, failures):
+        arm = {"pass": "1/1", "overall": None, "seconds": 10, "tokens": 5, "failures": 0}
+        return {"task": "fedstats-tabular", "run": run, "judges": {},
+                "arms": {"baseline": arm, "with_skills": {**arm, "failures": failures}}}
+
+    lines = summary.console([task("r-claude", 1), task("r-codex", 0)]).splitlines()[1:]
+    assert lines[0].split()[:2] == ["fedstats-tabular", "(r-claude)"] and lines[0].endswith("failures 1")
+    assert "(r-codex)" in lines[1] and "failures" not in lines[1]

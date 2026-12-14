@@ -206,15 +206,20 @@ def _run_links(t: dict, out_dir: Path | None) -> str:
 
 def console(tasks: list[dict]) -> str:
     """A few terminal lines, one per task; the full table is in the summary files."""
-    width = max((len(t["task"]) for t in tasks), default=4)
+    names = [t["task"] for t in tasks]
+    # A task that appears more than once (e.g. two agents) is told apart by its run.
+    labels = [f"{t['task']} ({t['run']})" if names.count(t["task"]) > 1 else t["task"] for t in tasks]
+    width = max((len(label) for label in labels), default=4)
     lines = [judge_note(tasks)]
-    for t in tasks:
+    for t, label in zip(tasks, labels):
         b, k = t["arms"]["baseline"], t["arms"]["with_skills"]
+        failures = b["failures"] + k["failures"]
         lines.append(
-            f"  {t['task']:<{width}}  pass {b['pass']} -> {k['pass']}  "
+            f"  {label:<{width}}  pass {b['pass']} -> {k['pass']}  "
             f"overall {_fmt(b['overall'])} -> {_fmt(k['overall'])}  "
             f"time {_fmt(b['seconds'], 'sec')} -> {_fmt(k['seconds'], 'sec')}  "
             f"tokens {_change_pct(b['tokens'], k['tokens'])}"
+            + (f"  failures {failures}" if failures else "")
         )
     return "\n".join(lines)
 
