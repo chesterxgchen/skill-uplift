@@ -2,6 +2,9 @@
 
 ## At a glance
 
+A **run** tests one task with and without the SDK's skills; a **sweep** runs
+several tasks against one SDK build and adds a summary. One run, in order:
+
 ```mermaid
 flowchart LR
   subgraph INS["Inputs (read only)"]
@@ -11,34 +14,56 @@ flowchart LR
 
   subgraph SU["skill-uplift"]
     PR["1 · Prepare SDK<br/>wheel + skills<br/>from one revision"]
-    GE["2 · Generate task<br/>SDK template<br/>+ input + SDK build"]
-    RE["5 · Report<br/>pair the arms"]
+    GE["2 · Generate task"]
+    SG["3 · Skill gates<br/>SkillEvaluator Tier-1"]
+    POST["6 · Model evaluation<br/>7 · Code review<br/>8 · Reports<br/>9 · Suggested fixes"]
   end
 
   subgraph HB["Harbor"]
-    RB["3a · baseline<br/>agent, no skills"]
-    RS["3b · with_skills<br/>agent + SDK skills"]
-    VF["4 · Verifier<br/>in the same container"]
+    RB["4a · baseline<br/>agent, no skills"]
+    RS["4b · with_skills<br/>agent + SDK skills"]
+    VF["5 · Verifier<br/>in the same container"]
   end
 
   TI --> GE
   AH --> GE
   PR --> GE
-  GE --> RB
-  GE --> RS
+  GE --> SG
+  SG --> RB
+  SG --> RS
   RB --> VF
   RS --> VF
-  VF --> RE
-  RE --> OUT["jobs/{run}/report.md"]
+  VF --> POST
+  POST --> OUT["jobs/{run}/<br/>report.md · bench/"]
 ```
 
-| Stage | Code | Output |
+| Stage | Code | Output in `jobs/{run}/` (or as noted) |
 |---|---|---|
-| 1. Prepare SDK | `skill_uplift/sdk.py` | `.cache/sdk/{sdk}/{commit}/`: wheels, skills, `lock.json`, source |
-| 2. Generate task | `skill_uplift/task.py` | `jobs/{run}/task/{name}/`: a complete Harbor task |
-| 3. Run both arms | `uplift run` (`bin/run.sh`) → `harbor run` (twice) | `jobs/{run}/baseline/`, `jobs/{run}/with_skills/` |
-| 4. Verify | `sdks/{sdk}/templates/{template}/tests/` (runs in the container) | `reward.json`, `checks.json`, `evidence/` per trial |
-| 5. Report | `skill_uplift/report.py` | `jobs/{run}/report.md` |
+| 1. Prepare SDK | `sdk.py` | `.cache/sdk/{sdk}/{commit}/`: wheels, skills, `lock.json`, source |
+| 2. Generate task | `task.py` | `task/{name}/`, `skills/`, `task_input.json`, `sdk.lock.json` |
+| 3. Skill gates | `skill_gates.py`, `docker/skill-gates/` | `skill_gates.json`, `skill_gates.log` |
+| 4. Run both arms | `bin/run.sh` → `harbor run` (twice) | `baseline/`, `with_skills/` |
+| 5. Verify | `sdks/{sdk}/templates/{t}/tests/` (in the trial container) | per trial `verifier/`: `reward.json`, `checks.json`, `evidence/` |
+| 6. Model evaluation (host) | `model_eval.py` | `model_quality.json` |
+| 7. Code review (judge) | `code_review.py`, `judge.py` | `code_review.json` |
+| 8. Reports | `report.py`, `trial_report.py`, `why.py`, `adapters/`, `analysis/` | `report.md`, `why.json`, `bench/` |
+| 9. Suggested fixes (judge) | `why_judge.py`, `judge.py` | `why_judge.json`, refreshed `report.md` |
+| 10. Diagnostics (opt-in) | `diagnostics.py`, `bin/diagnose.sh` | `bench/rca/…`, `diagnostics.log` |
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| **arm** | `baseline` (no skills) or `with_skills`; the only difference between them is the skills |
+| **trial** (attempt) | One Harbor container run of one arm; `--attempts` trials per arm (default 3) |
+| **run** | One task, both arms: a folder `jobs/{run}/` |
+| **sweep** | Several runs against one SDK build, plus a summary: `sweeps/{sweep}/` |
+| **verifier** | The checks that run in the trial's container after the agent finishes and decide each score |
+| **judge** | The model that reviews code and suggests fixes (`--judge`); it never decides a score other than code quality |
+| **skill gates** | SkillEvaluator Tier-1's static scan of the skills; reported, never scored |
+| **result root** | agent-skills-bench's input format, written under `bench/` by the Harbor adapter |
+| **record** | One trial's folder in the result root (`bench/records/…`) |
+| **run report**, **full report**, **sweep summary** | `report.md`; `bench/`; `sweeps/{sweep}/summary.*` |
 
 ## System components
 
@@ -49,7 +74,9 @@ what counts as success, and explains the difference between the arms.
 ```mermaid
 flowchart TB
   subgraph CLI["Entry points · bin/"]
+    UP["uplift<br/>the one command"]
     RUN["run.sh<br/>one task, both arms"]
+    SW["sweep.sh<br/>several tasks + summary"]
     PREP["prepare-sdk.sh"]
     DIAG["diagnose.sh<br/>opt-in agent RCA"]
     CRED["lib/credentials.sh"]
@@ -57,7 +84,9 @@ flowchart TB
   subgraph ENGINE["Engine · skill_uplift/ (SDK-neutral)"]
     SDKM["sdk.py<br/>build + cache SDK"]
     TASKM["task.py<br/>generate Harbor task"]
-    REP["report.py<br/>summary report"]
+    REP["report.py · why.py<br/>run report"]
+    SUM["summary.py · issues.py<br/>sweep summary"]
+    JDG["judge.py<br/>code review · fixes"]
     LOAD["loaders/harbor.py<br/>read Harbor output"]
     PLUG["plugins.py<br/>resolve SDK plugin"]
     AG["agents/codex.py<br/>Codex subclass"]
@@ -72,6 +101,12 @@ flowchart TB
     ANA["analysis/<br/>agent-skills-bench engine<br/>+ NVFLARE report plugin"]
     DIA["diagnostics.py · runlock.py"]
   end
+  UP --> RUN
+  UP --> SW
+  SW --> RUN
+  SW --> SUM
+  REP --> SUM
+  JDG --> REP
   RUN --> SDKM --> TASKM
   RUN --> CRED
   PREP --> SDKM
@@ -88,21 +123,27 @@ flowchart TB
 | Component | Code | Responsibility | Knows about |
 |---|---|---|---|
 | Command | `bin/uplift` | The one entry point: `run`, `sweep`, `report`, `rescore`, `diagnose`, `sdk prepare`; resolves task names and paths, then calls the scripts below and the Python CLI | The scripts and `skill_uplift/__main__.py` |
-| Runner | `bin/run.sh` (`uplift run`) | Parse options, find credentials, generate the task, call `harbor run` once per arm, write both reports | Harbor CLI, agents |
+| Runner | `bin/run.sh` (`uplift run`) | Parse options, find credentials, generate the task, run the gates, call `harbor run` once per arm, then model evaluation, code review, reports and suggested fixes | Harbor CLI, agents |
+| Sweep | `bin/sweep.sh` (`uplift sweep`) | Prepare the SDK once, scan the skills once, run tasks in parallel through `run.sh`, then the sweep summary and the judge's merge of the issues | `run.sh`, the Python CLI |
+| Sweep progress | `skill_uplift/progress.py` | Live per-trial progress while a sweep runs (standard library only) | Harbor's trial folders |
 | Credentials | `bin/lib/credentials.sh` | Find Claude/Codex sign-in (Keychain, files, env) and export it for Harbor | Agent login locations |
 | SDK preparation | `skill_uplift/sdk.py` | Build the wheel and extract the skills from one revision (or the latest release); cache by commit; write `lock.json` | `profile.toml` only, never SDK code |
 | Task generation | `skill_uplift/task.py` | Merge template + task input + SDK build into `jobs/{run}/task/{name}/`; select injected skills; write `task_checks.json` and `runtime.json` | Template layout, task input format |
-| Codex agent | `skill_uplift/agents/codex.py` | Harbor's Codex plus workspace policy caches; 900 s agent setup limit | Harbor agent API |
+| Codex agent | `skill_uplift/agents/codex.py` | Harbor's Codex plus workspace policy caches and a longer setup limit (see Stage 4) | Harbor agent API |
 | Verifier (per template) | `sdks/{sdk}/templates/{t}/tests/` | Runs in the trial container; decides each score from the workspace and the SDK's runtime output; copies evidence | The SDK's job and runtime layout |
 | Report plugin | `sdks/{sdk}/plugin.py`, `skill_uplift/plugins.py` | Score labels and the one-line trial summary, chosen by the SDK id in `sdk.lock.json` | Its own `checks.json` keys |
-| Summary report | `skill_uplift/report.py`, `loaders/harbor.py` | Pair the arms; check rates, time, tokens, cost; classify trial exceptions as agent, infrastructure, or other | Harbor `result.json`, verifier scores |
+| Run report | `skill_uplift/report.py`, `loaders/harbor.py` | Pair the arms; check rates, time, tokens, cost; classify trial exceptions as agent, infrastructure, or other | Harbor `result.json`, verifier scores |
 | Graded scores | `skill_uplift/scoring.py`, `code_review.py` | Outcome score from the verifier's gates and parts; overall score with code quality, time, tokens, layout (scoring version recorded); optional blind agent code review | `checks.json` `graded`, verifier evidence, `code_review.json` |
+| Model evaluation | `skill_uplift/model_eval.py` | Measure the trained model on the host, in a fresh container from the task image, with the task's held-out data (the trial's container is not trusted) | The task's `model_eval/`; run's `model_quality.json` |
+| All Trials | `skill_uplift/trial_report.py` | The full report's first section: every trial of both arms, with the run report's averaging rules | Run folder, `why.json` |
 | Harbor adapter | `skill_uplift/adapters/` | Write a Harbor run as an agent-skills-bench result root: events from the trajectory, deltas, records, acceptance checks | Harbor layout, agent event formats |
 | Full report engine | `skill_uplift/analysis/` | agent-skills-bench's analysis: insights, metrics, scenario report, "Why", NVFLARE report plugin | The result-root format |
-| Skill gates | `skill_uplift/skill_gates.py`, `docker/skill-gates/` | SkillEvaluator Tier-1 (static, no LLM) on the run's skills, in a pinned container, before the trials: a sweep scans once after prepare and each run copies that result without scanning; a standalone run scans, cached per skill content and day; Ctrl-C stops before any trial; reported, never scored | Run's `skills/`, the sweep's `skill_gates.json`; run's `skill_gates.json` |
+| Skill gates | `skill_uplift/skill_gates.py`, `docker/skill-gates/` | SkillEvaluator Tier-1 (static, no LLM) on the run's skills, in a pinned container, before the trials; reported, never scored (see Stage 3) | Run's `skills/`; run's `skill_gates.json` |
 | Why the arms differ | `skill_uplift/why.py` | Put each agent action in a phase from the engine's agent events (commands and retries use the summary's own counting); the phases behind each difference; recovery loops; rule-based suggested fixes plus the gates' suggestions; reported, never scored | Engine records in `bench/records/`, `skill_gates.json`; run's `why.json` |
 | Judge | `skill_uplift/judge.py` | One judge for the code review and the suggested fixes: by default the run's own agent and model (`auto`), or a named judge for every agent (Claude or Codex, a chosen model): Claude without tools on the host, Codex in the diagnostics container; records its agent and model | Claude CLI, the investigator image |
 | Why: model suggestions | `skill_uplift/why_judge.py` | The judge's suggested fixes (after the report, by `uplift run`/`sweep` or `uplift rescore --fixes`): at most four cited fixes from why.json, the task prompt and the skills; tied to the why.json it read | Run's `why.json`, `skills/`, task prompt; run's `why_judge.json` |
+| Sweep summary | `skill_uplift/summary.py`, `summary_html.py` | `summary.md`, `.json` and `.html` from the runs' folders | Run folders, `skill_gates.json` |
+| Issues | `skill_uplift/issues.py` | Issues counted from evidence, plus the judge's merge of the runs' suggested fixes (`merge-issues`, `summary.issues.json`) | Runs' records, `why.json`, `why_judge.json` |
 | Diagnostics | `skill_uplift/diagnostics.py`, `bin/diagnose.sh`, `docker/investigator/` | Opt-in investigator agent for root-cause analysis and code quality, in a sandbox container | Result root, investigator image |
 | Run lock | `skill_uplift/runlock.py` | One writer per `RUN/bench/` | Run folder layout |
 
@@ -117,7 +158,7 @@ bin/
   diagnose.sh            opt-in diagnostics for a finished run
   lib/credentials.sh     agent sign-in discovery
 skill_uplift/            engine (Python, SDK-neutral)
-  __main__.py            Python CLI behind `uplift` (prepare, materialize, report, summary, skill-gates, evaluate-models, review-code, suggest-fixes, diagnose)
+  __main__.py            Python CLI behind `uplift` (prepare, materialize, report, summary, skill-gates, evaluate-models, review-code, suggest-fixes, merge-issues, diagnose)
   sdk.py                 stage 1: SDK build and cache
   task.py                stage 2: task generation, skill selection, runtime.json
   report.py              stage 5: run report, failure classification, graded averages
@@ -136,7 +177,9 @@ skill_uplift/            engine (Python, SDK-neutral)
     trajectory.py          trajectory.json → agent events (Codex code-mode batches, one command each)
     trajectory_ext.py      timing/cost details the trajectory lacks
     verifier_checks.py     verifier scores as quality-gate checks
+  progress.py            live sweep progress (standard library only)
   analysis/              agent-skills-bench report engine (copied; see its README)
+    config/                agent profiles (claude, codex, generic harbor.yaml), evaluation and SDK configs
     harness/reports/       insights, metrics, scenario report renderers
     harness/sdks/nvflare/  NVFLARE capture spec and report plugin
   diagnostics.py         investigator orchestration
@@ -185,7 +228,8 @@ flowchart LR
   subgraph PRODUCED["Produced · git-ignored"]
     direction TB
     CA[".cache/sdk/nvflare/{commit}/<br/>SDK build"]
-    JB["jobs/{run}/<br/>generated task · results · report"]
+    JB["jobs/{run}/<br/>generated task · results · reports"]
+    SWP["sweeps/{sweep}/<br/>summary · logs"]
   end
   INPUTS -- "read" --> TOOL
   TOOL -- "write only here" --> PRODUCED
@@ -198,24 +242,48 @@ sequenceDiagram
   actor U as User
   participant R as bin/run.sh
   participant C as credentials.sh
-  participant M as skill_uplift (materialize)
+  participant P as python -m skill_uplift
   participant H as Harbor
   participant D as Trial container
+  participant J as Judge
 
-  U->>R: run.sh TASK_DIR  or  run.sh pair --sdk S --prompt F JOB_DIR
+  U->>R: uplift run TASK  or  uplift run pair --sdk S --prompt F JOB_DIR
   R->>C: find agent credentials (Keychain, files, env)
-  R->>M: generate task into jobs/{run}/task/
-  M->>M: build or reuse SDK for the revision
-  M-->>R: task folder + skills folder
-  loop baseline, then with_skills
+  R->>P: materialize: build or reuse the SDK, generate jobs/{run}/task/
+  R->>P: skill-gates: scan the skills (or copy the sweep's scan)
+  loop baseline, then with_skills (with_skills skipped for nop, oracle)
     R->>H: harbor run (adds --skill only for with_skills)
     H->>D: build image, install agent, copy skills (with_skills)
     D->>D: agent works on instruction.md in /workspace
     D->>D: verifier writes reward.json, checks.json, evidence/
     H-->>R: trial results in jobs/{run}/{arm}/
   end
-  R->>R: write jobs/{run}/report.md
+  R->>P: evaluate-models: model_quality.json (tasks that declare it)
+  R->>J: review-code: code_review.json
+  R->>P: report: report.md, why.json, bench/
+  R->>J: suggest-fixes: why_judge.json, then report.md refreshed
+  opt SKILL_UPLIFT_DIAGNOSTICS=1
+    R->>P: diagnose.sh in the background
+  end
 ```
+
+Each step after the trials can be redone alone: `uplift rescore RUN --gates
+|--models|--code-review|--fixes`, which then rebuilds the reports.
+
+## A sweep
+
+`uplift sweep` (`bin/sweep.sh`) tests one SDK build on several tasks:
+
+1. Prepare the SDK once (`prepare.log`).
+2. Scan the skills once (`skill_gates.json`); each run copies that result
+   instead of scanning (`SKILL_UPLIFT_GATES_PREFLIGHT`).
+3. Run the tasks, `--parallel` at a time (default 2), each through `run.sh`
+   exactly as above (`logs/{task}.log`); `progress.py` shows each trial live.
+4. Write the sweep summary from the runs, then one judge call merges the runs'
+   suggested fixes into Issues (`merge-issues`, `summary.issues.json`).
+
+Ctrl-C stops every task and removes the run folders this sweep created that
+have not finished. `uplift report sweeps/{sweep}` rebuilds the summary.
 
 ## Stage 1: Prepare the SDK
 
@@ -281,7 +349,17 @@ flowchart LR
 The run folder also keeps `task_input.json` (which input produced the task)
 and `sdk.lock.json` (which SDK build it used).
 
-## Stage 3: Run both arms
+## Stage 3: Skill gates
+
+SkillEvaluator Tier-1 (static, no LLM) scans the skills the with_skills arm
+will get, in a pinned container (`docker/skill-gates/`), before any trial.
+A sweep scans once after prepare and each run copies that result; a
+standalone run scans, cached per skill content and day. Ctrl-C here stops the
+run before any trial. An incomplete verdict lists the references the scanner
+could not resolve (file:line and the names on that line). Results warn; they
+never change scores, pass rates or exit codes.
+
+## Stage 4: Run both arms
 
 `run.sh` calls Harbor twice with identical arguments, except `--skill`:
 
@@ -303,8 +381,15 @@ flowchart TB
 
 | Agent | Harbor agent | Credentials (from the host environment) | Model |
 |---|---|---|---|
-| Claude Code | `claude-code` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` | CLI default unless `--model` |
+| Claude Code (default) | `claude-code` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` | CLI default unless `--model` |
 | Codex | `skill_uplift.agents.codex:Codex` (Harbor's Codex + workspace policy caches; agent setup limit 900 s instead of Harbor's 360 s, since setup installs nodejs, npm, and the CLI in every container) | `CODEX_AUTH_JSON_PATH` (→ `~/.codex/auth.json`) or `OPENAI_API_KEY`; `config.toml` as base config | `model` from `config.toml` unless `--model` |
+
+| `nop`, `oracle` | Harbor's | none | none: `nop` runs nothing and `oracle` runs the task's `solution/solve.sh`, both in the baseline arm only, one attempt, no judge; they check the setup |
+
+Web search follows the SDK source: it stays on only when the run tests the
+latest release. With `--ref`, `--sdk-repo`, `SDK_REPO` or prebuilt wheels,
+web search and fetch are off in both arms (`--ak disable_web_search=true`), so
+an agent cannot look up released copies of the skills under test.
 
 `bin/lib/credentials.sh` fills these from the agents' normal sign-in:
 
@@ -320,7 +405,7 @@ flowchart TB
 The first source found wins. An API key, when present, drops any OAuth token
 so a stale token cannot override it.
 
-## Stage 4: Verify inside the container
+## Stage 5: Verify inside the container
 
 Harbor runs `tests/test.sh` in the agent's container after the agent
 finishes.
@@ -346,7 +431,26 @@ check passes):
 | `file_conventions` | With skills: `client.py` and a `job.py` that builds the job exist (the skills' file names). Always 1 without skills |
 | `simulation_completed` | A simulation with server and site-1..N started the expected rounds and finished |
 | `custom_aggregator` | Only with `custom_aggregator = true`: an aggregator subclass written by the agent is bound by the workflow |
-| `key_metric` | Only with `key_metric` set: the deployed server config has an `IntimeModelSelector` (other components are ignored) whose `key_metric` (default `val_accuracy`) is the expected one, and the selection that simulation's server recorded (`metrics_summary.json`: metric, `min`/`max` mode, best round) used that metric in that direction, so a metric that never reaches the server, or a second selector on another metric, fails. Without a summary (the metrics writer is optional, e.g. a hand-built `FedJob`), exactly one selector plus its `new best validation metric at round N` log line in the graded attempt suffices, independent of the persistor and its file names. `""` means no selector. A negated companion (`eval_neg_wer`) is also met by the source metric with `negate_key_metric` (`key_metric_mode="min"`), since both select the same round. The check grades selection only: whether the persistor keeps the selected weights on disk (e.g. a best-model file name that collides with the rolling checkpoint's) is not graded |
+| `key_metric` | Only with `key_metric` set: the server's `IntimeModelSelector` selects on the expected metric (default `val_accuracy`) in the expected direction (details below) |
+
+How `key_metric` is checked:
+
+- The deployed server config must have an `IntimeModelSelector` (other
+  components are ignored) whose `key_metric` is the expected one, and the
+  selection the simulation's server recorded (`metrics_summary.json`: metric,
+  `min`/`max` mode, best round) must use that metric in that direction. A
+  metric that never reaches the server, or a second selector on another
+  metric, fails.
+- Without a summary (the metrics writer is optional, e.g. a hand-built
+  `FedJob`), exactly one selector plus its `new best validation metric at
+  round N` log line in the graded attempt suffices, independent of the
+  persistor and its file names.
+- `""` means no selector. A negated companion (`eval_neg_wer`) is also met by
+  the source metric with `negate_key_metric` (`key_metric_mode="min"`), since
+  both select the same round.
+- Selection only: whether the persistor keeps the selected weights on disk
+  (e.g. a best-model file name that collides with the rolling checkpoint's) is
+  not graded.
 
 `local_epochs` is reported, not scored. Settings checks are graded on one
 completed simulation, never combined across runs. The checks read deployed
@@ -360,15 +464,33 @@ way to reach the result passes.
 | `evidence/workspace/` | Copies of created and modified files, size-capped |
 | `evidence/runtime/<label>/` | Runtime output: SDK run folders, logs, result files (template contract read by the report adapter) |
 
-## Stage 5: Report
+## Stage 6: Model evaluation on the host
+
+For tasks that declare model quality, `evaluate-models` builds the task's
+environment image from the run's own task folder and measures each trial's
+saved model in a fresh container, with the task's held-out data
+(`model_eval/`, never uploaded to a trial container) mounted read-only. The
+trial's container is not trusted for this: the agent could have changed it.
+A model the evaluator cannot measure is n/a with the reason, never 0. Output:
+`model_quality.json`.
+
+## Stage 7: Code review (judge)
+
+`review-code` asks the judge for a blind review of the code each trial
+created, given only the task prompt and the code (never the conversation).
+It decides only the code-quality part of the overall score (weight 0.06).
+Output: `code_review.json`. See [The judge](#the-judge).
+
+## Stage 8: Reports
 
 A run gets two reports, both written offline from the run folder (no Docker,
-Harbor, or SDK installation), re-creatable with
-`uplift report jobs/{run}`:
+Harbor, or SDK installation). `uplift report jobs/{run}` rebuilds them from
+the files already in the run folder; it never redoes a measurement or calls a
+model (use `uplift rescore` for that):
 
 | Report | Where | What |
 |---|---|---|
-| Summary | `jobs/{run}/report.md` | Verifier scores per arm, time, tokens, cost, one line per trial, and a Skill gates section (security and quality per skill, from `jobs/{run}/skill_gates.json`) |
+| Run report | `jobs/{run}/report.md` | Verifier scores per arm, graded averages, time, tokens, cost, one line per trial, a Skill gates section, and Why the arms differ (from `why.json`, which `report` writes) |
 | Full report | `jobs/{run}/bench/` | agent-skills-bench's report: `benchmark_insights.md` (identity, run status, skill evidence, metrics, quality signals, failure analysis, output changes, structure, generated-code signals, activity, cost, Why), `metrics_report.md/.html` (an All Trials section, then charts), `reports/scenario_report.md` (aggregates, winner policy) |
 
 The engine's own analysis compares one trial per arm (repeat 01). The
@@ -379,7 +501,7 @@ tokens, cost, commands and retries, and a bar of its commands by phase (from
 `why.py`'s breakdown, scaled to the run's longest trial). It also gives the reasons a trial failed or
 lost points: agent errors, the outcome reason, the parts that cost points, and
 unrecovered failed commands. Pass totals and arm averages for graded scores,
-commands and retries use the short report's rules, so the two reports agree.
+commands and retries use the run report's rules, so the two reports agree.
 Time, tokens and cost average only the trials that recorded them. If the
 section cannot be built, it is left out and the rest of the report is still
 written.
@@ -390,23 +512,19 @@ A sweep adds a third report, `sweeps/{sweep}/summary.md`, `.html` and
 | Part | Built from |
 |---|---|
 | Task table, verdict tiles, matrix | each run's graded scores (`scoring.py`), averaged over measured trials with the count |
-| Issues | `issues.py`: failed with-skills checks, failures, unscored results and alternative-skill reads from the runs' records and `why.json`; then one judge call merging the runs' `why_judge.json` suggestions (`summary.md.issues.json`, reused while they are unchanged) |
+| Issues | `issues.py`: failed with-skills checks, failures, unscored results and alternative-skill reads from the runs' records and `why.json`; then one judge call merging the runs' `why_judge.json` suggestions (`summary.issues.json`, reused while they are unchanged) |
 | Needs attention | the Issues and per-task flags as (group, item) pairs, grouped by where the fix goes, then security gate failures, scores and cost, and other gate states |
 | Skill gates | the sweep's single scan (`skill_gates.json`) |
 
-The judge's per-run suggestions (`why_judge.py`) get each trial's result from
-`loaders/harbor.py` (pass, failed checks, exception) and `why.json` (skills
-opened). Suggestions are validated in code: a known target, evidence, no
-repeats, and a skill or SDK fix that cites only baseline trials is dropped.
 
 The full report is produced for every run whose trials have a Harbor
 trajectory, for any agent: Claude Code and Codex use their own profiles, and
 any other Harbor agent is reported under its own name with the generic
 profile (`harbor.yaml`). No-op and reference-solution runs have no trajectory
-and get the summary only.
+and get the run report only.
 
 A trial that ends in a Harbor exception has no verifier score and counts as
-not passing every check. The summary splits those trials by cause
+not passing every check. The run report splits those trials by cause
 (`failure_kind` in `report.py`):
 
 | Kind | Harbor exceptions | Meaning |
@@ -418,6 +536,32 @@ not passing every check. The summary splits those trials by cause
 The full report reads the same exception from the record's
 `agent_exit_summary.json` and points setup failures at `agent/setup/` rather
 than at the agent's output.
+
+## Stage 9: Suggested fixes (judge)
+
+After the reports, `suggest-fixes` asks the judge for at most four suggested
+fixes for the Why, then refreshes `report.md`. The judge gets each trial's
+result from `loaders/harbor.py` (pass, failed checks, exception) and `why.json`
+(skills opened, recovery loops with their detailed error lines), plus the task
+prompt and the skills with line numbers. Suggestions are validated in code: a
+known target, evidence, no repeats, and a skill or SDK fix that cites only
+baseline trials is dropped. Output: `why_judge.json`, tied to the `why.json`
+it read.
+
+### The judge
+
+| Setting | Judge |
+|---|---|
+| `--judge auto` (default) | The run's own agent and model |
+| `--judge claude` | Claude Code, `claude-opus-5-5` unless `--judge-model`, on the host with no tools, MCP servers or host settings, from an empty folder |
+| `--judge codex` | Codex, its configured model unless `--judge-model`, in the investigator container with no tools |
+| `--judge none` | No judge: deterministic metrics and rule-based fixes only |
+
+The judge is skipped for `nop` and `oracle`, and a failed judge never fails
+the run. Each result records its judge and model; the sweep summary flags
+runs judged differently.
+
+## The full report in detail (Stage 8)
 
 ### Common evidence structure and adapters
 
@@ -489,7 +633,7 @@ run; an unknown or absent id gets the generic (empty) rules. NVFLARE's capture
 spec and report plugin currently live in
 `skill_uplift/analysis/harness/sdks/nvflare/`.
 
-### Agent-driven diagnostics
+## Diagnostics (opt-in)
 
 `uplift diagnose RUN` runs agent-skills-bench's two agent steps on the result
 root; with `SKILL_UPLIFT_DIAGNOSTICS=1` (or `uplift sweep --diagnose` for every task in a sweep), `uplift run` starts it in the background
@@ -500,9 +644,12 @@ code quality evaluated; the full report's sections show each arm's first
 attempt, and a "Diagnostics for other attempts" list links the rest. And
 `bench/diagnostics_status.json` is `done` only when every step succeeded and
 the final reports are written (otherwise `failed`, listing each failure).
-Rebuilding the report (`skill_uplift report`) clears diagnostics, since they
+Rebuilding the report (`uplift report RUN`) clears diagnostics, since they
 describe the evidence the rebuild replaces; rerun `uplift diagnose RUN` after it.
-**Write discipline for `RUN/bench/`.** A run's full report is written only by a
+
+### Write discipline for `RUN/bench/`
+
+ A run's full report is written only by a
 thread that holds the run's lock (`RUN/.skill-uplift.lock`,
 `skill_uplift/runlock.py`); a second writer stops at once with a message
 naming the first. The rule is enforced where the writes happen, not per command:
@@ -618,21 +765,45 @@ prompt from `--prompt`, the job folder as `source`, the template from
 
 ### Run folder: `jobs/{run}/`
 
+Each entry is tagged with the stage that writes it.
+
 ```text
 jobs/{stamp}-{task}-{agent}-{id}/
-├── report.md                     the comparison
-├── task_input.json               which task input or pair produced this run
-├── sdk.lock.json                 which SDK build it used, the analysis plugin, and which skills were injected or excluded
-├── bench/                        full report (agent-skills-bench result root and reports)
-├── diagnostics.log               background diagnostics output, when enabled (bench/diagnostics_status.json: running, finalizing, done, failed)
-├── skills/                       the skills given to the with_skills arm
-├── task/{name}/                  the generated Harbor task, exactly as run
-├── baseline/                     Harbor job
-│   ├── config.json · result.json · job.log
+├── task_input.json               (2) which task input or pair produced this run
+├── sdk.lock.json                 (2) which SDK build it used, the analysis plugin, and which skills were injected or excluded
+├── task/{name}/                  (2) the generated Harbor task, exactly as run
+├── skills/                       (2) the skills given to the with_skills arm
+├── skill_gates.json              (3) SkillEvaluator Tier-1 result (or copied from the sweep's scan)
+├── skill_gates.log               (3) the scan's log
+├── baseline/                     (4, 5) Harbor job
+│   ├── config.json · result.json · lock.json · job.log
 │   └── {name}__{id}/             one folder per trial
 │       ├── config.json           agent, model, skills, environment
 │       ├── result.json           timing, tokens, cost, rewards, exception
+│       ├── lock.json · trial.log
 │       ├── agent/                agent logs and trajectory
-│       └── verifier/             reward.json · checks.json · evidence/ · test-stdout.txt
-└── with_skills/                  same layout; config.json lists the skills
+│       ├── artifacts/            files collected from the container
+│       └── verifier/             (5) reward.json · checks.json · evidence/ · test-stdout.txt
+├── with_skills/                  (4, 5) same layout; config.json lists the skills
+├── model_quality.json            (6) host-side model evaluation (tasks that declare it)
+├── code_review.json              (7) the judge's blind code review
+├── report.md                     (8) the run report; refreshed by (9)
+├── why.json                      (8) phase breakdown, recovery loops, rule-based fixes
+├── bench/                        (8) full report (agent-skills-bench result root and reports)
+├── why_judge.json                (9) the judge's suggested fixes
+└── diagnostics.log               (10) background diagnostics output, when enabled (bench/diagnostics_status.json: running, finalizing, done, failed)
+```
+
+### Sweep folder: `sweeps/{sweep}/`
+
+```text
+sweeps/{YYYY-MM-DD__HH-MM-SS}-{agent}-{id}/
+├── sweep.json                    settings and each task's run folder
+├── runs.txt                      the run folders this sweep created (under jobs/)
+├── sweep.log                     the console
+├── prepare.log                   the SDK build
+├── skill_gates.json · skill_gates.log   the one scan before the tasks
+├── logs/{task}.log               bin/run.sh output per task
+├── summary.md · summary.html · summary.json   the sweep summary
+└── summary.issues.json           the judge's merge of the runs' why_judge.json into Issues
 ```
