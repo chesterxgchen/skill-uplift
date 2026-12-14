@@ -584,9 +584,9 @@ def _slug(name: str) -> str:
 GRADED_LABELS = {"outcome": "outcome", "skill_quality": "skill quality", "overall": "overall"}
 
 
-SCORES, SECURITY, GATES = "Scores and cost", "Security gate failures", "Skill gates"
+SCORES, GATES = "Scores and cost", "Skill gates"
 # Where a fix goes first, then what to watch: one group each, in this order.
-GROUP_ORDER = ("Fix in Skill", "Fix in NVFLARE SDK", "Fix in Harness", SECURITY, SCORES, GATES)
+GROUP_ORDER = ("Fix in Skill", "Fix in NVFLARE SDK", "Fix in Harness", GATES, SCORES)
 
 
 def _fix_group(target: str) -> str:
@@ -606,9 +606,9 @@ def _attention_html(pairs: list[tuple[str, str]]) -> str:
     out = []
     for g in order:
         flags = "".join(f'<div class="flag"><span class="k">check</span><span>{i}</span></div>' for i in groups[g])
-        # Other gate states repeat the gate cards below: folded; everything else,
-        # failed security gates included, open.
-        state = "" if g == GATES else " open"
+        # Skill gates: open when a gate failed (listed first), folded when every
+        # item only repeats an incomplete gate card below; everything else open.
+        state = " open" if g != GATES or any("gate failed" in i for i in groups[g]) else ""
         out.append(f'<details class="agroup"{state}><summary>{_e(g)} <span class="n">{len(groups[g])}</span></summary>'
                    f'<div class="attn">{flags}</div></details>')
     return '<div class="agroups">' + "".join(out) + "</div>"
@@ -675,6 +675,7 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
     sets = gate_sets(tasks)
     if sets:  # with no result at all, the gates section says so; no item per run
         items += [(GATES, _item(f"<b>{_e(r)}</b>: skill gates not run (see its skill_gates.log)")) for r in ungated(tasks)]
+    gate_items = []
     for gates in sets:
         for skill in gates["skills"]:
             top = next((f for f in skill.get("top_findings") or [] if f.get("severity") in ("critical", "high")), None)
@@ -688,11 +689,11 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
                     area_fix = fix if top and top.get("area") == area_name else ""
                     if skill.get("scanner_notes"):  # a scanner limit explains the result better than its fix text
                         area_fix = _e("; ".join(skill["scanner_notes"]))
-                    group = SECURITY if area_name == "security" and state == "failed" else GATES
-                    items.append((group, _item(
+                    gate_items.append((state != "failed", GATES, _item(
                         f"<b>{_e(skill['name'])}</b>: {area_name} gate {_e(state)}{detail}{where} (SkillEvaluator Tier-1)",
                         area_fix, [f'<a href="#{_slug(skill["name"])}">gate card</a>'])))
-    return items
+    # One group for the gates, failed ones first.
+    return items + [(group, item) for _, group, item in sorted(gate_items, key=lambda g: g[0])]
 
 
 def _issue_items(tasks: list[dict], out_dir: Path | None, merge_file: Path | None) -> list[tuple[str, str]]:

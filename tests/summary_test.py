@@ -218,10 +218,12 @@ def test_unscored_results_are_grouped_with_scores(monkeypatch):
     assert [g for g, _ in summary_html._issue_items([], None, None)] == [summary_html.SCORES]
 
 
-def test_a_failed_security_gate_is_its_own_open_group():
-    from skill_uplift.summary_html import GATES, SECURITY, _attention_html
+def test_skill_gates_are_one_group_open_when_a_gate_failed():
+    from skill_uplift.summary_html import GATES, _attention_html
 
-    page = _attention_html([(GATES, "incomplete"), (SECURITY, "failed"), ("Fix in Harness", "h")])
-    assert page.index("Fix in Harness") < page.index(SECURITY) < page.index(GATES)
-    assert f'<details class="agroup" open><summary>{SECURITY}' in page
-    assert f'<details class="agroup"><summary>{GATES}' in page
+    failed = (GATES, "<b>s</b>: security gate failed")
+    page = _attention_html([(GATES, "<b>t</b>: security gate incomplete"), failed, ("Fix in Harness", "h")])
+    assert page.count('class="agroup"') == 2 and page.index("Fix in Harness") < page.index(GATES)
+    assert f'<details class="agroup" open><summary>{GATES}' in page
+    folded = _attention_html([(GATES, "<b>t</b>: security gate incomplete")])
+    assert f'<details class="agroup"><summary>{GATES}' in folded
