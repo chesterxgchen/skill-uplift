@@ -725,25 +725,21 @@ judge's model cannot be chosen.
   different judges says so, because code-quality scores from different judges
   are not on one scale.
 
-*What is sent, and the opt-in.* The code review sends the task prompt and each
-trial's code; the suggested fixes also send `why.json`, the skills' text and
-transcript-derived evidence. `--judge` is the one opt-in for both, and its help
-and the README say exactly what it sends. (Earlier, `--judge` on `run` sent
-only the prompt and code, so the fixes were kept to a separate `report --judge`
-to avoid widening it silently; documenting one option for both replaces that.)
-
-*Where it goes.* To the judge's provider: Anthropic for a Claude judge, OpenAI
-for a Codex judge. With `auto` that is the provider the agent under test
-already used in the run, which has already seen the skills, the code and the
-conversation, so no new party receives them. A named judge from another
-provider (for example `--judge claude` on a Codex run) sends them to a second
-provider; `--judge` help says so before the run starts.
+*What is sent.* The code review sends the task prompt and each trial's code;
+the suggested fixes also send `why.json`, the skills' text and
+transcript-derived evidence. They go to the judge's provider: Anthropic for a
+Claude judge, OpenAI for a Codex judge. The agents under test already send the
+same material to their providers, so any judge is acceptable; what matters is
+comparability (below), not where the data goes. (The fixes were first kept to
+a separate `report --judge` so that `--judge` on `run` would not start sending
+more than the prompt and code; one documented option for both replaces that.)
 
 *Tradeoffs.*
-- **Self-judging.** With `auto`, an agent reviews its own arm's work. Both arms
-  of a run get the same judge, so the comparison within a run is fair;
-  comparisons across agents carry the judge difference, which the summary
-  flags. Use a named judge when comparing agents.
+- **Comparability.** Both arms of a run always get the same judge, so the
+  comparison within a run is fair whichever judge it is. Code-quality scores
+  from different judges are not on one scale: with `auto`, runs of different
+  agents get different judges, which the summary flags. Use one named judge
+  when comparing agents.
 - **Cost and time.** Two judge calls per run when set; none by default.
 
 *Migration.* `report RUN --judge claude` and `rescore --code-review --judge
