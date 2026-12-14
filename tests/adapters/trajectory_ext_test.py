@@ -780,7 +780,33 @@ def test_a_patch_beside_a_direct_command_is_not_read_as_a_mapped_batch():
 
     script = ('const patch = ["*** Begin Patch", "*** End Patch"].join("\\n"); await tools.apply_patch(patch);\n'
               'text(await tools.exec_command({cmd:"python -B generate_job.py"}))')
-    assert _code_mode_calls(script) == [("exec_command", {"cmd": "python -B generate_job.py"})]
+    assert _code_mode_calls(script) == [("apply_patch", {}), ("exec_command", {"cmd": "python -B generate_job.py"})]
+
+
+def test_a_patch_in_a_script_counts_as_a_write_and_takes_no_command_result():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+    from skill_uplift.why import tool_phase
+
+    script = ('text(await tools.exec_command({cmd:"cat train.py"}));\n'
+              'await tools.apply_patch("*** Begin Patch\\n*** End Patch");\n'
+              'text(await tools.exec_command({cmd:"python job.py"}))')
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c", "content":
+                'Script ran\nOutput:\n{"exit_code": 0, "output": "src"}\n{"exit_code": 1, "output": "sim failed"}'}]}}
+    out = _expand_code_mode(step)
+    assert [c["function_name"] for c in out["tool_calls"]] == ["exec_command", "apply_patch", "exec_command"]
+    assert [r["source_call_id"] for r in out["observation"]["results"]] == ["c#0", "c#2"]
+    assert out["extra"]["tool_call_details"]["c#2"]["metadata"]["exit_code"] == 1
+    assert tool_phase("apply_patch", {}) == "write"
+
+
+def test_a_patch_only_script_becomes_a_write():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec",
+                            "arguments": {"input": 'await tools.apply_patch("*** Begin Patch")'}}],
+            "observation": {"results": [{"source_call_id": "c", "content": "Script ran"}]}}
+    assert [c["function_name"] for c in _expand_code_mode(step)["tool_calls"]] == ["apply_patch"]
 
 
 def test_batch_results_are_not_assigned_when_some_are_missing():
@@ -794,3 +820,42 @@ def test_batch_results_are_not_assigned_when_some_are_missing():
     out = _expand_code_mode(step)
     assert [c["arguments"]["cmd"] for c in out["tool_calls"]] == ["cat /root/.agents/skills/a/SKILL.md", "python job.py"]
     assert out["observation"]["results"] == []  # one result for two commands: none is guessed
+
+
+def test_a_failed_patch_keeps_its_error():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    script = ('text(await tools.exec_command({cmd:"cat train.py"}));\n'
+              'text(await tools.apply_patch("*** Begin Patch"));\n'
+              'text(await tools.exec_command({cmd:"python job.py"}))')
+    error = "apply_patch verification failed: Failed to find expected lines in /workspace/source/train.py:\n    x = 1"
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c", "content":
+                'Script failed\nWall time 0.0 seconds\nOutput:\n{"exit_code": 0, "output": "src"}\n\nScript error:\n'
+                + error}]}}
+    out = _expand_code_mode(step)
+    assert [c["function_name"] for c in out["tool_calls"]] == ["exec_command", "apply_patch", "exec_command"]
+    results = {r["source_call_id"]: r for r in out["observation"]["results"]}
+    assert results["c#0"]["content"] == "src"  # the command before it keeps its own result
+    assert results["c#1"]["content"] == error and results["c#1"]["extra"]["is_error"] is True
+    assert out["extra"]["tool_call_details"]["c#1"]["metadata"]["exit_code"] == 1
+    assert "c#2" not in results  # never ran
+
+
+def test_a_patch_call_with_spaces_is_recognized():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    script = 'text(await tools.apply_patch ("*** Begin Patch")); text(await tools.exec_command({cmd:"ls"}))'
+    assert [n for n, _ in _code_mode_calls(script)] == ["apply_patch", "exec_command"]
+
+
+def test_a_failed_patch_that_is_not_recognized_keeps_the_script_and_its_error():
+    from skill_uplift.adapters.trajectory import _expand_code_mode
+
+    script = 'const t = tools; text(await t.apply_patch("*** Begin Patch")); text(await tools.exec_command({cmd:"ls"}))'
+    content = "Script failed\nOutput:\n\nScript error:\napply_patch verification failed: Failed to find expected lines"
+    step = {"tool_calls": [{"tool_call_id": "c", "function_name": "exec", "arguments": {"input": script}}],
+            "observation": {"results": [{"source_call_id": "c", "content": content}]}}
+    out = _expand_code_mode(step)
+    assert [c["tool_call_id"] for c in out["tool_calls"]] == ["c"]
+    assert out["observation"]["results"][0]["content"] == content
