@@ -509,8 +509,9 @@ follows the model-judge rules above:
   host settings, from an empty folder; file contents come only from evidence
   paths checked for links in every component.
 - **Consistent:** a fixed reviewer agent, model, prompt and rubric, recorded
-  in the scoring version. (To become selectable: see
-  [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes).)
+  in the scoring version. (To become one default judge for every
+  agent: see
+  [One judge](#one-judge-consistent-selectable-for-code-review-and-suggested-fixes).)
 
 The weights are fixed for all tasks and recorded with each report (as a
 scoring version), so every run is graded the same way. "Success" in the
@@ -685,74 +686,73 @@ Reported beside the scores, never in them. Everything except the optional
 model suggestions is deterministic. Built from the engine's agent events in
 skill-uplift's own modules, so the copied report engine stays unchanged.
 
-### One judge: selectable, for code review and suggested fixes
+### One judge: consistent, selectable, for code review and suggested fixes
 
-*Status: designed, not built. It replaces the fixed Claude reviewer in
+*Status: designed, not built. It replaces the opt-in Claude reviewer in
 "Graded scores" and the separate `report --judge` of the "Why" once built.*
 
-*Problem.* Two model calls do the same kind of work through two paths:
-`--judge` on `run` and `sweep` does the blind code review, and
-`report RUN --judge` asks for suggested fixes. Both are fixed to Claude,
-because Claude's CLI can run with no tools on the host and Codex cannot. So a
-Codex run is judged by a different provider than the one under test, and the
-judge's model cannot be chosen.
+*Problem.* Two model calls do the same kind of work through two paths, both
+opt-in: `--judge` on `run` and `sweep` does the blind code review, and
+`report RUN --judge` asks for suggested fixes. Agents under test vary (Claude
+Code, Codex, and later others such as Pi or OpenCode), so results are only
+comparable when one judge grades them all.
 
 *Design.*
 
-- **One option, both uses.** `uplift run` and `uplift sweep` take
-  `--judge auto|claude|codex|none` (default `none`). When set, after the trials
-  the judge does both the blind code review (code quality) and the suggested
-  fixes for "Why". `uplift rescore RUN --code-review` and
-  `uplift rescore RUN --fixes` redo either one later. `report` does not call a
-  model.
-- **Selectable, `auto` by the run.** `auto` uses the run's own agent and model:
-  a Codex run is judged by Codex with its model, a Claude run by Claude. A named
-  judge (`claude`, `codex`) uses that agent, with `--judge-model` to choose its
-  model.
+- **One option, both uses, on by default.** `uplift run` and `uplift sweep`
+  take `--judge claude|codex|none`, default `claude`. After the trials the
+  judge does both the blind code review (code quality) and the suggested fixes
+  for "Why". `uplift rescore RUN --code-review` and `uplift rescore RUN
+  --fixes` redo either one later. `report` does not call a model. On by
+  default because the fixes are asked for anyway after a run; a call made
+  later costs the same.
+- **Consistent judge.** The judge does not follow the agent under test: every
+  run, whatever its agent, is judged by the same judge (Claude by default), so
+  code-quality scores and suggestions are on one scale across agents.
+  `--judge codex` selects Codex instead, and `--judge-model` the judge's model;
+  a sweep or comparison should keep one judge throughout.
 - **One mechanism.** One judge module runs both prompts the same way, with the
   same rules: it judges artifacts and evidence, never decides a pass, cites
   evidence, and marks unestablished causes "Hypothesis:". Code review stays
   blind (shuffled, arm hidden); suggested fixes keep their rules (at most four,
   environment problems are not skill defects, checks are never loosened).
-- **Sandboxed for every agent.** The judge runs in the diagnostics investigator
-  container (`docker/investigator/`), with only its inputs mounted read-only
-  and no host files, for Claude and Codex alike. This is what makes Codex
-  possible as a judge; the price is Docker, a slower start, and for Codex an
-  `OPENAI_API_KEY` (a ChatGPT sign-in cannot be passed into the container,
-  as for diagnostics).
+- **Sandboxed.** The judge reads untrusted code and transcripts, so it runs
+  with no tools: Claude as today (no tools, MCP servers or host settings, from
+  an empty folder); Codex, which has no such mode, in the diagnostics
+  investigator container (`docker/investigator/`) with only its inputs mounted
+  read-only, which needs Docker and `OPENAI_API_KEY` (a ChatGPT sign-in cannot
+  be passed into the container, as for diagnostics).
 - **Recorded.** `code_review.json` and `why_judge.json` record the judge's agent
   and model; the scoring version includes them. A summary over runs with
-  different judges says so, because code-quality scores from different judges
-  are not on one scale.
+  different judges says so.
+- **Never blocks a run.** Without the judge's credentials, or if the judge
+  fails, the run still completes: code quality comes from the deterministic
+  metrics and the "Why" from its rules, and the report says the judge did not
+  run.
 
 *What is sent.* The code review sends the task prompt and each trial's code;
 the suggested fixes also send `why.json`, the skills' text and
-transcript-derived evidence. They go to the judge's provider: Anthropic for a
-Claude judge, OpenAI for a Codex judge. The agents under test already send the
-same material to their providers, so any judge is acceptable; what matters is
-comparability (below), not where the data goes. (The fixes were first kept to
-a separate `report --judge` so that `--judge` on `run` would not start sending
-more than the prompt and code; one documented option for both replaces that.)
+transcript-derived evidence, to the judge's provider (Anthropic for Claude,
+OpenAI for Codex). The agents under test already send the same material to
+their providers, so this is not a constraint; comparability is.
 
 *Tradeoffs.*
-- **Comparability.** Both arms of a run always get the same judge, so the
-  comparison within a run is fair whichever judge it is. Code-quality scores
-  from different judges are not on one scale: with `auto`, runs of different
-  agents get different judges, which the summary flags. Use one named judge
-  when comparing agents.
-- **Cost and time.** Two judge calls per run when set; none by default.
+- **Cost and time.** Two judge calls per run by default; `--judge none` skips
+  them.
+- **One judge's view.** A single judge may favor some styles; fixing it keeps
+  that bias equal across agents and arms, which is what comparison needs.
 
-*Migration.* `report RUN --judge claude` and `rescore --code-review --judge
-claude` keep working as `--judge claude` until this is built, then follow the
-same option. Earlier `code_review.json` files record Claude as their judge.
+*Migration.* Until this is built, `--judge claude` on `run` and `sweep` does
+the code review and `report RUN --judge claude` the fixes, as today. Earlier
+`code_review.json` files record Claude as their judge.
 
 ## Roadmap
 
 Open:
 
-1. **One judge** for code review and suggested fixes, selectable (`auto` = the
-   run's agent and model), sandboxed in a container, as designed in
-   [One judge](#one-judge-selectable-for-code-review-and-suggested-fixes).
+1. **One judge** for code review and suggested fixes, on by default (Claude),
+   the same for every agent under test, selectable, as designed in
+   [One judge](#one-judge-consistent-selectable-for-code-review-and-suggested-fixes).
 2. **Scenarios.** A scenario file for agents × models × tasks × attempts, in
    the result-root format, so agent and model comparisons come from
    agent-skills-bench's aggregation. (Repeated attempts of one pair already
