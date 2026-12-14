@@ -121,6 +121,11 @@ uplift sweep --agent codex --ref <sdk-sha>           # the default tasks against
 uplift run pair --sdk nvflare --prompt my-prompt.txt /path/to/my-job   # your own prompt and project
 ```
 
+Without the link, run the same commands as `bin/uplift ...` from this
+repository, or call the scripts behind them with the same options:
+`bin/run.sh` (one task), `bin/sweep.sh` (a sweep), `bin/prepare-sdk.sh` and
+`bin/diagnose.sh`. See [Commands](docs/user-guide.md#commands).
+
 A run writes `jobs/<run>/report.md`; a sweep writes
 `sweeps/<sweep>/summary.html` and `summary.md`. The sweep summary opens with
 **Issues** and a grouped **Needs attention** list: what to fix, and whether
