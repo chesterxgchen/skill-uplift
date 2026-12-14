@@ -107,6 +107,13 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
                 if len(used) > 1:
                     _add(get(("detour", group), "Agent read more than one alternative skill", "Skill",
                              2, "extra skill text read"), task, tr["trial"], run, "read " + ", then ".join(used))
+            cuts = tr.get("skill_text_cut") or []
+            if cuts:
+                # The agent saw only part of what it read: rules in the cut part never reached it.
+                # One entry per trial, with every cut, so trial counts stay distinct.
+                _add(get(("cut",), "Skill text was cut off when the agent read it", "Skill", 2,
+                         "skill guidance not seen"), task, tr["trial"], run,
+                     "; ".join(f"{c['cut']} cut from " + (", ".join(c["files"]) or "a skill read") for c in cuts))
         judged = {} if merged is not None else (why_judge.load(run_dir) or {})
         for s in judged.get("suggestions") or []:
             fix = FIX_IN.get(str(s.get("target")), str(s.get("target") or "?").capitalize())

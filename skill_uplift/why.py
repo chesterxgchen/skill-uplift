@@ -89,10 +89,22 @@ _ERROR_CLASSES = (
 )
 
 
+_HELP = re.compile(r"(^|\s)(--help|-h)(\s|$)|\b(uv|pip|nvflare|python -m pip)\s+help\b")
+_SEGMENT = re.compile(r"&&|\|\||;|\||\n")
+
+
+def _help_only(command: str) -> bool:
+    """A help read with no real install in any chained command."""
+    return bool(_HELP.search(command)) and not any(
+        _INSTALL.search(seg) and not _HELP.search(seg) for seg in _SEGMENT.split(command))
+
+
 def phase_of(command: str, output: str = "", job_run: bool = False) -> str:
     """The phase of one shell command (before retries are marked as recover)."""
     if _SKILLS.search(command):
         return "read skills"
+    if _help_only(command):
+        return "explore"  # reading a tool's help (uv pip install --help) installs nothing
     if _INSTALL.search(command):
         return "install"
     if job_run or _RUN.search(command):
@@ -220,6 +232,7 @@ def trial_breakdown(record: Path) -> dict | None:
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
+            "skill_text_cut": _skill_text_cut(actions),
             "skills_opened": _skills_opened(actions)}
 
 
@@ -227,6 +240,26 @@ _SKILL_FILE = re.compile(r"([A-Za-z0-9_.-]+)/SKILL\.md\b")
 # Commands that print a file's text; a listing (ls, find, rg --files) or a search is not a read.
 _READERS = {"cat", "sed", "head", "tail", "less", "more", "bat", "nl", "awk"}
 _READ_TOOLS = {"read", "view", "skill"}
+
+
+# The agent's tool shortened the output: Codex "…1234 tokens truncated…", or a
+# characters/lines count. Seen on skill reads that join several files.
+_TRUNCATED = re.compile(r"(\d[\d,]*) (tokens|characters|chars|lines) truncated")
+_SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md)")
+
+
+def _skill_text_cut(actions: list[dict]) -> list[dict]:
+    """Skill reads whose output the agent's tool cut: the files read and how
+    much was cut. The agent did not see that part of the skills."""
+    out = []
+    for a in actions:
+        if not a["is_command"] or a.get("base_phase", a["phase"]) != "read skills":
+            continue
+        cuts = _TRUNCATED.findall(a["output"])
+        if cuts:
+            out.append({"files": sorted(set(_SKILL_DOC.findall(a["command"]))),
+                        "cut": ", ".join(f"{n} {unit}" for n, unit in cuts)})
+    return out
 
 
 def _skills_opened(actions: list[dict]) -> list[str]:
@@ -324,12 +357,23 @@ def _loops(actions: list[dict]) -> list[dict]:
     return loops
 
 
+def _retry_class(a: dict) -> str:
+    """A counted retry's class. A failed read or search prints file text, so
+    its output says what the files contain, not why the command failed:
+    only a missing file is taken from it."""
+    if a["job"]:
+        return "job rerun"
+    if a.get("base_phase", a["phase"]) in ("read skills", "explore"):
+        return "missing file" if _ERROR_CLASSES[0][1].search(a["output"]) else "read or search failed"
+    return error_class(a["output"])
+
+
 def _retry_classes(actions: list[dict]) -> dict[str, int]:
     """What the counted retries were: a job rerun, or the error class of a failed command."""
     out: dict[str, int] = {}
     for a in actions:
         if a.get("retry"):
-            name = "job rerun" if a["job"] else error_class(a["output"])
+            name = _retry_class(a)
             out[name] = out.get(name, 0) + 1
     return out
 
@@ -715,6 +759,10 @@ def _cites(line: str, want: str, skill: Path, here: Path) -> bool:
     return False
 
 
+# Findings that say the scanner could not finish a file: the ones a scanner limit explains.
+_INCOMPLETE_ANALYSIS = re.compile(r"\bAE\d+\b|analysis-evasion|incomplete .*analysis", re.I)
+
+
 def _gate_suggestions(run_dir: Path) -> list[dict]:
     """The skill gates' own fix suggestions for critical and high findings."""
     from skill_uplift import skill_gates
@@ -725,9 +773,15 @@ def _gate_suggestions(run_dir: Path) -> list[dict]:
         for f in skill.get("top_findings") or []:
             if f.get("severity") in ("critical", "high") and f.get("suggestion"):
                 where = f"{f['file']}:{f['line']}" if f.get("line") else f.get("file", "")
+                # A known scanner limit explains the finding better than the scanner's own text.
+                # A scanner limit explains only an incomplete-analysis finding on a path the note
+                # names; any other finding (a secret in the same file, say) keeps its own fix.
+                paths = re.findall(r"[\w./-]+\.\w+", f"{f.get('message') or ''} {f['suggestion']}")
+                incomplete = _INCOMPLETE_ANALYSIS.search(f"{f.get('check', '')} {f.get('message') or ''}")
+                notes = [n for n in skill.get("scanner_notes") or [] if incomplete and any(x in n for x in paths)]
+                text = "; ".join(notes) or skill_gates.short_suggestion(f["suggestion"])
                 out.append({"target": "skill", "title": f"{skill['name']}: {f['check']}",
-                            "action": skill_gates.short_suggestion(f["suggestion"]),
-                            "text": skill_gates.short_suggestion(f["suggestion"]),
+                            "action": text, "text": text,
                             "evidence": [f"{f['severity']} {f.get('area', '')} finding at {where} (SkillEvaluator Tier-1)"]})
     return out
 
