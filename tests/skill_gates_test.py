@@ -346,6 +346,23 @@ def test_a_scanner_output_limit_is_named_and_keeps_the_skill_incomplete(tmp_path
     assert out["scanner_notes"][0].startswith("scanner output limit") and "assets/requirements.txt" in out["scanner_notes"][0]
 
 
+
+def test_an_output_limit_from_too_many_dependency_files_says_how_many_were_not_checked(tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\nPin `2.9.0`.\n")
+    for name in ("a", "b", "c", "d", "e"):
+        (tmp_path / "assets" / name).mkdir(parents=True)
+        (tmp_path / "assets" / name / "requirements.txt").write_text("numpy\n")
+    report = _ref_report()
+    report["results"][0]["skillspector_completeness"]["records"][0]["ledger_exceptions"].append(
+        {"path": "assets/e/requirements.txt", "reason_code": "output_limit"})
+    result = {"status": "incomplete", "security": {"status": "incomplete", "incomplete_checks": ["Security Scan"]},
+              "quality": {"status": "passed"}, "incomplete": ["skillspector"],
+              "unresolved_references": skill_gates.unresolved_references(report, tmp_path)}
+    out = skill_gates.apply_scanner_notes(result, report, tmp_path)
+    assert out["status"] == "incomplete"
+    assert "at most 4 dependency files per scan and this skill has 5" in out["scanner_notes"][0]
+    assert "1 not checked" in out["scanner_notes"][0]
+
 def test_a_real_miss_beyond_the_display_limit_keeps_the_skill_incomplete(tmp_path):
     lines = ["---"] + ["Pin `2.9.0`."] * 20 + ["See `references/missing.md`."]
     (tmp_path / "SKILL.md").write_text("\n".join(lines) + "\n")
