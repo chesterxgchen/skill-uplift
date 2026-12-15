@@ -621,3 +621,14 @@ def test_a_wait_after_an_install_is_not_simulator_time():
     nvflare_log = [act(0, "pip install nvflare > nvflare-install.log 2>&1 &"),
                    act(1, "sleep 30; tail -n 20 nvflare-install.log"), act(31, "ls")]
     assert _simulator_seconds(nvflare_log) == 0.0
+
+
+def test_a_quoted_pipe_in_a_status_check_keeps_a_wait_a_wait():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import is_stopped_wait
+
+    blocked = "<tool_use_error>Blocked: sleep 90 followed by: grep"
+    assert is_stopped_wait({"command": 'sleep 90; grep -E "Traceback|ERROR" run.log | head -5', "output": blocked})
+    assert is_stopped_wait({"command": 'until ! pgrep -f "job.py" >/dev/null; do sleep 3; done; '
+                                       'grep -E "global valid|Result|Error" /tmp/run.log | tail',
+                            "output": '{"timedOutAfterMs": 600000}'})
+    assert not is_stopped_wait({"command": 'sleep 1; grep x "a;b" ; python job.py', "output": blocked})
