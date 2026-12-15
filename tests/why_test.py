@@ -762,3 +762,39 @@ def test_job_log_evidence_needs_the_exact_path():
     assert _log_evidence(job, [both, grep]) == []
     quoted = act('python job.py > "/tmp/run dir/sim.log" 2>&1', "")
     assert _log_evidence(quoted, [act('tail "/tmp/run dir/sim.log"', "KeyError: x")]) == ["KeyError: x"]
+
+
+def test_line_range_rereads_recover_a_cut_only_when_they_cover_it():
+    from skill_uplift.why import _skill_text_cut
+
+    path = "/root/.agents/skills/nvflare-x/references/guide.md"
+    head = "".join(f"line {i}\n" for i in range(1, 11))
+    tail = "".join(f"line {i}\n" for i in range(91, 101))
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
+           "command": f"cat {path}", "output": head + "…500 tokens truncated…\n" + tail}
+
+    def sed(a, b):
+        return {**cut, "command": f"sed -n '{a},{b}p' {path}", "output": "text\n"}
+
+    lines = {"nvflare-x/references/guide.md": 100}.get
+    assert _skill_text_cut([cut, sed(5, 60), sed(61, 95)], lines)[0]["recovered"] is True
+    assert _skill_text_cut([cut, sed(5, 60)], lines)[0]["recovered"] is False  # lines 61-91 unseen
+    assert _skill_text_cut([cut, sed(5, 95)], None)[0]["recovered"] is False  # file length unknown
+    assert _skill_text_cut([cut, {**sed(1, 100), "status_failed": True}], lines)[0]["recovered"] is False
+
+
+def test_bare_assertion_gets_its_source_line_and_lookups_are_not_skill_reads():
+    from skill_uplift.why import _retries, _with_source
+
+    command = "python - <<'PY'\nx = 1\nassert x == 2\nPY"
+    output = 'Traceback (most recent call last):\n  File "<stdin>", line 2, in <module>\nAssertionError'
+    assert _with_source("AssertionError", command, output) == "AssertionError at line 2: assert x == 2"
+    assert _with_source("ValueError: bad", command, output) == "ValueError: bad"
+
+    lookup = {"is_command": True, "retry": True, "failed": True, "job": False, "job_failed": False,
+              "phase": "read skills", "base_phase": "read skills",
+              "command": "ls -a /root/.agents/skills/nvflare-x && ls -la /mnt/data",
+              "output": "ls: cannot access '/mnt/data': No such file or directory"}
+    missing_skill = {**lookup, "output": "cat: /root/.agents/skills/nvflare-x/a.md: No such file or directory"}
+    assert _retries([lookup])[0]["phase"] == "explore"
+    assert _retries([missing_skill])[0]["phase"] == "read skills"

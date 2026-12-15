@@ -237,7 +237,7 @@ def trial_breakdown(record: Path) -> dict | None:
             "simulator_seconds": _simulator_seconds(actions),
             "retries": _retries(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
-            "skill_text_cut": _skill_text_cut(actions),
+            "skill_text_cut": _skill_text_cut(actions, _line_counter(record)),
             "skills_opened": _skills_opened(actions)}
 
 
@@ -278,7 +278,59 @@ def _full_reads(a: dict) -> set[str]:
     return found
 
 
-def _skill_text_cut(actions: list[dict]) -> list[dict]:
+def _line_counter(record: Path):
+    """Lines in a skill file (path below skills/), from the run's copy of the skills;
+    None when the run has no copy or the file is not in it."""
+    root = next((p / "skills" for p in Path(record).resolve().parents if (p / "skills").is_dir()
+                 and (p / "bench").is_dir()), None)
+
+    def count(path: str) -> int | None:
+        f = root / path if root is not None else None
+        try:
+            inside = f is not None and f.resolve().is_relative_to(root.resolve()) and f.is_file()
+            return len(f.read_text(errors="replace").splitlines()) if inside else None
+        except OSError:
+            return None
+    return count
+
+
+# sed -n 'a,bp' <one file>, nothing else in the command.
+_SED_RANGE = re.compile(r"""^sed\s+-n\s+['"]?(\d+),(\d+)p['"]?\s+(\S+)$""")
+
+
+def _missing_lines(a: dict, path: str, lines) -> tuple[int, int] | None:
+    """The lines a cut whole-file read did not show: after the complete lines before
+    the cut, up to the complete lines after it. Only for a cat of that one file."""
+    total = lines(path) if lines else None
+    if total is None or _full_reads({**a, "output": "x"}) != {path} or len(_TRUNCATED.findall(a["output"])) != 1:
+        return None
+    head, tail = _TRUNCATED.split(a["output"], maxsplit=1)[0], a["output"].split("truncated", 1)[1]
+    first, last = head.count("\n") + 1, total - tail.count("\n") + 1  # partial lines count as missing
+    return (max(first, 1), min(last, total))
+
+
+def _range_reads(actions: list[dict], path: str) -> list[tuple[int, int]]:
+    """Line ranges of the file printed whole by later sed -n 'a,bp' reads that succeeded."""
+    out = []
+    for b in actions:
+        m = _SED_RANGE.match(" ".join(b["command"].split())) if b["is_command"] else None
+        doc = re.search(_SKILL_DOC.pattern + "$", m.group(3)) if m else None
+        if (doc and doc.group(1) == path
+                and not (b["failed"] or b.get("status_failed")) and b["output"].strip()
+                and not _TRUNCATED.search(b["output"])):
+            out.append((int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def _covered(span: tuple[int, int], ranges: list[tuple[int, int]]) -> bool:
+    at = span[0]
+    for a, b in sorted(ranges):
+        if a <= at <= b:
+            at = b + 1
+    return at > span[1]
+
+
+def _skill_text_cut(actions: list[dict], lines=None) -> list[dict]:
     """Skill reads whose output the agent's tool cut: the files read and how
     much was cut. The agent did not see that part of the skills."""
     out = []
@@ -292,6 +344,10 @@ def _skill_text_cut(actions: list[dict]) -> list[dict]:
             # naming no file (a loop or glob over skills) is recovered by a later whole SKILL.md read.
             later = set().union(set(), *[_full_reads(b) for b in actions[i + 1:]])
             recovered = all(f in later for f in files) if files else any(f.endswith("/SKILL.md") for f in later)
+            if not recovered and len(files) == 1:
+                # A cut single-file read is also recovered by later line-range reads of the cut part.
+                span = _missing_lines(a, files[0], lines)
+                recovered = span is not None and _covered(span, _range_reads(actions[i + 1:], files[0]))
             out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
                         "recovered": recovered})
     return out
@@ -445,7 +501,7 @@ def _loops(actions: list[dict]) -> list[dict]:
             "trigger": error_class(a["output"]),
             # Evidence only from later commands that succeeded: a failed lookup (a missing log)
             # prints its own error, not the job's.
-            "error": _last_error_line(a["output"], _log_evidence(a, span[1:])),
+            "error": _with_source(_last_error_line(a["output"], _log_evidence(a, span[1:])), a["command"], a["output"]),
             "command": _short(a["command"], 160),
             "phase": a["base_phase"],
             "fixed": end is not None,
@@ -495,6 +551,25 @@ def _short(command: str, n: int) -> str:
     return _ENV_PREFIX.sub("", one)[:n]
 
 
+# The missing path named by the tool's message is under the skills folder.
+_MISSING_IN_SKILLS = re.compile(r"[^\n]*skills/[^\n]*(No such file or directory|File does not exist)")
+_STDIN_LINE = re.compile(r'File "<stdin>", line (\d+)')
+_HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\1\s*$", re.S | re.M)
+
+
+def _with_source(error: str, command: str, output: str) -> str:
+    """A bare exception name (a plain assert) with the failing source line, when the
+    script came on stdin as a heredoc and the traceback names its line."""
+    if not error or not re.fullmatch(r"[\w.]*(Error|Exception)", error.strip()):
+        return error
+    at, body = _STDIN_LINE.findall(output), _HEREDOC.search(command)
+    if not at or not body:
+        return error
+    lines = body.group(2).splitlines()
+    n = int(at[-1])
+    return f"{error.strip()} at line {n}: {lines[n - 1].strip()}"[:200] if 0 < n <= len(lines) else error
+
+
 def _retries(actions: list[dict]) -> list[dict]:
     """Each counted retry with its phase, class, command and error line, so a
     retry outside a recovery loop can still be traced to what failed."""
@@ -506,7 +581,11 @@ def _retries(actions: list[dict]) -> list[dict]:
             # did not fail, and a failed read prints file text, no line of which is its error.
             failed = a.get("failed") or a.get("job_failed")
             error = _last_error_line(a["output"])[:200] if failed and kind != "read or search failed" else ""
-            out.append({"phase": a.get("base_phase", a["phase"]), "class": kind,
+            error = _with_source(error, a["command"], a["output"])
+            phase = a.get("base_phase", a["phase"])
+            if phase == "read skills" and kind == "missing file" and not _MISSING_IN_SKILLS.search(a["output"]):
+                phase = "explore"  # a skills command that failed on another path (a data folder) is a lookup
+            out.append({"phase": phase, "class": kind,
                         "command": _short(a["command"], 200), "error": error})
     return out
 
