@@ -154,7 +154,12 @@ def _vocab_from_code(trial_dir: Path, task_dir: Path, image: str, dst_dir: Path)
         finally:
             # A timeout kills only the docker client: stop the container running the trial's code.
             try:
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=CLEANUP_TIMEOUT_SECONDS)
+                gone = subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True,
+                                      timeout=CLEANUP_TIMEOUT_SECONDS)
+                # --rm may already have removed it; anything else is a failed cleanup.
+                if gone.returncode != 0 and "No such container" not in (gone.stderr or ""):
+                    print(f"warning: could not remove extractor container {name}: "
+                          f"{(gone.stderr or '').strip()[:200] or f'exit {gone.returncode}'}", file=sys.stderr)
             except (subprocess.TimeoutExpired, OSError) as exc:
                 print(f"warning: could not remove extractor container {name}: {type(exc).__name__}",
                       file=sys.stderr)

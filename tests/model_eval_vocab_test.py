@@ -93,3 +93,42 @@ def test_a_failed_cleanup_is_reported_and_does_not_stop_scoring(tmp_path, monkey
     monkeypatch.setattr(model_eval.subprocess, "run", run)
     model_eval._vocab_from_code(trial, tmp_path / "task", "image", tmp_path)
     assert "could not remove extractor container" in capsys.readouterr().err
+
+
+def test_a_mapping_whose_ids_do_not_fit_the_embedding_is_ignored(tmp_path):
+    ev = _evaluate()
+    project = json.loads((EVALUATE.parent / "vocab.json").read_text())
+    bad = dict(project)
+    bad["C"] = len(project) + 5  # no such embedding row
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "vocab_code_0.json").write_text(json.dumps(bad))
+    assert ev.choose_vocab(len(project), model_dir / "global_model.pt") == project
+
+
+def test_a_cleanup_that_docker_refuses_is_reported(tmp_path, monkeypatch, capsys):
+    trial = tmp_path / "trial"
+    (trial / "verifier/evidence/workspace/source").mkdir(parents=True)
+
+    def run(command, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(command, 1)
+        return subprocess.CompletedProcess(command, 1, "", "Error response from daemon: connection refused")
+
+    monkeypatch.setattr(model_eval.subprocess, "run", run)
+    model_eval._vocab_from_code(trial, tmp_path / "task", "image", tmp_path)
+    assert "connection refused" in capsys.readouterr().err
+
+
+def test_a_container_already_removed_is_not_a_cleanup_failure(tmp_path, monkeypatch, capsys):
+    trial = tmp_path / "trial"
+    (trial / "verifier/evidence/workspace/source").mkdir(parents=True)
+
+    def run(command, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            return subprocess.CompletedProcess(command, 0, "[]\n", "")
+        return subprocess.CompletedProcess(command, 1, "", "Error: No such container: skill-uplift-vocab-x")
+
+    monkeypatch.setattr(model_eval.subprocess, "run", run)
+    model_eval._vocab_from_code(trial, tmp_path / "task", "image", tmp_path)
+    assert capsys.readouterr().err == ""
