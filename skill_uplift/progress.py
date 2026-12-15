@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from pathlib import Path
 
@@ -18,6 +19,17 @@ ARMS = (("baseline", "baseline"), ("with_skills", "with skills"))
 def _clock(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+# Harbor logs each command it runs; these are the agents' task commands.
+_AGENT_STARTED = re.compile(r"^Running command: .*(\bclaude\b.*--print|\bcodex exec\b)", re.M)
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return ""
 
 
 def trial_phase(trial: Path) -> str:
@@ -38,6 +50,10 @@ def trial_phase(trial: Path) -> str:
         return "verifying"
     agent = trial / "agent"
     if agent.is_dir() and any(p.name != "setup" for p in agent.iterdir()):
+        return "running agent"
+    # Some agents (Claude Code) write their log only at the end: the agent's own
+    # command in Harbor's trial log marks that setup is over.
+    if _AGENT_STARTED.search(_read(trial / "trial.log")):
         return "running agent"
     if (agent / "setup").is_dir():
         return "installing agent"
