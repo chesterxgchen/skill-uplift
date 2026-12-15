@@ -420,12 +420,14 @@ def _stopped_waits(actions: list[dict]) -> list[dict]:
             if a["is_command"] and _logic.is_stopped_wait({"command": a["command"], "output": a["output"]})]
 
 
-_JOB_NAMED = re.compile(r"\bjob\.py\b|\bnvflare\b|simulator|/nvflare/|\bfl_job\b")
+# A wait names the job by its invocation (python job.py, nvflare simulator), not
+# by any mention of nvflare: nvflare-install.log is an install's log.
+_JOB_NAMED = re.compile(r"\bpython[\d.]*\s+(-\S+\s+)*(\S*/)?job\.py\b|\bnvflare\s+simulator\b")
 
 
 def _simulator_seconds(actions: list[dict]) -> float:
     """Time in job runs and in waits for them, first run and reruns alike. A wait
-    counts when it names the job, or while a job run is the latest work it can
+    counts when it names the job's invocation, or while a job run is the latest work it can
     be waiting on (after an install, say, it waits for the install)."""
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
