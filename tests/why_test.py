@@ -641,3 +641,16 @@ def test_a_comment_ends_at_its_line_and_a_quoted_pipe_is_an_argument():
     assert not is_stopped_wait({"command": "sleep 1; tail run.log # last output\npython job.py", "output": out})
     assert is_stopped_wait({"command": "sleep 90; grep -F '|' run.log | head -5", "output": out})
     assert is_stopped_wait({"command": "sleep 1; tail run.log # last output", "output": out})
+
+
+def test_wait_checks_split_words_as_bash_does():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import _shell_segments, is_stopped_wait
+
+    out = '{"timedOutAfterMs": 600000}'
+    # A # inside a word is part of a file name, not a comment.
+    assert not is_stopped_wait({"command": "sleep 1; tail run#1.log; python job.py", "output": out})
+    # Adjacent quoted and unquoted pieces are one word.
+    assert not is_stopped_wait({"command": 'sleep 1; find . "-ex"ec python job.py {} +', "output": out})
+    assert is_stopped_wait({"command": "sleep 1; grep -e'global valid' run.log", "output": out})
+    assert _shell_segments("""grep -e'a b' x | head; find . "-ex"ec""") == [
+        ["grep", "-ea b", "x"], ["head"], ["find", ".", "-exec"]]

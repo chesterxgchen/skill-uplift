@@ -36,7 +36,6 @@ import ast
 import io
 import json
 import re
-import shlex
 import tokenize
 from datetime import datetime
 from pathlib import Path
@@ -1216,25 +1215,57 @@ def _wait_only(command: str) -> bool:
 
 
 def _shell_segments(command: str) -> list[list[str]]:
-    """The command's simple commands, as the shell tokenizes them: quotes are
-    stripped from words (find . "-delete" is find . -delete), and only an
-    unquoted | ; or & splits (grep -F '|' and grep -E "a|b" do not). Each line
-    is read on its own, so a # comment ends at its line and the next line is
-    still a command."""
-    segments = []
-    for line in re.sub(r"\d?>&\d", " ", command).split("\n"):
-        # Non-POSIX mode keeps a quoted token's quotes, so an operator is told from a quoted one.
-        lexer = shlex.shlex(line, posix=False, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        words = []
-        for token in lexer:
-            if token and set(token) <= set(";&|"):
-                segments.append(words)
-                words = []
+    """The command's simple commands, split as Bash splits words: quoted and
+    unquoted pieces next to each other form one word ("-ex"ec is -exec,
+    -e'a b' is one argument), only an unquoted | ; & or newline separates
+    commands (grep -F '|' does not), and # starts a comment only at the
+    start of a word (run#1.log is a file name). Raises ValueError on an
+    unclosed quote."""
+    text = re.sub(r"\d?>&\d", " ", command)
+    segments, words = [], []
+    word, in_word, quote, i = [], False, "", 0
+
+    def end_word():
+        nonlocal word, in_word
+        if in_word:
+            words.append("".join(word))
+        word, in_word = [], False
+
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"' and i + 1 < len(text):
+                i += 1
+                word.append(text[i])
             else:
-                words.extend(shlex.split(token) or [""])
-        segments.append(words)
-    return segments
+                word.append(c)
+        elif c in "'\"":
+            quote, in_word = c, True
+        elif c == "\\" and i + 1 < len(text):
+            i += 1
+            if text[i] != "\n":
+                word.append(text[i])
+                in_word = True
+        elif c == "#" and not in_word:
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        elif c in ";&|\n":
+            end_word()
+            segments.append(words)
+            words = []
+        elif c.isspace():
+            end_word()
+        else:
+            word.append(c)
+            in_word = True
+        i += 1
+    if quote:
+        raise ValueError("unclosed quote")
+    end_word()
+    return segments + [words]
 
 
 def is_stopped_wait(event: dict[str, Any]) -> bool:
