@@ -102,7 +102,9 @@ def _python_heredoc_bodies(command: str) -> list[list[str]]:
     raw = str(command or "")
     cursor = 0
     while header := re.search(
-        r"<<\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1(?:\r?\n)",
+        # Anything after the delimiter on the header line (a redirection such as 2>&1, a
+        # pipe) is still this heredoc's header.
+        r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\r?\n",
         raw[cursor:],
     ):
         marker = header.group(2)
