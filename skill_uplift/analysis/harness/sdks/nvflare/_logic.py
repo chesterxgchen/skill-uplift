@@ -1186,14 +1186,21 @@ _STATUS_READERS = {"tail", "cat", "head", "grep", "egrep", "rg", "wc", "ls", "ec
 _WRITING_ARGS = re.compile(r"^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$")
 
 
+_SHELL_SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
+# Any redirect of output except to /dev/null or to another stream (2>&1).
+_FILE_REDIRECT = re.compile(r"\d*>>?\s*(?!/dev/null\b|&\d)\S")
+
+
 def _wait_only(command: str) -> bool:
     """A wait, alone or followed only by read-only status checks; anything else
     (python job.py, find -delete, a redirect into a file) is real work."""
+    if _SHELL_SUBSTITUTION.search(command):
+        return False  # $(...), `...`, <(...) can run anything
     head = _WAIT_HEAD.match(command)
     if not head:
         return False
     rest = command[head.end():]
-    if re.search(r"(^|[^\d&])>>?\s*(?!/dev/null\b)\S", re.sub(r"\d?>&\d", "", rest)):
+    if _FILE_REDIRECT.search(command):
         return False  # output written to a file
     for seg in re.split(r"&&|\|\||;|\||\n", rest):
         words = [w for w in seg.split() if not re.match(r"^(\d?>|<|/dev/null$)", w)]

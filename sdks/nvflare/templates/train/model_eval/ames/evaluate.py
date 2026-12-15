@@ -91,6 +91,8 @@ def saved_vocab(size: int, roots) -> dict | None:
                 and vocab.get("<pad>") == 0
                 and "<unk>" in vocab
                 and all(isinstance(v, int) for v in vocab.values())
+                # Every ID an embedding row: 0..size-1, each once.
+                and sorted(vocab.values()) == list(range(size))
                 and vocab not in found
             ):
                 found.append(vocab)

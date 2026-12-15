@@ -564,6 +564,11 @@ def test_a_wait_followed_by_real_work_is_not_a_stopped_wait():
                                 "output": out})
     assert not is_stopped_wait({"command": "sleep 1; find . -name output.tmp -delete", "output": out})
     assert not is_stopped_wait({"command": "sleep 3; tail run.log > copy.log", "output": out})
+    assert not is_stopped_wait({"command": 'sleep 1; echo "$(python job.py)"', "output": out})
+    assert not is_stopped_wait({"command": "sleep 1; echo `python job.py`", "output": out})
+    assert not is_stopped_wait({"command": "sleep 1; tail run.log 2> errors.log", "output": out})
+    assert not is_stopped_wait({"command": "until ! pgrep -f job.py > pids.txt; do sleep 1; done", "output": out})
+    assert is_stopped_wait({"command": "sleep 1; tail run.log 2>&1; grep -c x run.log 2>/dev/null", "output": out})
 
 
 def test_a_permission_error_is_not_a_missing_file():
