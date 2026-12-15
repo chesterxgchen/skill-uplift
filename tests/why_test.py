@@ -182,7 +182,7 @@ def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_pat
     arm = {"trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
            "code_quality": None, "layout": None, "failures": 0, "outcome": 1.0, "skill_quality": None,
            "overall": None, "commands": None, "retries": None, "source_modified": 0}
-    fix = {"target": "skill", "title": "validation adds commands", "text": "Run and validate adds 9.0 commands.",
+    fix = {"target": "skill", "title": "skills did not shorten exploration", "text": "Run and validate adds 9.0 commands.",
            "action": "Consider one combined validation step.", "evidence": []}
     lone = {"target": "skill", "title": "a skill points at a file it does not ship", "text": "x is missing.",
             "action": "Add `x` to the skill.", "evidence": []}
@@ -196,7 +196,7 @@ def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_pat
                 "why": {"why": [], "suggestions": fixes}}
 
     page = render_html([task("a", [fix, lone]), task("b", [fix])], tmp_path)
-    assert "<b>2 tasks</b> [skill]: validation adds commands (a, b)" in page  # one item for a repeated fix
+    assert "<b>2 tasks</b> [skill]: skills did not shorten exploration (a, b)" in page  # one item for a repeated fix
     assert '<span class="fix"><b>Fix</b> Consider one combined validation step.</span>' in page
     assert '<b>a</b> [skill]: a skill points at a file it does not ship' in page
     assert '<a href="a/report.md">report.md (Why)</a>' in page
@@ -485,7 +485,7 @@ def test_reading_install_help_is_not_an_install():
 def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     from skill_uplift.why import _skill_text_cut
 
-    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills",
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
            "command": "cat /root/.agents/skills/nvflare-shared/references/conversion-common.md "
                       "/root/.agents/skills/nvflare-shared/references/dependency-install.md",
            "output": "# Common Conversion Rules\nobey: code…689 tokens truncated… product-owned"}
@@ -493,7 +493,35 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     run = {**cut, "phase": "run and validate", "base_phase": "run and validate"}
     assert _skill_text_cut([cut, whole, run]) == [{
         "files": ["nvflare-shared/references/conversion-common.md", "nvflare-shared/references/dependency-install.md"],
-        "cut": "689 tokens"}]
+        "cut": "689 tokens", "recovered": True}]
+    # Not read again whole: the cut part never reached the agent.
+    assert _skill_text_cut([cut, run])[0]["recovered"] is False
+    assert _skill_text_cut([cut, cut])[0]["recovered"] is False
+    # A loop over several SKILL.md files names none; a later whole SKILL.md read recovers it.
+    survey = {**cut, "command": "for p in /root/.agents/skills/nvflare-{orient,shared}/SKILL.md; do sed -n 1,220p $p; done"}
+    chosen = {**whole, "command": "cat /root/.agents/skills/nvflare-shared/SKILL.md"}
+    assert _skill_text_cut([survey, chosen])[0]["recovered"] is True
+    assert _skill_text_cut([survey, run])[0]["recovered"] is False
+    # Only a successful whole read recovers: not a listing, a head, or a failed cat.
+    path = "/root/.agents/skills/nvflare-shared/SKILL.md"
+    for partial in ({**whole, "command": f"ls -l {path}"}, {**whole, "command": f"head -n 3 {path}"},
+                    {**whole, "command": f"cat {path} | head -n 3"},
+                    {**whole, "command": f"cat {path}", "failed": True},
+                    {**whole, "command": f"cat {path}", "status_failed": True},
+                    {**whole, "command": f"cat {path} > /tmp/skill.md && wc -l /tmp/skill.md"},
+                    {**whole, "command": f"test -f setup.complete && cat {path}; echo checked", "output": "checked"},
+                    {**whole, "command": f"cat {path}.bak"},
+                    {**whole, "command": f"cat {path}", "output": ""},
+                    {"is_command": False, "command": "Read", "output": "", "failed": False,
+                     "skill_text": path, "phase": "read skills"}):
+        assert _skill_text_cut([survey, partial])[0]["recovered"] is False, partial["command"]
+
+
+def test_attention_lists_only_items_that_need_a_fix():
+    from skill_uplift.summary import score_worse, tokens_worse
+
+    assert not tokens_worse(100, 115) and tokens_worse(100, 125)
+    assert not score_worse(0.92, 0.88) and score_worse(0.92, 0.80)
 
 
 def test_each_retry_records_its_command_and_error():
@@ -654,3 +682,83 @@ def test_wait_checks_split_words_as_bash_does():
     assert is_stopped_wait({"command": "sleep 1; grep -e'global valid' run.log", "output": out})
     assert _shell_segments("""grep -e'a b' x | head; find . "-ex"ec""") == [
         ["grep", "-ea b", "x"], ["head"], ["find", ".", "-exec"]]
+
+
+def test_loop_command_drops_env_settings_before_the_cut():
+    from skill_uplift.why import _short
+
+    cmd = "PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 A='x y' python /workspace/source/job.py --n 2"
+    assert _short(cmd, 160) == "python /workspace/source/job.py --n 2"
+    assert _short("env TOKENIZERS_PARALLELISM=false python job.py", 20) == "python job.py"
+    assert _short("python job.py X=1", 160) == "python job.py X=1"
+
+
+def test_failed_job_error_comes_from_the_log_read_next():
+    from skill_uplift.why import _last_error_line
+
+    out = "Running job...\nsee simulation.log"
+    log = "INFO start\nRuntimeError: CUDA out of memory\nINFO stop"
+    assert "RuntimeError: CUDA out of memory" in _last_error_line(out, [log])
+    assert _last_error_line("Traceback\nValueError: bad", [log]) == "ValueError: bad"
+
+
+def test_failed_log_lookup_is_not_the_jobs_error():
+    from skill_uplift.why import _loops
+
+    def act(command, output, failed=False, job=False):
+        return {"t": None, "command": command, "output": output, "is_command": True, "job": job,
+                "failed": failed, "job_failed": failed and job, "phase": "run and validate",
+                "tokens": {"new": 0, "cached": 0, "output": 0}}
+
+    actions = [act("python job.py > sim.log 2>&1", "", failed=True, job=True),
+               act("tail -20 /tmp/x/missing.log", "tail: cannot open '/tmp/x/missing.log': No such file or directory",
+                   failed=True),
+               # Exited 1, but not a counted retry: its recorded status still marks it failed.
+               {**act("tail /tmp/run.log", "tail: cannot open '/tmp/run.log': No such file or directory"),
+                "status_failed": True},
+               # Succeeded, but read another file: not the failed job's log.
+               act("cat notes.txt", "ValueError: unrelated"),
+               act("tail -20 sim.log", "INFO start\nRuntimeError: CUDA out of memory"),
+               act("python job.py > sim.log 2>&1", "done", job=True)]
+    (loop,) = _loops(actions)
+    assert "CUDA out of memory" in loop["error"]
+
+
+def test_attention_skips_notes_and_scanner_limits_only():
+    from skill_uplift.summary import is_note, scanner_limit_only, score_worse
+
+    assert not score_worse(1.00, 0.95) and score_worse(1.00, 0.94)
+    assert is_note({"title": "validation adds commands"})  # older why.json, no note field
+    assert is_note({"title": "x", "note": True}) and not is_note({"title": "x"})
+    gate = {"scanner_notes": ["scanner output limit ..."], "incomplete": ["skillspector"],
+            "security": {"incomplete_checks": ["Security Scan"]},
+            "unresolved_references": [{"at": "SKILL.md:3", "false_positive": True}]}
+    assert scanner_limit_only(gate, "security")
+    missing = {**gate, "unresolved_references": [{"at": "SKILL.md:9", "false_positive": False}]}
+    assert not scanner_limit_only(missing, "security")
+    assert not scanner_limit_only({**gate, "security": {"incomplete_checks": ["Dependency Vulnerability Audit"]}},
+                                  "security")
+    # The stored list is capped: the decision uses the full count when recorded ...
+    capped = [{"at": f"SKILL.md:{i}", "false_positive": True} for i in range(20)]
+    assert not scanner_limit_only({**gate, "unresolved_references": capped, "real_missing_references": 1}, "security")
+    assert scanner_limit_only({**gate, "unresolved_references": capped, "real_missing_references": 0}, "security")
+    # ... and an older, capped result without it is not assumed clean.
+    assert not scanner_limit_only({**gate, "unresolved_references": capped}, "security")
+
+
+def test_job_log_evidence_needs_the_exact_path():
+    from skill_uplift.why import _log_evidence
+
+    def act(command, output):
+        return {"command": command, "output": output, "is_command": True, "failed": False, "job_failed": False}
+
+    job = act("python job.py > current/simulation.log 2>&1", "")
+    old = act("tail old/simulation.log", "ValueError: old run")
+    cur = act("tail -n 50 current/simulation.log", "RuntimeError: CUDA out of memory")
+    assert _log_evidence(job, [old, cur]) == ["RuntimeError: CUDA out of memory"]
+    assert _log_evidence(job, [old]) == []  # ambiguous: no evidence rather than the wrong log
+    both = act("tail -20 old/simulation.log current/simulation.log", "ValueError: old run")
+    grep = act("grep current/simulation.log notes.txt", "ValueError: notes")
+    assert _log_evidence(job, [both, grep]) == []
+    quoted = act('python job.py > "/tmp/run dir/sim.log" 2>&1', "")
+    assert _log_evidence(quoted, [act('tail "/tmp/run dir/sim.log"', "KeyError: x")]) == ["KeyError: x"]

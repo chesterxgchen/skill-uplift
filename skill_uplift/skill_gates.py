@@ -301,6 +301,8 @@ def apply_scanner_notes(result: dict, report: dict, skill_dir: Path) -> dict:
     real = {r["at"] for r in refs if not r["names"] or any(_FILE_REFERENCE.search(n) for n in r["names"])}
     for r in result.get("unresolved_references") or []:
         r["false_positive"] = r["at"] not in real
+    # From the full list: the stored one is capped for display.
+    result["real_missing_references"] = len(real)
     if refs and not real:
         notes.append(f"scanner false positives: {len(refs)} unresolved names are not files "
                      "(versions, modules, commands, files the agent writes)")

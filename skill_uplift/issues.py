@@ -107,7 +107,8 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
                 if len(used) > 1:
                     _add(get(("detour", group), "Agent read more than one alternative skill", "Skill",
                              2, "extra skill text read"), task, tr["trial"], run, "read " + ", then ".join(used))
-            cuts = tr.get("skill_text_cut") or []
+            # A cut the agent recovered from (it read the file again, whole) needs no fix.
+            cuts = [c for c in tr.get("skill_text_cut") or [] if not c.get("recovered")]
             if cuts:
                 # The agent saw only part of what it read: rules in the cut part never reached it.
                 # One entry per trial, with every cut, so trial counts stay distinct.

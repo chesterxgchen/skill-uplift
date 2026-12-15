@@ -71,6 +71,44 @@ def _part_mean(graded: dict, arm: str, name: str) -> float | None:
 
 
 DETERMINISTIC = "deterministic metrics"
+# Documented run-to-run variation: differences inside it are noise, not issues.
+SCORE_NOISE = 0.05
+TOKEN_NOISE = 0.20
+
+
+def tokens_worse(base, skills) -> bool:
+    return bool(base and skills and skills > base * (1 + TOKEN_NOISE))
+
+
+def score_worse(base, skills) -> bool:
+    # A small tolerance: 1.00 - 0.95 is 0.050000000000000044 in floating point.
+    return base is not None and skills is not None and base - skills > SCORE_NOISE + 1e-9
+
+
+# Suggestions that are notes (a tradeoff or cost), not fixes; titles cover why.json files
+# written before the note field.
+NOTE_TITLES = {"validation adds commands", "skill text is a large share of tokens"}
+
+
+def is_note(fix: dict) -> bool:
+    return bool(fix.get("note")) or fix.get("title") in NOTE_TITLES
+
+
+def scanner_limit_only(skill: dict, area: str) -> bool:
+    """An incomplete gate that scanner limits alone explain: notes present, no unresolved
+    reference that may be a real missing file, and no incomplete check besides the scan."""
+    if not skill.get("scanner_notes"):
+        return False
+    from skill_uplift.skill_gates import MAX_UNRESOLVED
+
+    shown = skill.get("unresolved_references") or []
+    real = skill.get("real_missing_references")
+    if real is None:  # older results: only the capped list, so a full list is unknown
+        real = 1 if len(shown) >= MAX_UNRESOLVED else sum(not r.get("false_positive") for r in shown)
+    if real:
+        return False
+    return (set(skill.get("incomplete") or []) <= {"skillspector"}
+            and set((skill.get(area) or {}).get("incomplete_checks") or []) <= {"Security Scan"})
 
 
 def _recorded(path: Path, key: str) -> str | None:
@@ -240,7 +278,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
     commits = {t["commit"] for t in tasks}
     for t in tasks:
         b, k, task = t["arms"]["baseline"], t["arms"]["with_skills"], t["task"]
-        if b["tokens"] and k["tokens"] and k["tokens"] > b["tokens"]:
+        if tokens_worse(b["tokens"], k["tokens"]):
             token_flags.append(
                 f"- **{task}**: {_fmt(k['tokens'], 'int')} tokens with skills vs {_fmt(b['tokens'], 'int')} "
                 f"baseline ({_change_pct(b['tokens'], k['tokens'])})"
@@ -290,7 +328,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
 
     lines += found_issues.markdown(found_issues.collect(tasks, merge_file), out_dir, {t["run"]: t["run_dir"] for t in tasks})
     if token_flags:
-        lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
+        lines += ["", "## With skills used more tokens than baseline (beyond run-to-run variation)", "", *token_flags]
     if gaps:
         lines += ["", "## With-skills checks that did not always pass", "", *gaps]
     why_rows = [(t["task"], why.summary_line(t.get("why")), t.get("why")) for t in tasks if t.get("why")]
