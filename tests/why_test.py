@@ -632,3 +632,12 @@ def test_a_quoted_pipe_in_a_status_check_keeps_a_wait_a_wait():
                                        'grep -E "global valid|Result|Error" /tmp/run.log | tail',
                             "output": '{"timedOutAfterMs": 600000}'})
     assert not is_stopped_wait({"command": 'sleep 1; grep x "a;b" ; python job.py', "output": blocked})
+
+
+def test_a_comment_ends_at_its_line_and_a_quoted_pipe_is_an_argument():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import is_stopped_wait
+
+    out = '{"timedOutAfterMs": 600000}'
+    assert not is_stopped_wait({"command": "sleep 1; tail run.log # last output\npython job.py", "output": out})
+    assert is_stopped_wait({"command": "sleep 90; grep -F '|' run.log | head -5", "output": out})
+    assert is_stopped_wait({"command": "sleep 1; tail run.log # last output", "output": out})

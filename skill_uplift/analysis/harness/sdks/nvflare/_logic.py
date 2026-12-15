@@ -1217,19 +1217,24 @@ def _wait_only(command: str) -> bool:
 
 def _shell_segments(command: str) -> list[list[str]]:
     """The command's simple commands, as the shell tokenizes them: quotes are
-    stripped (find . "-delete" is find . -delete) and a | ; or & inside quotes
-    (grep -E "a|b") does not split."""
-    lexer = shlex.shlex(re.sub(r"\d?>&\d", " ", command).replace("\n", " ; "), posix=True,
-                        punctuation_chars=";&|")
-    lexer.whitespace_split = True
-    segments, words = [], []
-    for token in lexer:
-        if token and set(token) <= set(";&|"):
-            segments.append(words)
-            words = []
-        else:
-            words.append(token)
-    return segments + [words]
+    stripped from words (find . "-delete" is find . -delete), and only an
+    unquoted | ; or & splits (grep -F '|' and grep -E "a|b" do not). Each line
+    is read on its own, so a # comment ends at its line and the next line is
+    still a command."""
+    segments = []
+    for line in re.sub(r"\d?>&\d", " ", command).split("\n"):
+        # Non-POSIX mode keeps a quoted token's quotes, so an operator is told from a quoted one.
+        lexer = shlex.shlex(line, posix=False, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        words = []
+        for token in lexer:
+            if token and set(token) <= set(";&|"):
+                segments.append(words)
+                words = []
+            else:
+                words.extend(shlex.split(token) or [""])
+        segments.append(words)
+    return segments
 
 
 def is_stopped_wait(event: dict[str, Any]) -> bool:
