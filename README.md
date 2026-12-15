@@ -71,9 +71,10 @@ repeat on every SDK revision, agent, and model.
   with and without skills.
 
 **skill-uplift and SkillEvaluator.** [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator)
-checks the skill itself and whether the agent follows it, broadly and mostly
-with a model; skill-uplift executes what the agent built and measures the
-difference the skill makes. They complement each other: skill-uplift runs
+checks the skill itself with mostly static, deterministic checks (security,
+quality, duplication) and checks whether an agent follows it with live
+evaluations that a model runs and grades. skill-uplift executes what the agent
+built and measures the difference the skill makes. They complement each other: skill-uplift runs
 SkillEvaluator's static checks before every run, and its findings become
 SkillEvaluator assertions. See
 [responsibilities](docs/design.md#responsibilities).
