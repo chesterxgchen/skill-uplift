@@ -102,7 +102,9 @@ def _python_heredoc_bodies(command: str) -> list[list[str]]:
     raw = str(command or "")
     cursor = 0
     while header := re.search(
-        r"<<\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1(?:\r?\n)",
+        # Anything after the delimiter on the header line (a redirection such as 2>&1, a
+        # pipe) is still this heredoc's header.
+        r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\r?\n",
         raw[cursor:],
     ):
         marker = header.group(2)
@@ -128,7 +130,10 @@ def _python_heredoc_lines(command: str) -> list[str]:
     """Return an unambiguous Python heredoc body."""
 
     bodies = _python_heredoc_bodies(command)
-    return bodies[0] if len(bodies) == 1 else []
+    # Every heredoc declaration counts, including several on one header line
+    # (python - <<'A' && python - <<'B'); a here-string (<<<) is not one.
+    declared = re.findall(r"(?<!<)<<(?!<)-?\s*['\"]?[A-Za-z_]", str(command or ""))
+    return bodies[0] if len(bodies) == 1 and len(declared) == 1 else []
 
 
 def _stdin_traceback_line(output: str) -> int | None:
