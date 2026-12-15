@@ -231,6 +231,8 @@ def trial_breakdown(record: Path) -> dict | None:
             "skill_text_tokens": _skill_text(actions),
             "missing_skill_files": _missing_skill_files(actions),
             "retry_classes": _retry_classes(actions),
+            "waits": _stopped_waits(actions),
+            "simulator_seconds": _simulator_seconds(actions),
             "retries": _retries(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
             "skill_text_cut": _skill_text_cut(actions),
@@ -358,6 +360,12 @@ def _loops(actions: list[dict]) -> list[dict]:
     return loops
 
 
+# A tool's own message about a path it was given ("cat: x: No such file or directory",
+# "ls: cannot access 'x'"), not file text that mentions FileNotFoundError.
+_MISSING_ARGUMENT = re.compile(r"^(<tool_use_error>)?[\w./-]+: .*(No such file or directory|cannot access|"
+                               r"cannot open)|^(<tool_use_error>)?File does not exist", re.M)
+
+
 def _retry_class(a: dict) -> str:
     """A counted retry's class. A failed read or search prints file text, so
     its output says what the files contain, not why the command failed:
@@ -365,7 +373,7 @@ def _retry_class(a: dict) -> str:
     if a["job"]:
         return "job rerun"
     if a.get("base_phase", a["phase"]) in ("read skills", "explore"):
-        return "missing file" if _ERROR_CLASSES[0][1].search(a["output"]) else "read or search failed"
+        return "missing file" if _MISSING_ARGUMENT.search(a["output"]) else "read or search failed"
     return error_class(a["output"])
 
 
@@ -393,6 +401,31 @@ def _retries(actions: list[dict]) -> list[dict]:
             out.append({"phase": a.get("base_phase", a["phase"]), "class": kind,
                         "command": " ".join(a["command"].split())[:200], "error": error})
     return out
+
+
+def _seconds(actions: list[dict], i: int) -> float:
+    """An action's wall time: until the next action starts."""
+    a = actions[i]
+    nxt = next((x["t"] for x in actions[i + 1:] if x["t"] is not None), None)
+    return max(0.0, nxt - a["t"]) if nxt is not None and a["t"] is not None else 0.0
+
+
+def _stopped_waits(actions: list[dict]) -> list[dict]:
+    """Waits the agent's tool cut off or refused (not failures): what they cost."""
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    return [{"command": " ".join(a["command"].split())[:160], "seconds": round(_seconds(actions, i), 1),
+             "tokens": sum(a["tokens"].values())}
+            for i, a in enumerate(actions)
+            if a["is_command"] and _logic.is_stopped_wait({"command": a["command"], "output": a["output"]})]
+
+
+def _simulator_seconds(actions: list[dict]) -> float:
+    """Time in job runs and in waits for them, first run and reruns alike."""
+    from skill_uplift.analysis.harness.sdks.nvflare import _logic
+
+    return round(sum(_seconds(actions, i) for i, a in enumerate(actions) if a["is_command"] and (
+        a["job"] or _logic._WAIT_COMMAND.search(a["command"]))), 1)
 
 
 def _missing_skill_files(actions: list[dict]) -> list[str]:
@@ -551,6 +584,9 @@ def analyze(run_dir: Path) -> dict | None:
             "skill_text_tokens": round(_mean([t["skill_text_tokens"] for t in ts])),
             "retry_classes": {c: round(_mean([t["retry_classes"].get(c, 0) for t in ts]), 2)
                               for c in sorted({c for t in ts for c in t["retry_classes"]})},
+            "simulator_seconds": round(_mean([t.get("simulator_seconds", 0) for t in ts]), 1),
+            "wait_stopped": {k: round(_mean([sum(w[k] for w in t.get("waits", [])) for t in ts]), 1)
+                             for k in ("seconds", "tokens")},
         }
         totals = {k: round(sum(arms[arm]["phases"][p][k] for p in PHASES), 2)
                   for k in ("seconds", "tokens", "commands", "retries")}
@@ -566,7 +602,7 @@ def analyze(run_dir: Path) -> dict | None:
                                         "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
             "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"],
-                              "retries": t.get("retries", [])}
+                              "retries": t.get("retries", []), "waits": t.get("waits", [])}
                              for t in ts]
                        for arm, ts in trials.items()}}
     data["why"] = explain(data)

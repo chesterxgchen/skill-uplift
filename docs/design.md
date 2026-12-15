@@ -508,8 +508,13 @@ saved no loadable global model scores 0 on the part, with the reason.
 An evaluator separates a rejected model from one it cannot measure, by exit
 code: 1 means it assessed the checkpoint and rejected it (the part scores 0);
 4 means the checkpoint is fine but cannot be scored here (for example, the
-AMES evaluator cannot encode the holdout when the job built its vocabulary
-in code and saved no `vocab.json`; a saved one is used). A model that cannot
+AMES evaluator cannot encode the holdout when the job's vocabulary is not the
+project's and is found neither as a saved `vocab.json` nor in the job's code).
+A vocabulary fixed in code, such as the shared alphabet a federated job uses at
+every site, is read by `vocab_from_code.py`: the job's modules run in their own
+container with no network and nothing of the evaluation mounted, and only the
+module-level `*VOCAB` dicts they define come back, as data files the evaluator
+checks like a saved `vocab.json`. No trial code runs while the model is scored. A model that cannot
 be measured is not a bad model, so it never scores 0. Model quality is still
 required, so the outcome and overall scores are n/a, with the cause as the
 reason; the passed gates alone never make a perfect score. Any other exit
