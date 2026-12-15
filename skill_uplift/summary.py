@@ -81,7 +81,28 @@ def tokens_worse(base, skills) -> bool:
 
 
 def score_worse(base, skills) -> bool:
-    return base is not None and skills is not None and base - skills > SCORE_NOISE
+    # A small tolerance: 1.00 - 0.95 is 0.050000000000000044 in floating point.
+    return base is not None and skills is not None and base - skills > SCORE_NOISE + 1e-9
+
+
+# Suggestions that are notes (a tradeoff or cost), not fixes; titles cover why.json files
+# written before the note field.
+NOTE_TITLES = {"validation adds commands", "skill text is a large share of tokens"}
+
+
+def is_note(fix: dict) -> bool:
+    return bool(fix.get("note")) or fix.get("title") in NOTE_TITLES
+
+
+def scanner_limit_only(skill: dict, area: str) -> bool:
+    """An incomplete gate that scanner limits alone explain: notes present, no unresolved
+    reference that may be a real missing file, and no incomplete check besides the scan."""
+    if not skill.get("scanner_notes"):
+        return False
+    if any(not r.get("false_positive") for r in skill.get("unresolved_references") or []):
+        return False
+    return (set(skill.get("incomplete") or []) <= {"skillspector"}
+            and set((skill.get(area) or {}).get("incomplete_checks") or []) <= {"Security Scan"})
 
 
 def _recorded(path: Path, key: str) -> str | None:
