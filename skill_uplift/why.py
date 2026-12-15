@@ -420,12 +420,29 @@ def _stopped_waits(actions: list[dict]) -> list[dict]:
             if a["is_command"] and _logic.is_stopped_wait({"command": a["command"], "output": a["output"]})]
 
 
+_JOB_NAMED = re.compile(r"\bjob\.py\b|\bnvflare\b|simulator|/nvflare/|\bfl_job\b")
+
+
 def _simulator_seconds(actions: list[dict]) -> float:
-    """Time in job runs and in waits for them, first run and reruns alike."""
+    """Time in job runs and in waits for them, first run and reruns alike. A wait
+    counts when it names the job, or while a job run is the latest work it can
+    be waiting on (after an install, say, it waits for the install)."""
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
-    return round(sum(_seconds(actions, i) for i, a in enumerate(actions) if a["is_command"] and (
-        a["job"] or _logic._wait_only(a["command"]))), 1)
+    total, after_job = 0.0, False
+    for i, a in enumerate(actions):
+        if not a["is_command"]:
+            continue
+        if a["job"]:
+            total += _seconds(actions, i)
+            after_job = True
+        elif _logic._wait_only(a["command"]):
+            # Tied to a simulator run: one came before it, or the wait names the job itself
+            # (a job started inside a longer command is not flagged as a job run).
+            total += _seconds(actions, i) if after_job or _JOB_NAMED.search(a["command"]) else 0.0
+        elif phase_of(a["command"], a["output"]) in ("install", "write"):
+            after_job = False  # new work started: a later wait is for it
+    return round(total, 1)
 
 
 def _missing_skill_files(actions: list[dict]) -> list[str]:
