@@ -36,6 +36,7 @@ import ast
 import io
 import json
 import re
+import shlex
 import tokenize
 from datetime import datetime
 from pathlib import Path
@@ -1176,7 +1177,8 @@ _WAIT_STOPPED = re.compile(r"timedOutAfterMs|Blocked: sleep|[Cc]ommand timed out
 # or a plain sleep. Nothing in it can run or change anything.
 _SLEEP = r"sleep\s+[\d.]+[smh]?"
 _WAIT_HEAD = re.compile(
-    r"^\s*(?:(?:until|while)\s+(?:!\s*)?(?:pgrep|pidof|kill\s+-0)\b[^;&|\n]*(?:\|\s*grep\b[^;&|\n]*)?"
+    r"^\s*(?:(?:until|while)\s+(?:!\s*)?(?:pgrep|pidof|kill\s+-0)\b(?:[^;&|\n]|\d?>&\d)*"
+    r"(?:\|\s*grep\b(?:[^;&|\n]|\d?>&\d)*)?"
     rf"\s*;\s*do\s+{_SLEEP}\s*;?\s*done\b|{_SLEEP})"
 )
 # Read-only commands an agent checks a job's status with after a wait, and the
@@ -1203,7 +1205,11 @@ def _wait_only(command: str) -> bool:
     if _FILE_REDIRECT.search(command):
         return False  # output written to a file
     for seg in re.split(r"&&|\|\||;|\||\n", rest):
-        words = [w for w in seg.split() if not re.match(r"^(\d?>|<|/dev/null$)", w)]
+        try:
+            tokens = shlex.split(seg)  # as the shell sees them: find . "-delete" is find . -delete
+        except ValueError:
+            return False
+        words = [w for w in tokens if not re.match(r"^(\d?>|<|/dev/null$)", w)]
         if words and (words[0] not in _STATUS_READERS or any(_WRITING_ARGS.match(w) for w in words)):
             return False
     return True

@@ -569,6 +569,10 @@ def test_a_wait_followed_by_real_work_is_not_a_stopped_wait():
     assert not is_stopped_wait({"command": "sleep 1; tail run.log 2> errors.log", "output": out})
     assert not is_stopped_wait({"command": "until ! pgrep -f job.py > pids.txt; do sleep 1; done", "output": out})
     assert is_stopped_wait({"command": "sleep 1; tail run.log 2>&1; grep -c x run.log 2>/dev/null", "output": out})
+    # Shell tokens as the shell sees them: quotes stripped, 2>&1 in a loop condition.
+    assert not is_stopped_wait({"command": 'sleep 1; find . "-delete"', "output": out})
+    assert is_stopped_wait({"command": 'until ! pgrep -f "python job.py" >/dev/null 2>&1; do sleep 3; done',
+                            "output": out})
 
 
 def test_a_permission_error_is_not_a_missing_file():
@@ -595,3 +599,21 @@ def test_why_json_trial_rows_carry_the_simulator_total(tmp_path, monkeypatch):
     data = why.analyze(tmp_path)
     assert data["trials"]["with_skills"][0]["simulator_seconds"] == 40
     assert data["arms"]["without_skills"]["simulator_seconds"] == 100
+
+
+def test_a_wait_after_an_install_is_not_simulator_time():
+    from skill_uplift.why import _simulator_seconds
+
+    def act(t, command, job=False):
+        return {"t": t, "command": command, "output": "", "is_command": True, "job": job,
+                "tokens": {"new": 0, "cached": 0, "output": 0}}
+
+    install = [act(0, "pip install -r requirements.txt > pip-install.log 2>&1 &"),
+               act(1, "sleep 30; tail -n 20 pip-install.log"), act(31, "ls")]
+    assert _simulator_seconds(install) == 0.0
+    job = [act(0, "python job.py &", job=True), act(2, "sleep 30; tail -n 20 run.log"), act(32, "ls")]
+    assert _simulator_seconds(job) == 32.0
+    # A job started inside a longer command: the wait names it.
+    named = [act(0, "cat > client.py <<'EOF'\nx\nEOF\nnohup python job.py > run.log 2>&1 &"),
+             act(1, 'until ! pgrep -f "python job.py" >/dev/null; do sleep 3; done'), act(601, "ls")]
+    assert _simulator_seconds(named) == 600.0
