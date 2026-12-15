@@ -18,7 +18,9 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from skill_uplift.adapters.bench import _unlinked_path
@@ -37,6 +39,12 @@ TIMEOUT_SECONDS = 900
 # Docker's 125-127, a crash) = n/a with the cause.
 REJECTED = 1
 NOT_MEASURABLE = 4
+# Evaluators whose models need the job's vocabulary: when the job fixed it in
+# code and saved none, it is read from that code (vocab_from_code.py).
+VOCAB_FROM_CODE = {"ames"}
+VOCAB_TIMEOUT_SECONDS = 120
+CLEANUP_TIMEOUT_SECONDS = 30
+MAX_SOURCE_BYTES = 1_000_000
 
 
 def score_against(measured: dict, reference: dict | None) -> dict:
@@ -97,6 +105,69 @@ def _copy_vocab(trial_dir: Path, rel, dst_dir: Path) -> None:
         src.unlink()
 
 
+def _python_files(root: Path) -> list[Path]:
+    """The .py files in root and its direct subfolders, as relative paths,
+    reaching none through a link (a linked file or folder is skipped)."""
+    if root.is_symlink() or not root.is_dir():
+        return []
+    out = []
+    for entry in sorted(root.iterdir()):
+        if entry.is_symlink():
+            continue
+        if entry.is_dir():
+            out += [Path(entry.name) / f.name for f in sorted(entry.iterdir())
+                    if f.suffix == ".py" and not f.is_symlink() and f.is_file()
+                    and f.stat().st_size <= MAX_SOURCE_BYTES]
+        elif entry.suffix == ".py" and entry.is_file() and entry.stat().st_size <= MAX_SOURCE_BYTES:
+            out.append(Path(entry.name))
+    return out
+
+
+def _vocab_from_code(trial_dir: Path, task_dir: Path, image: str, dst_dir: Path) -> None:
+    """Write the vocabularies the job's code defines into dst_dir as vocab_code_N.json.
+
+    The job's source runs in its own container (no network, nothing of the
+    evaluation mounted) that prints only data; the evaluator later reads the
+    files as it reads a saved vocab.json, so no trial code runs while it scores."""
+    source = _unlinked_path(trial_dir, "verifier/evidence/workspace/source")
+    if source is None or not source.is_dir():
+        return
+    with tempfile.TemporaryDirectory(prefix="skill-uplift-source-") as src:
+        # The evidence keeps only the files the trial wrote; the job imports the
+        # rest (train.py's tokens) from the project, so the project goes first.
+        project = _unlinked_path(task_dir, "environment/source")
+        for root in (project, source):
+            for rel in _python_files(root) if root is not None else []:
+                (Path(src) / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / rel, Path(src) / rel, follow_symlinks=False)
+        extractor = Path(__file__).with_name("vocab_from_code.py")
+        name = f"skill-uplift-vocab-{uuid.uuid4().hex[:12]}"
+        command = ["docker", "run", "--rm", "--name", name, "--network", "none",
+                   "-v", f"{extractor.resolve()}:/extract/vocab_from_code.py:ro",
+                   "-v", f"{Path(src).resolve()}:/src:ro",
+                   image, "python", "/extract/vocab_from_code.py", "/src"]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=VOCAB_TIMEOUT_SECONDS)
+            found = json.loads((done.stdout.strip().splitlines() or ["[]"])[-1])
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            return
+        finally:
+            # A timeout kills only the docker client: stop the container running the trial's code.
+            try:
+                gone = subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True,
+                                      timeout=CLEANUP_TIMEOUT_SECONDS)
+                # --rm may already have removed it; anything else is a failed cleanup.
+                if gone.returncode != 0 and "No such container" not in (gone.stderr or ""):
+                    print(f"warning: could not remove extractor container {name}: "
+                          f"{(gone.stderr or '').strip()[:200] or f'exit {gone.returncode}'}", file=sys.stderr)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                print(f"warning: could not remove extractor container {name}: {type(exc).__name__}",
+                      file=sys.stderr)
+    for n, vocab in enumerate(found if isinstance(found, list) else []):
+        if isinstance(vocab, dict) and all(isinstance(k, str) and type(v) is int for k, v in vocab.items()):
+            (dst_dir / f"vocab_code_{n}.json").write_text(json.dumps(vocab))
+
+
 def declared_evaluator(task_dir: Path) -> str | None:
     """The task's model-quality evaluation, from the run's own task folder."""
     try:
@@ -138,6 +209,8 @@ def evaluate_run(run_dir: Path) -> Path:
                     reason = f"evaluation image could not be built: {exc}"
                     results = {x.trial: {"score": None, "reason": reason} for x in load_run(run_dir)}
                     break
+            if evaluator in VOCAB_FROM_CODE and not any(Path(tmp).glob("vocab*.json")):
+                _vocab_from_code(t.trial_dir, task_dir, image, Path(tmp))
             command = [
                 "docker", "run", "--rm",
                 *([] if evaluator in NEEDS_NETWORK else ["--network", "none"]),

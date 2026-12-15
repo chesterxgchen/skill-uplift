@@ -36,6 +36,7 @@ import ast
 import io
 import json
 import re
+import shlex
 import tokenize
 from datetime import datetime
 from pathlib import Path
@@ -1170,6 +1171,57 @@ def _expected_unset_simulator_workspace_probe(event: dict[str, Any]) -> bool:
     )
 
 
+# The agent's tool stopped it (Claude Code: 10-minute limit, or a refused long sleep).
+_WAIT_STOPPED = re.compile(r"timedOutAfterMs|Blocked: sleep|[Cc]ommand timed out")
+# A wait for a background job: a loop polling a process whose body only sleeps,
+# or a plain sleep. Nothing in it can run or change anything.
+_SLEEP = r"sleep\s+[\d.]+[smh]?"
+_WAIT_HEAD = re.compile(
+    r"^\s*(?:(?:until|while)\s+(?:!\s*)?(?:pgrep|pidof|kill\s+-0)\b(?:[^;&|\n]|\d?>&\d)*"
+    r"(?:\|\s*grep\b(?:[^;&|\n]|\d?>&\d)*)?"
+    rf"\s*;\s*do\s+{_SLEEP}\s*;?\s*done\b|{_SLEEP})"
+)
+# Read-only commands an agent checks a job's status with after a wait, and the
+# arguments that would make one of them write.
+_STATUS_READERS = {"tail", "cat", "head", "grep", "egrep", "rg", "wc", "ls", "echo", "stat", "du",
+                   "pgrep", "ps", "test", "true", "date", "cut", "find"}
+_WRITING_ARGS = re.compile(r"^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$")
+
+
+_SHELL_SUBSTITUTION = re.compile(r"\$\(|`|<\(|>\(")
+# Any redirect of output except to /dev/null or to another stream (2>&1).
+_FILE_REDIRECT = re.compile(r"\d*>>?\s*(?!/dev/null\b|&\d)\S")
+
+
+def _wait_only(command: str) -> bool:
+    """A wait, alone or followed only by read-only status checks; anything else
+    (python job.py, find -delete, a redirect into a file) is real work."""
+    if _SHELL_SUBSTITUTION.search(command):
+        return False  # $(...), `...`, <(...) can run anything
+    head = _WAIT_HEAD.match(command)
+    if not head:
+        return False
+    rest = command[head.end():]
+    if _FILE_REDIRECT.search(command):
+        return False  # output written to a file
+    for seg in re.split(r"&&|\|\||;|\||\n", rest):
+        try:
+            tokens = shlex.split(seg)  # as the shell sees them: find . "-delete" is find . -delete
+        except ValueError:
+            return False
+        words = [w for w in tokens if not re.match(r"^(\d?>|<|/dev/null$)", w)]
+        if words and (words[0] not in _STATUS_READERS or any(_WRITING_ARGS.match(w) for w in words)):
+            return False
+    return True
+
+
+def is_stopped_wait(event: dict[str, Any]) -> bool:
+    """A wait the agent's tool cut off or refused: the job it waits on is not
+    affected, so this is waiting, not a failed command."""
+    return bool(_wait_only(str(event.get("command") or ""))
+                and _WAIT_STOPPED.search(str(event.get("output") or "")))
+
+
 def _selected_command_failure_events(run: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply one selection policy to both failure rows and recovered summaries."""
 
@@ -1183,6 +1235,7 @@ def _selected_command_failure_events(run: dict[str, Any], events: list[dict[str,
         and int(event.get("index") or 0) not in expected_negative_tests
         and not _expected_repository_instruction_discovery_miss(event)
         and not _expected_unset_simulator_workspace_probe(event)
+        and not is_stopped_wait(event)
     ]
     material_events = [event for event in failed_events if is_material_failed_command(event)]
     return material_events or [

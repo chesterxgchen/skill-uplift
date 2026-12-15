@@ -511,3 +511,113 @@ def test_each_retry_records_its_command_and_error():
              "job_failed": False, "command": "python job.py", "output": "FINISHED:COMPLETED"}
     assert _retries([rerun]) == [{"phase": "run and validate", "class": "job rerun", "command": "python job.py",
                                   "error": ""}]
+
+
+def test_file_text_naming_a_missing_file_error_is_not_a_missing_file():
+    from skill_uplift.why import _retry_class
+
+    read = {"job": False, "base_phase": "explore", "phase": "recover",
+            "output": "    except (FileNotFoundError, OSError, ValueError):\n        pass"}
+    assert _retry_class(read) == "read or search failed"
+    assert _retry_class({**read, "output": "cat: README.md: No such file or directory"}) == "missing file"
+    assert _retry_class({**read, "output": "ls: cannot access '/mnt/data': No such file or directory"}) == "missing file"
+
+
+def test_a_wait_the_agents_tool_stopped_is_not_a_failed_command():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import is_stopped_wait
+
+    timed_out = {"command": 'until ! pgrep -f "python job.py" >/dev/null; do sleep 3; done; tail -15 run.log',
+                 "output": '[metadata] {"timedOutAfterMs": 600000}'}
+    blocked = {"command": "sleep 100; tail -5 /tmp/run.log",
+               "output": "<tool_use_error>Blocked: sleep 100 followed by: tail -5 /tmp/run.log."}
+    assert is_stopped_wait(timed_out) and is_stopped_wait(blocked)
+    assert not is_stopped_wait({**timed_out, "output": "Traceback ... KeyError"})
+    assert not is_stopped_wait({"command": "python job.py", "output": "Command timed out"})
+
+
+def test_stopped_waits_and_simulator_time_are_recorded():
+    from skill_uplift.why import _simulator_seconds, _stopped_waits
+
+    def act(t, command, output="", job=False):
+        return {"t": t, "command": command, "output": output, "is_command": True, "job": job,
+                "tokens": {"new": 10, "cached": 90, "output": 0}}
+
+    actions = [act(0, "python job.py &", job=True),
+               act(5, "until ! pgrep -f job.py; do sleep 3; done", '{"timedOutAfterMs": 600000}'),
+               act(605, "until ! pgrep -f job.py; do sleep 3; done"),
+               act(700, "cat result.json")]
+    assert _stopped_waits(actions) == [{"command": "until ! pgrep -f job.py; do sleep 3; done",
+                                        "seconds": 600.0, "tokens": 100}]
+    assert _simulator_seconds(actions) == 700.0
+
+
+def test_a_wait_followed_by_real_work_is_not_a_stopped_wait():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import is_stopped_wait
+
+    out = '[metadata] {"timedOutAfterMs": 600000}'
+    assert not is_stopped_wait({"command": "sleep 5; python job.py", "output": out})
+    assert not is_stopped_wait({"command": "sleep 2 && cd x && python job.py", "output": out})
+    assert is_stopped_wait({"command": "while pgrep -f job.py; do sleep 5; done; grep -c epoch run.log",
+                            "output": out})
+    # A loop body that does work, or a status command that writes, is not a wait.
+    assert not is_stopped_wait({"command": "while pgrep -f worker.py; do python job.py; sleep 1; done",
+                                "output": out})
+    assert not is_stopped_wait({"command": "sleep 1; find . -name output.tmp -delete", "output": out})
+    assert not is_stopped_wait({"command": "sleep 3; tail run.log > copy.log", "output": out})
+    assert not is_stopped_wait({"command": 'sleep 1; echo "$(python job.py)"', "output": out})
+    assert not is_stopped_wait({"command": "sleep 1; echo `python job.py`", "output": out})
+    assert not is_stopped_wait({"command": "sleep 1; tail run.log 2> errors.log", "output": out})
+    assert not is_stopped_wait({"command": "until ! pgrep -f job.py > pids.txt; do sleep 1; done", "output": out})
+    assert is_stopped_wait({"command": "sleep 1; tail run.log 2>&1; grep -c x run.log 2>/dev/null", "output": out})
+    # Shell tokens as the shell sees them: quotes stripped, 2>&1 in a loop condition.
+    assert not is_stopped_wait({"command": 'sleep 1; find . "-delete"', "output": out})
+    assert is_stopped_wait({"command": 'until ! pgrep -f "python job.py" >/dev/null 2>&1; do sleep 3; done',
+                            "output": out})
+
+
+def test_a_permission_error_is_not_a_missing_file():
+    from skill_uplift.why import _retry_class
+
+    read = {"job": False, "base_phase": "explore", "phase": "recover",
+            "output": "head: cannot open 'sample.py' for reading: Permission denied"}
+    assert _retry_class(read) == "read or search failed"
+
+
+def test_why_json_trial_rows_carry_the_simulator_total(tmp_path, monkeypatch):
+    from skill_uplift import why
+
+    def breakdown(seconds):
+        return {"phases": {p: {"seconds": 0, "tokens": 0, "commands": 0, "retries": 0} for p in why.PHASES},
+                "loops": [], "carry_tokens": 0, "skill_text_tokens": 0, "missing_skill_files": [],
+                "retry_classes": {}, "retries": [], "waits": [], "simulator_seconds": seconds,
+                "skill_reads": 0, "skill_text_cut": [], "skills_opened": []}
+
+    monkeypatch.setattr(why, "_records", lambda run_dir: {"without_skills": [("b1", 100)], "with_skills": [("s1", 40)]})
+    monkeypatch.setattr(why, "trial_breakdown", lambda record: breakdown(record))
+    monkeypatch.setattr(why, "_measured", lambda run_dir: {})
+    monkeypatch.setattr(why, "suggest", lambda data, run_dir: [])
+    data = why.analyze(tmp_path)
+    assert data["trials"]["with_skills"][0]["simulator_seconds"] == 40
+    assert data["arms"]["without_skills"]["simulator_seconds"] == 100
+
+
+def test_a_wait_after_an_install_is_not_simulator_time():
+    from skill_uplift.why import _simulator_seconds
+
+    def act(t, command, job=False):
+        return {"t": t, "command": command, "output": "", "is_command": True, "job": job,
+                "tokens": {"new": 0, "cached": 0, "output": 0}}
+
+    install = [act(0, "pip install -r requirements.txt > pip-install.log 2>&1 &"),
+               act(1, "sleep 30; tail -n 20 pip-install.log"), act(31, "ls")]
+    assert _simulator_seconds(install) == 0.0
+    job = [act(0, "python job.py &", job=True), act(2, "sleep 30; tail -n 20 run.log"), act(32, "ls")]
+    assert _simulator_seconds(job) == 32.0
+    # A job started inside a longer command: the wait names it.
+    named = [act(0, "cat > client.py <<'EOF'\nx\nEOF\nnohup python job.py > run.log 2>&1 &"),
+             act(1, 'until ! pgrep -f "python job.py" >/dev/null; do sleep 3; done'), act(601, "ls")]
+    assert _simulator_seconds(named) == 600.0
+    # nvflare in an install log's name is not the job.
+    nvflare_log = [act(0, "pip install nvflare > nvflare-install.log 2>&1 &"),
+                   act(1, "sleep 30; tail -n 20 nvflare-install.log"), act(31, "ls")]
+    assert _simulator_seconds(nvflare_log) == 0.0

@@ -268,8 +268,9 @@ statistics results"). See
   many when some were not, e.g. `0.98 (2 of 3 measured)`; they are n/a only
   when no trial was measured. A trial without a valid verifier score (an agent
   timeout, for example) scores 0 and stays in the average. A trial whose model
-  the evaluator cannot measure (for example a vocabulary built in code but never
-  saved as `vocab.json`) is n/a itself, with the reason, never 0.
+  the evaluator cannot measure (for example a vocabulary whose mapping is neither
+  saved as `vocab.json` nor a module-level `*VOCAB` dict in the job's code) is
+  n/a itself, with the reason, never 0.
 - **Code quality** in the overall score comes from deterministic metrics (lines,
   branching complexity, custom framework subclasses) unless a blind judge review
   is recorded. The judge decides only this part (weight 0.06): checks, the
