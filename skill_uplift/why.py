@@ -253,8 +253,9 @@ _TRUNCATED = re.compile(r"(\d[\d,]*) (tokens|characters|chars|lines) truncated")
 _SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md)")
 
 
-# A whole-file print: cat with its output neither piped on (head, sed) nor redirected.
-_CAT = re.compile(r"(?:^|[;&]\s*)cat\s+([^;&|<>\n]+)(?=$|[;&\n])")
+# A whole-file print the output can be attributed to: the command is only cat of
+# files (chained with &&), nothing conditional, piped on, redirected or added.
+_CAT_ONLY = re.compile(r"^cat\s+[^;&|<>`$()\n]+(?:\s*&&\s*cat\s+[^;&|<>`$()\n]+)*$")
 
 
 def _full_reads(a: dict) -> set[str]:
@@ -264,7 +265,8 @@ def _full_reads(a: dict) -> set[str]:
     if (not a["is_command"] or a["failed"] or a.get("status_failed") or not a["output"].strip()
             or _TRUNCATED.search(a["output"])):
         return set()
-    return {f for args in _CAT.findall(a["command"]) for f in _SKILL_DOC.findall(args)}
+    command = a["command"].strip()
+    return set(_SKILL_DOC.findall(command)) if _CAT_ONLY.match(command) else set()
 
 
 def _skill_text_cut(actions: list[dict]) -> list[dict]:
@@ -343,17 +345,51 @@ def _mark_retries(actions: list[dict]) -> None:
             a["phase"] = "recover"
 
 
-_LOG_TARGET = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*([^\s;&|<>]+)")
+_LOG_READERS = {"cat", "tail", "head", "less", "grep", "rg", "sed"}
+
+
+def _words(command: str) -> list[str] | None:
+    import shlex
+
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
+def _log_targets(command: str) -> set[str] | None:
+    """Files the command's output went to (> path, >> path, tee path); None if unparsable."""
+    words = _words(command)
+    if words is None:
+        return None
+    out = set()
+    for i, w in enumerate(words):
+        if w in (">", ">>", "1>", "1>>") and i + 1 < len(words):
+            out.add(words[i + 1])
+        elif re.fullmatch(r"1?>>?[^&>].*", w):
+            out.add(re.sub(r"^1?>>?", "", w))
+        elif w == "tee":
+            out.update(x for x in words[i + 1:i + 3] if not x.startswith("-"))
+    return {p for p in out if p != "/dev/null"}
 
 
 def _log_evidence(failed: dict, later: list[dict]) -> list[str]:
-    """What later commands printed that can explain a failure: only commands whose
-    recorded result succeeded and, when the failed command wrote to a log, that read it."""
+    """What later commands printed that can explain a failure: commands whose recorded
+    result succeeded. When the failed command wrote to a log, only a single read of that
+    exact path counts; anything less certain gives no evidence (the error stays its own)."""
     ok = [x for x in later if x["is_command"] and not (x["failed"] or x.get("status_failed") or x["job_failed"])]
-    logs = {p.rsplit("/", 1)[-1] for p in _LOG_TARGET.findall(failed["command"]) if p not in ("&1", "/dev/null")}
-    if logs:
-        ok = [x for x in ok if any(name in x["command"] for name in logs)]
-    return [x["output"] for x in ok]
+    logs = _log_targets(failed["command"])
+    if logs is None:
+        return []
+    if not logs:
+        return [x["output"] for x in ok]
+    out = []
+    for x in ok:
+        words = _words(x["command"])
+        if words and words[0] in _LOG_READERS and not set("|;&<>") & set(x["command"]) \
+                and any(w in logs for w in words[1:]):
+            out.append(x["output"])
+    return out
 
 
 _LOOP_PHASES = {"run and validate", "write", "install"}

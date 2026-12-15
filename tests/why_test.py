@@ -509,6 +509,7 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
                     {**whole, "command": f"cat {path}", "failed": True},
                     {**whole, "command": f"cat {path}", "status_failed": True},
                     {**whole, "command": f"cat {path} > /tmp/skill.md && wc -l /tmp/skill.md"},
+                    {**whole, "command": f"test -f setup.complete && cat {path}; echo checked", "output": "checked"},
                     {**whole, "command": f"cat {path}", "output": ""},
                     {"is_command": False, "command": "Read", "output": "", "failed": False,
                      "skill_text": path, "phase": "read skills"}):
@@ -742,3 +743,18 @@ def test_attention_skips_notes_and_scanner_limits_only():
     assert scanner_limit_only({**gate, "unresolved_references": capped, "real_missing_references": 0}, "security")
     # ... and an older, capped result without it is not assumed clean.
     assert not scanner_limit_only({**gate, "unresolved_references": capped}, "security")
+
+
+def test_job_log_evidence_needs_the_exact_path():
+    from skill_uplift.why import _log_evidence
+
+    def act(command, output):
+        return {"command": command, "output": output, "is_command": True, "failed": False, "job_failed": False}
+
+    job = act("python job.py > current/simulation.log 2>&1", "")
+    old = act("tail old/simulation.log", "ValueError: old run")
+    cur = act("tail -n 50 current/simulation.log", "RuntimeError: CUDA out of memory")
+    assert _log_evidence(job, [old, cur]) == ["RuntimeError: CUDA out of memory"]
+    assert _log_evidence(job, [old]) == []  # ambiguous: no evidence rather than the wrong log
+    quoted = act('python job.py > "/tmp/run dir/sim.log" 2>&1', "")
+    assert _log_evidence(quoted, [act('tail "/tmp/run dir/sim.log"', "KeyError: x")]) == ["KeyError: x"]
