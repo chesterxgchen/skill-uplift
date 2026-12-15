@@ -617,3 +617,7 @@ def test_a_wait_after_an_install_is_not_simulator_time():
     named = [act(0, "cat > client.py <<'EOF'\nx\nEOF\nnohup python job.py > run.log 2>&1 &"),
              act(1, 'until ! pgrep -f "python job.py" >/dev/null; do sleep 3; done'), act(601, "ls")]
     assert _simulator_seconds(named) == 600.0
+    # nvflare in an install log's name is not the job.
+    nvflare_log = [act(0, "pip install nvflare > nvflare-install.log 2>&1 &"),
+                   act(1, "sleep 30; tail -n 20 nvflare-install.log"), act(31, "ls")]
+    assert _simulator_seconds(nvflare_log) == 0.0
