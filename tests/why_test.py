@@ -669,3 +669,21 @@ def test_wait_checks_split_words_as_bash_does():
     assert is_stopped_wait({"command": "sleep 1; grep -e'global valid' run.log", "output": out})
     assert _shell_segments("""grep -e'a b' x | head; find . "-ex"ec""") == [
         ["grep", "-ea b", "x"], ["head"], ["find", ".", "-exec"]]
+
+
+def test_loop_command_drops_env_settings_before_the_cut():
+    from skill_uplift.why import _short
+
+    cmd = "PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 A='x y' python /workspace/source/job.py --n 2"
+    assert _short(cmd, 160) == "python /workspace/source/job.py --n 2"
+    assert _short("env TOKENIZERS_PARALLELISM=false python job.py", 20) == "python job.py"
+    assert _short("python job.py X=1", 160) == "python job.py X=1"
+
+
+def test_failed_job_error_comes_from_the_log_read_next():
+    from skill_uplift.why import _last_error_line
+
+    out = "Running job...\nsee simulation.log"
+    log = "INFO start\nRuntimeError: CUDA out of memory\nINFO stop"
+    assert "RuntimeError: CUDA out of memory" in _last_error_line(out, [log])
+    assert _last_error_line("Traceback\nValueError: bad", [log]) == "ValueError: bad"
