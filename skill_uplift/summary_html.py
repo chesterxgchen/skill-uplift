@@ -617,6 +617,7 @@ def _attention_html(pairs: list[tuple[str, str]]) -> str:
 def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str, str]]:
     """(group, item) pairs: score and cost flags, suggested fixes by where they go, skill gates."""
     from skill_uplift import skill_gates
+    from skill_uplift.summary import score_worse, tokens_worse
 
     items = []
     grouped: dict[tuple, list] = {}  # the same suggested fix in several tasks: one item
@@ -630,15 +631,15 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
         data = t.get("why") or {}
         fixes = data.get("suggestions") or []
         why_line = _e(skill_uplift_why_line(data))
-        if b["tokens"] and k["tokens"] and k["tokens"] > b["tokens"]:
+        if tokens_worse(b["tokens"], k["tokens"]):
             items.append((SCORES, _item(
                 f"<b>{name}</b>: skills used more tokens than baseline "
                 f"({_e(_fmt(k['tokens'], 'int'))} vs {_e(_fmt(b['tokens'], 'int'))})"
                 + (f"; {why_line}" if why_line else ""), "", links)))
-        if k["overall"] is not None and b["overall"] is not None and k["overall"] < b["overall"]:
+        if score_worse(b["overall"], k["overall"]):
             items.append((SCORES, _item(f"<b>{name}</b>: skills scored below baseline overall ({k['overall']:.2f} vs {b['overall']:.2f})",
                                "", links)))
-        if k["outcome"] is not None and b["outcome"] is not None and k["outcome"] < b["outcome"]:
+        if score_worse(b["outcome"], k["outcome"]):
             items.append((SCORES, _item(f"<b>{name}</b>: skills outcome below baseline ({k['outcome']:.2f} vs {b['outcome']:.2f})",
                                "", links)))
         for arm, label in (("baseline", "baseline"), ("with_skills", "skills")):
@@ -656,6 +657,8 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
                                        "", links)))
         # Failed checks and failures are Issues (listed first, across tasks).
         for fix in fixes:
+            if fix.get("note"):
+                continue  # a tradeoff or cost note, not a fix: shown in the task's report
             if fix["target"] == "skill" and "SkillEvaluator" in " ".join(fix.get("evidence") or []):
                 continue  # gate findings are listed once, under the skill below
             grouped.setdefault((fix["target"], fix["title"]), []).append((name, fix, links))
@@ -682,6 +685,8 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
             fix = _e(skill_gates.short_suggestion(top["suggestion"])) if top and top.get("suggestion") else ""
             for area_name in ("security", "quality"):
                 state = skill_gates.area_status(skill, area_name)
+                if state == "incomplete" and skill.get("scanner_notes"):
+                    continue  # a scanner limit, not a skill problem: shown on the gate card
                 if state != "passed":
                     checks = (skill.get(area_name) or {}).get("failed_checks") or []
                     detail = f" ({_e(', '.join(checks))})" if checks else ""

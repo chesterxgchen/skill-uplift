@@ -255,13 +255,19 @@ def _skill_text_cut(actions: list[dict]) -> list[dict]:
     """Skill reads whose output the agent's tool cut: the files read and how
     much was cut. The agent did not see that part of the skills."""
     out = []
-    for a in actions:
+    for i, a in enumerate(actions):
         if not a["is_command"] or a.get("base_phase", a["phase"]) != "read skills":
             continue
         cuts = _TRUNCATED.findall(a["output"])
         if cuts:
-            out.append({"files": sorted(set(_SKILL_DOC.findall(a["command"]))),
-                        "cut": ", ".join(f"{n} {unit}" for n, unit in cuts)})
+            files = sorted(set(_SKILL_DOC.findall(a["command"])))
+            # Recovered: every cut file was read again later, whole (no cut in that read). A read
+            # naming no file (a loop or glob over skills) is recovered by a later whole SKILL.md read.
+            later = set().union(*[set(_SKILL_DOC.findall(b["command"])) for b in actions[i + 1:]
+                                  if b["is_command"] and not _TRUNCATED.search(b["output"])])
+            recovered = all(f in later for f in files) if files else any(f.endswith("/SKILL.md") for f in later)
+            out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
+                        "recovered": recovered})
     return out
 
 
@@ -749,7 +755,7 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
     d_run = s["phases"]["run and validate"]["commands"] - b["phases"]["run and validate"]["commands"]
     worse = {x["measure"] for x in data.get("why") or []}
     if d_run >= 5 and "commands" in worse:
-        out.append({"target": "skill", "title": "validation adds commands",
+        out.append({"target": "skill", "title": "validation adds commands", "note": True,
                     "action": "Consider one combined validation step in the skill (a tradeoff, not a defect).",
                     "text": f"Run and validate adds {d_run:.1f} commands per trial with skills; if the skill asks "
                             "for several separate checks, one combined check would cut commands (a tradeoff, not "
@@ -760,7 +766,7 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
     skill_tokens = s.get("skill_text_tokens", 0) + s["carry_tokens"]
     skill_share = skill_tokens / total_s
     if skill_share >= 0.25 and "tokens" in worse:
-        out.append({"target": "skill", "title": "skill text is a large share of tokens",
+        out.append({"target": "skill", "title": "skill text is a large share of tokens", "note": True,
                     "action": "Shorten SKILL.md and move details to references read on demand.",
                     "text": f"The skill text read, and sent again with later turns, is about {skill_share:.0%} of "
                             "with-skills tokens (estimated); shorter SKILL.md files, with details in references "
