@@ -182,7 +182,7 @@ def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_pat
     arm = {"trials": 1, "pass": "1/1", "pass_rate": 1.0, "seconds": 10, "tokens": 100, "cost": None,
            "code_quality": None, "layout": None, "failures": 0, "outcome": 1.0, "skill_quality": None,
            "overall": None, "commands": None, "retries": None, "source_modified": 0}
-    fix = {"target": "skill", "title": "validation adds commands", "text": "Run and validate adds 9.0 commands.",
+    fix = {"target": "skill", "title": "skills did not shorten exploration", "text": "Run and validate adds 9.0 commands.",
            "action": "Consider one combined validation step.", "evidence": []}
     lone = {"target": "skill", "title": "a skill points at a file it does not ship", "text": "x is missing.",
             "action": "Add `x` to the skill.", "evidence": []}
@@ -196,7 +196,7 @@ def test_needs_attention_items_carry_the_fix_and_links_and_merge_repeats(tmp_pat
                 "why": {"why": [], "suggestions": fixes}}
 
     page = render_html([task("a", [fix, lone]), task("b", [fix])], tmp_path)
-    assert "<b>2 tasks</b> [skill]: validation adds commands (a, b)" in page  # one item for a repeated fix
+    assert "<b>2 tasks</b> [skill]: skills did not shorten exploration (a, b)" in page  # one item for a repeated fix
     assert '<span class="fix"><b>Fix</b> Consider one combined validation step.</span>' in page
     assert '<b>a</b> [skill]: a skill points at a file it does not ship' in page
     assert '<a href="a/report.md">report.md (Why)</a>' in page
@@ -485,7 +485,7 @@ def test_reading_install_help_is_not_an_install():
 def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     from skill_uplift.why import _skill_text_cut
 
-    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills",
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
            "command": "cat /root/.agents/skills/nvflare-shared/references/conversion-common.md "
                       "/root/.agents/skills/nvflare-shared/references/dependency-install.md",
            "output": "# Common Conversion Rules\nobey: code…689 tokens truncated… product-owned"}
@@ -502,6 +502,12 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     chosen = {**whole, "command": "cat /root/.agents/skills/nvflare-shared/SKILL.md"}
     assert _skill_text_cut([survey, chosen])[0]["recovered"] is True
     assert _skill_text_cut([survey, run])[0]["recovered"] is False
+    # Only a successful whole read recovers: not a listing, a head, or a failed cat.
+    path = "/root/.agents/skills/nvflare-shared/SKILL.md"
+    for partial in ({**whole, "command": f"ls -l {path}"}, {**whole, "command": f"head -n 3 {path}"},
+                    {**whole, "command": f"cat {path} | head -n 3"},
+                    {**whole, "command": f"cat {path}", "failed": True}):
+        assert _skill_text_cut([survey, partial])[0]["recovered"] is False, partial["command"]
 
 
 def test_attention_lists_only_items_that_need_a_fix():
@@ -687,3 +693,36 @@ def test_failed_job_error_comes_from_the_log_read_next():
     log = "INFO start\nRuntimeError: CUDA out of memory\nINFO stop"
     assert "RuntimeError: CUDA out of memory" in _last_error_line(out, [log])
     assert _last_error_line("Traceback\nValueError: bad", [log]) == "ValueError: bad"
+
+
+def test_failed_log_lookup_is_not_the_jobs_error():
+    from skill_uplift.why import _loops
+
+    def act(command, output, failed=False, job=False):
+        return {"t": None, "command": command, "output": output, "is_command": True, "job": job,
+                "failed": failed, "job_failed": failed and job, "phase": "run and validate",
+                "tokens": {"new": 0, "cached": 0, "output": 0}}
+
+    actions = [act("python job.py > sim.log 2>&1", "", failed=True, job=True),
+               act("tail -20 /tmp/x/missing.log", "tail: cannot open '/tmp/x/missing.log': No such file or directory",
+                   failed=True),
+               act("tail -20 sim.log", "INFO start\nRuntimeError: CUDA out of memory"),
+               act("python job.py > sim.log 2>&1", "done", job=True)]
+    (loop,) = _loops(actions)
+    assert "CUDA out of memory" in loop["error"]
+
+
+def test_attention_skips_notes_and_scanner_limits_only():
+    from skill_uplift.summary import is_note, scanner_limit_only, score_worse
+
+    assert not score_worse(1.00, 0.95) and score_worse(1.00, 0.94)
+    assert is_note({"title": "validation adds commands"})  # older why.json, no note field
+    assert is_note({"title": "x", "note": True}) and not is_note({"title": "x"})
+    gate = {"scanner_notes": ["scanner output limit ..."], "incomplete": ["skillspector"],
+            "security": {"incomplete_checks": ["Security Scan"]},
+            "unresolved_references": [{"at": "SKILL.md:3", "false_positive": True}]}
+    assert scanner_limit_only(gate, "security")
+    missing = {**gate, "unresolved_references": [{"at": "SKILL.md:9", "false_positive": False}]}
+    assert not scanner_limit_only(missing, "security")
+    assert not scanner_limit_only({**gate, "security": {"incomplete_checks": ["Dependency Vulnerability Audit"]}},
+                                  "security")

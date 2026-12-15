@@ -617,7 +617,7 @@ def _attention_html(pairs: list[tuple[str, str]]) -> str:
 def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str, str]]:
     """(group, item) pairs: score and cost flags, suggested fixes by where they go, skill gates."""
     from skill_uplift import skill_gates
-    from skill_uplift.summary import score_worse, tokens_worse
+    from skill_uplift.summary import is_note, scanner_limit_only, score_worse, tokens_worse
 
     items = []
     grouped: dict[tuple, list] = {}  # the same suggested fix in several tasks: one item
@@ -657,7 +657,7 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
                                        "", links)))
         # Failed checks and failures are Issues (listed first, across tasks).
         for fix in fixes:
-            if fix.get("note"):
+            if is_note(fix):
                 continue  # a tradeoff or cost note, not a fix: shown in the task's report
             if fix["target"] == "skill" and "SkillEvaluator" in " ".join(fix.get("evidence") or []):
                 continue  # gate findings are listed once, under the skill below
@@ -685,7 +685,7 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
             fix = _e(skill_gates.short_suggestion(top["suggestion"])) if top and top.get("suggestion") else ""
             for area_name in ("security", "quality"):
                 state = skill_gates.area_status(skill, area_name)
-                if state == "incomplete" and skill.get("scanner_notes"):
+                if state == "incomplete" and scanner_limit_only(skill, area_name):
                     continue  # a scanner limit, not a skill problem: shown on the gate card
                 if state != "passed":
                     checks = (skill.get(area_name) or {}).get("failed_checks") or []

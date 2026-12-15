@@ -217,6 +217,7 @@ def trial_breakdown(record: Path) -> dict | None:
                 if phase is None and actions:
                     phase = actions[-1]["phase"]
                 act = {"t": stamp, "command": str(block.get("name") or ""), "output": "", "is_command": False,
+                       "partial": bool(tool_input.get("offset") or tool_input.get("limit")),
                        "job": False, "failed": str(block.get("id") or "") in errored, "job_failed": False,
                        "phase": phase or "other",
                        # A Read of skills/x/SKILL.md, or the Skill tool's skill name, for skills_opened.
@@ -251,6 +252,24 @@ _TRUNCATED = re.compile(r"(\d[\d,]*) (tokens|characters|chars|lines) truncated")
 _SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md)")
 
 
+# A whole-file print: cat with its output not piped into another command (head, sed).
+_CAT = re.compile(r"(?:^|[;&]\s*)cat\s+([^;&|\n]+)(?=$|[;&\n])")
+
+
+def _full_reads(a: dict) -> set[str]:
+    """Skill files this action read whole and successfully: a cat not piped on, or a
+    Read without offset or limit. A listing, head, sed range or failed read is not one."""
+    if a["failed"] or a.get("job_failed") or _TRUNCATED.search(a["output"]):
+        return set()
+    if not a["is_command"]:
+        name = a["command"].lower()
+        return set(_SKILL_DOC.findall(a.get("skill_text", ""))) if name in ("read", "view") and not a.get("partial") \
+            else set()
+    if not a["output"].strip():
+        return set()
+    return {f for args in _CAT.findall(a["command"]) for f in _SKILL_DOC.findall(args)}
+
+
 def _skill_text_cut(actions: list[dict]) -> list[dict]:
     """Skill reads whose output the agent's tool cut: the files read and how
     much was cut. The agent did not see that part of the skills."""
@@ -261,10 +280,9 @@ def _skill_text_cut(actions: list[dict]) -> list[dict]:
         cuts = _TRUNCATED.findall(a["output"])
         if cuts:
             files = sorted(set(_SKILL_DOC.findall(a["command"])))
-            # Recovered: every cut file was read again later, whole (no cut in that read). A read
+            # Recovered: every cut file was read again later, whole and successfully. A read
             # naming no file (a loop or glob over skills) is recovered by a later whole SKILL.md read.
-            later = set().union(*[set(_SKILL_DOC.findall(b["command"])) for b in actions[i + 1:]
-                                  if b["is_command"] and not _TRUNCATED.search(b["output"])])
+            later = set().union(set(), *[_full_reads(b) for b in actions[i + 1:]])
             recovered = all(f in later for f in files) if files else any(f.endswith("/SKILL.md") for f in later)
             out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
                         "recovered": recovered})
@@ -353,7 +371,10 @@ def _loops(actions: list[dict]) -> list[dict]:
         stop = actions[last + 1]["t"] if last + 1 < len(actions) else span[-1]["t"]
         loops.append({
             "trigger": error_class(a["output"]),
-            "error": _last_error_line(a["output"], [x["output"] for x in span[1:] if x["is_command"]]),
+            # Evidence only from later commands that succeeded: a failed lookup (a missing log)
+            # prints its own error, not the job's.
+            "error": _last_error_line(a["output"], [x["output"] for x in span[1:]
+                                                    if x["is_command"] and not (x["failed"] or x["job_failed"])]),
             "command": _short(a["command"], 160),
             "phase": a["base_phase"],
             "fixed": end is not None,
