@@ -125,9 +125,11 @@ different runner changes one module.
 
 Both can compare runs with and without a skill (SkillEvaluator's Tier-3
 reports lift and resource deltas). They differ in the evidence and the
-grader: SkillEvaluator grades the agent's transcript and outputs, broadly and
-mostly with a model; skill-uplift executes what the agent built in the
-container and decides with deterministic checks, on a few real projects.
+grader: SkillEvaluator's Tier-1 checks on the skill files are mostly static
+and deterministic, and its live evaluation (Tier-3) grades the agent's
+transcript and outputs with a model, across many cases; skill-uplift executes
+what the agent built in the container and decides with deterministic checks,
+on a few real projects.
 
 ```mermaid
 flowchart LR
