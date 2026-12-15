@@ -1170,6 +1170,19 @@ def _expected_unset_simulator_workspace_probe(event: dict[str, Any]) -> bool:
     )
 
 
+# A command that only waits for a background job: a poll loop or a sleep.
+_WAIT_COMMAND = re.compile(r"^\s*(until|while)\b.*\b(pgrep|pidof|kill\s+-0|ps)\b|^\s*sleep\s+\d", re.S)
+# The agent's tool stopped it (Claude Code: 10-minute limit, or a refused long sleep).
+_WAIT_STOPPED = re.compile(r"timedOutAfterMs|Blocked: sleep|[Cc]ommand timed out")
+
+
+def is_stopped_wait(event: dict[str, Any]) -> bool:
+    """A wait the agent's tool cut off or refused: the job it waits on is not
+    affected, so this is waiting, not a failed command."""
+    return bool(_WAIT_COMMAND.search(str(event.get("command") or ""))
+                and _WAIT_STOPPED.search(str(event.get("output") or "")))
+
+
 def _selected_command_failure_events(run: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply one selection policy to both failure rows and recovered summaries."""
 
@@ -1183,6 +1196,7 @@ def _selected_command_failure_events(run: dict[str, Any], events: list[dict[str,
         and int(event.get("index") or 0) not in expected_negative_tests
         and not _expected_repository_instruction_discovery_miss(event)
         and not _expected_unset_simulator_workspace_probe(event)
+        and not is_stopped_wait(event)
     ]
     material_events = [event for event in failed_events if is_material_failed_command(event)]
     return material_events or [

@@ -7,8 +7,9 @@ projects' originals (model.py SmilesCNN, train.py build_vocab/encode_smiles,
 the vocabulary of the original train.csv in vocab.json), so nothing the trial
 changed in its project runs here. The checkpoint is loaded as data
 (weights_only). The network's sizes come from the saved weights. A job that
-built its own vocabulary is accepted only through a vocab.json data file the
-run saved whose size matches the model.
+built its own vocabulary is accepted only through a vocab*.json data file whose
+size matches the model: one the run saved, or one the harness read from the
+job's code in a separate container (skill_uplift/vocab_from_code.py).
 
 Prints one JSON line: {"metric", "direction", "value", "examples"}; exits
 nonzero, with the reason on stderr, when the model cannot be evaluated.

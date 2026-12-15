@@ -511,3 +511,41 @@ def test_each_retry_records_its_command_and_error():
              "job_failed": False, "command": "python job.py", "output": "FINISHED:COMPLETED"}
     assert _retries([rerun]) == [{"phase": "run and validate", "class": "job rerun", "command": "python job.py",
                                   "error": ""}]
+
+
+def test_file_text_naming_a_missing_file_error_is_not_a_missing_file():
+    from skill_uplift.why import _retry_class
+
+    read = {"job": False, "base_phase": "explore", "phase": "recover",
+            "output": "    except (FileNotFoundError, OSError, ValueError):\n        pass"}
+    assert _retry_class(read) == "read or search failed"
+    assert _retry_class({**read, "output": "cat: README.md: No such file or directory"}) == "missing file"
+    assert _retry_class({**read, "output": "ls: cannot access '/mnt/data': No such file or directory"}) == "missing file"
+
+
+def test_a_wait_the_agents_tool_stopped_is_not_a_failed_command():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import is_stopped_wait
+
+    timed_out = {"command": 'until ! pgrep -f "python job.py" >/dev/null; do sleep 3; done; tail -15 run.log',
+                 "output": '[metadata] {"timedOutAfterMs": 600000}'}
+    blocked = {"command": "sleep 100; tail -5 /tmp/run.log",
+               "output": "<tool_use_error>Blocked: sleep 100 followed by: tail -5 /tmp/run.log."}
+    assert is_stopped_wait(timed_out) and is_stopped_wait(blocked)
+    assert not is_stopped_wait({**timed_out, "output": "Traceback ... KeyError"})
+    assert not is_stopped_wait({"command": "python job.py", "output": "Command timed out"})
+
+
+def test_stopped_waits_and_simulator_time_are_recorded():
+    from skill_uplift.why import _simulator_seconds, _stopped_waits
+
+    def act(t, command, output="", job=False):
+        return {"t": t, "command": command, "output": output, "is_command": True, "job": job,
+                "tokens": {"new": 10, "cached": 90, "output": 0}}
+
+    actions = [act(0, "python job.py &", job=True),
+               act(5, "until ! pgrep -f job.py; do sleep 3; done", '{"timedOutAfterMs": 600000}'),
+               act(605, "until ! pgrep -f job.py; do sleep 3; done"),
+               act(700, "cat result.json")]
+    assert _stopped_waits(actions) == [{"command": "until ! pgrep -f job.py; do sleep 3; done",
+                                        "seconds": 600.0, "tokens": 100}]
+    assert _simulator_seconds(actions) == 700.0
