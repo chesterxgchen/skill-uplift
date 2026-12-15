@@ -36,7 +36,6 @@ import ast
 import io
 import json
 import re
-import shlex
 import tokenize
 from datetime import datetime
 from pathlib import Path
@@ -1204,15 +1203,69 @@ def _wait_only(command: str) -> bool:
     rest = command[head.end():]
     if _FILE_REDIRECT.search(command):
         return False  # output written to a file
-    for seg in re.split(r"&&|\|\||;|\||\n", rest):
-        try:
-            tokens = shlex.split(seg)  # as the shell sees them: find . "-delete" is find . -delete
-        except ValueError:
-            return False
-        words = [w for w in tokens if not re.match(r"^(\d?>|<|/dev/null$)", w)]
+    try:
+        segments = _shell_segments(rest)
+    except ValueError:  # unbalanced quotes: not a command we can read
+        return False
+    for words in segments:
+        words = [w for w in words if not re.match(r"^(\d?>|<|/dev/null$)", w)]
         if words and (words[0] not in _STATUS_READERS or any(_WRITING_ARGS.match(w) for w in words)):
             return False
     return True
+
+
+def _shell_segments(command: str) -> list[list[str]]:
+    """The command's simple commands, split as Bash splits words: quoted and
+    unquoted pieces next to each other form one word ("-ex"ec is -exec,
+    -e'a b' is one argument), only an unquoted | ; & or newline separates
+    commands (grep -F '|' does not), and # starts a comment only at the
+    start of a word (run#1.log is a file name). Raises ValueError on an
+    unclosed quote."""
+    text = re.sub(r"\d?>&\d", " ", command)
+    segments, words = [], []
+    word, in_word, quote, i = [], False, "", 0
+
+    def end_word():
+        nonlocal word, in_word
+        if in_word:
+            words.append("".join(word))
+        word, in_word = [], False
+
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif c == "\\" and quote == '"' and i + 1 < len(text):
+                i += 1
+                word.append(text[i])
+            else:
+                word.append(c)
+        elif c in "'\"":
+            quote, in_word = c, True
+        elif c == "\\" and i + 1 < len(text):
+            i += 1
+            if text[i] != "\n":
+                word.append(text[i])
+                in_word = True
+        elif c == "#" and not in_word:
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        elif c in ";&|\n":
+            end_word()
+            segments.append(words)
+            words = []
+        elif c.isspace():
+            end_word()
+        else:
+            word.append(c)
+            in_word = True
+        i += 1
+    if quote:
+        raise ValueError("unclosed quote")
+    end_word()
+    return segments + [words]
 
 
 def is_stopped_wait(event: dict[str, Any]) -> bool:
