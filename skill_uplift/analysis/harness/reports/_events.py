@@ -130,7 +130,10 @@ def _python_heredoc_lines(command: str) -> list[str]:
     """Return an unambiguous Python heredoc body."""
 
     bodies = _python_heredoc_bodies(command)
-    return bodies[0] if len(bodies) == 1 else []
+    # Every heredoc declaration counts, including several on one header line
+    # (python - <<'A' && python - <<'B'); a here-string (<<<) is not one.
+    declared = re.findall(r"(?<!<)<<(?!<)-?\s*['\"]?[A-Za-z_]", str(command or ""))
+    return bodies[0] if len(bodies) == 1 and len(declared) == 1 else []
 
 
 def _stdin_traceback_line(output: str) -> int | None:

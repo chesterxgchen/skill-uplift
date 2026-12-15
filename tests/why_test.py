@@ -828,6 +828,11 @@ def test_review_round_one_cases_for_cut_ranges_heredocs_and_lookup_phases():
     assert _with_source("AssertionError", command, output) == "AssertionError"  # two heredocs: ambiguous
     redirected = "python - <<'PY'\nx = 1\nassert x == 1\nPY\npython - <<'PY' 2>&1\nx = 2\nassert x == 3\nPY"
     assert _with_source("AssertionError", redirected, output) == "AssertionError"
+    one_line = ("python3 - <<'FIRST' && python3 - <<'SECOND' 2>&1\n"
+                "x = 1\nassert x == 1\nFIRST\nx = 2\nassert x == 3\nSECOND")
+    assert _with_source("AssertionError", one_line, output) == "AssertionError"
+    assert _with_source("AssertionError", "python - <<'PY'\nx = 1\nassert x == 2\nPY",
+                        output) == "AssertionError at line 2: assert x == 2"
 
     retry = {"is_command": True, "retry": True, "failed": True, "job": False, "job_failed": False,
              "phase": "read skills", "base_phase": "read skills",
