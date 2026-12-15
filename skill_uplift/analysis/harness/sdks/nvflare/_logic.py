@@ -1204,15 +1204,32 @@ def _wait_only(command: str) -> bool:
     rest = command[head.end():]
     if _FILE_REDIRECT.search(command):
         return False  # output written to a file
-    for seg in re.split(r"&&|\|\||;|\||\n", rest):
-        try:
-            tokens = shlex.split(seg)  # as the shell sees them: find . "-delete" is find . -delete
-        except ValueError:
-            return False
-        words = [w for w in tokens if not re.match(r"^(\d?>|<|/dev/null$)", w)]
+    try:
+        segments = _shell_segments(rest)
+    except ValueError:  # unbalanced quotes: not a command we can read
+        return False
+    for words in segments:
+        words = [w for w in words if not re.match(r"^(\d?>|<|/dev/null$)", w)]
         if words and (words[0] not in _STATUS_READERS or any(_WRITING_ARGS.match(w) for w in words)):
             return False
     return True
+
+
+def _shell_segments(command: str) -> list[list[str]]:
+    """The command's simple commands, as the shell tokenizes them: quotes are
+    stripped (find . "-delete" is find . -delete) and a | ; or & inside quotes
+    (grep -E "a|b") does not split."""
+    lexer = shlex.shlex(re.sub(r"\d?>&\d", " ", command).replace("\n", " ; "), posix=True,
+                        punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    segments, words = [], []
+    for token in lexer:
+        if token and set(token) <= set(";&|"):
+            segments.append(words)
+            words = []
+        else:
+            words.append(token)
+    return segments + [words]
 
 
 def is_stopped_wait(event: dict[str, Any]) -> bool:
