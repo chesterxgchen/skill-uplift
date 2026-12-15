@@ -302,9 +302,12 @@ def _missing_lines(a: dict, path: str, lines) -> tuple[int, int] | None:
     """The lines a cut whole-file read did not show: after the complete lines before
     the cut, up to the complete lines after it. Only for a cat of that one file."""
     total = lines(path) if lines else None
-    if total is None or _full_reads({**a, "output": "x"}) != {path} or len(_TRUNCATED.findall(a["output"])) != 1:
+    words = _words(a["command"]) or []
+    if (total is None or len(words) != 2 or words[0] != "cat" or _full_reads({**a, "output": "x"}) != {path}
+            or len(_TRUNCATED.findall(a["output"])) != 1):
         return None
-    head, tail = _TRUNCATED.split(a["output"], maxsplit=1)[0], a["output"].split("truncated", 1)[1]
+    marker = _TRUNCATED.search(a["output"])
+    head, tail = a["output"][:marker.start()], a["output"][marker.end():]
     first, last = head.count("\n") + 1, total - tail.count("\n") + 1  # partial lines count as missing
     return (max(first, 1), min(last, total))
 
@@ -551,23 +554,27 @@ def _short(command: str, n: int) -> str:
     return _ENV_PREFIX.sub("", one)[:n]
 
 
-# The missing path named by the tool's message is under the skills folder.
-_MISSING_IN_SKILLS = re.compile(r"[^\n]*skills/[^\n]*(No such file or directory|File does not exist)")
-_STDIN_LINE = re.compile(r'File "<stdin>", line (\d+)')
-_HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\1\s*$", re.S | re.M)
+def _missing_in_skills(command: str, output: str) -> bool:
+    """Every missing-path diagnostic from a tool the command ran ("cat: <path>: No such
+    file or directory", not printed file text) names a path under skills/."""
+    tools = {seg.split()[0].rsplit("/", 1)[-1] for seg in re.split(r"[;&|\n]+", command) if seg.split()}
+    paths = []
+    for line in output.splitlines():
+        head, _, rest = line.partition(": ")
+        if head in tools and "No such file or directory" in rest:
+            paths.append(rest.split("No such file or directory")[0])
+    return bool(paths) and all("skills/" in p for p in paths)
 
 
 def _with_source(error: str, command: str, output: str) -> str:
-    """A bare exception name (a plain assert) with the failing source line, when the
-    script came on stdin as a heredoc and the traceback names its line."""
+    """A bare exception name (a plain assert in a heredoc script) with the failing source
+    line, when the command has exactly one heredoc and the traceback names its line."""
+    from skill_uplift.analysis.harness.reports._events import _python_heredoc_lines, _stdin_traceback_line
+
     if not error or not re.fullmatch(r"[\w.]*(Error|Exception)", error.strip()):
         return error
-    at, body = _STDIN_LINE.findall(output), _HEREDOC.search(command)
-    if not at or not body:
-        return error
-    lines = body.group(2).splitlines()
-    n = int(at[-1])
-    return f"{error.strip()} at line {n}: {lines[n - 1].strip()}"[:200] if 0 < n <= len(lines) else error
+    n, lines = _stdin_traceback_line(output), _python_heredoc_lines(command)
+    return f"{error.strip()} at line {n}: {lines[n - 1].strip()}"[:200] if n and 0 < n <= len(lines) else error
 
 
 def _retries(actions: list[dict]) -> list[dict]:
@@ -583,7 +590,7 @@ def _retries(actions: list[dict]) -> list[dict]:
             error = _last_error_line(a["output"])[:200] if failed and kind != "read or search failed" else ""
             error = _with_source(error, a["command"], a["output"])
             phase = a.get("base_phase", a["phase"])
-            if phase == "read skills" and kind == "missing file" and not _MISSING_IN_SKILLS.search(a["output"]):
+            if phase == "read skills" and kind == "missing file" and not _missing_in_skills(a["command"], a["output"]):
                 phase = "explore"  # a skills command that failed on another path (a data folder) is a lookup
             out.append({"phase": phase, "class": kind,
                         "command": _short(a["command"], 200), "error": error})

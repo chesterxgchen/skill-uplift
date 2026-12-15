@@ -795,6 +795,35 @@ def test_bare_assertion_gets_its_source_line_and_lookups_are_not_skill_reads():
               "phase": "read skills", "base_phase": "read skills",
               "command": "ls -a /root/.agents/skills/nvflare-x && ls -la /mnt/data",
               "output": "ls: cannot access '/mnt/data': No such file or directory"}
-    missing_skill = {**lookup, "output": "cat: /root/.agents/skills/nvflare-x/a.md: No such file or directory"}
+    missing_skill = {**lookup, "command": "cat /root/.agents/skills/nvflare-x/a.md",
+                     "output": "cat: /root/.agents/skills/nvflare-x/a.md: No such file or directory"}
     assert _retries([lookup])[0]["phase"] == "explore"
     assert _retries([missing_skill])[0]["phase"] == "read skills"
+
+
+def test_review_round_one_cases_for_cut_ranges_heredocs_and_lookup_phases():
+    from skill_uplift.why import _retries, _skill_text_cut, _with_source
+
+    path = "/root/.agents/skills/nvflare-x/SKILL.md"
+    head = "".join(f"line {i}\n" for i in range(1, 11))
+    tail = "the word truncated here\n" + "".join(f"line {i}\n" for i in range(91, 101))
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
+           "command": f"cat {path}", "output": head + "…5 tokens truncated…\n" + tail}
+    lines = {"nvflare-x/SKILL.md": 100}.get
+    sed = {**cut, "command": f"sed -n '11,83p' {path}", "output": "text\n"}
+    # A "truncated" word in the shown text does not move the tail boundary (lines 84-90 unseen).
+    assert _skill_text_cut([{**cut, "output": head + "a truncated word\n…5 tokens truncated…\n" + tail}, sed],
+                           lines)[0]["recovered"] is False
+    two = {**cut, "command": f"cat {path} notes.txt"}
+    assert _skill_text_cut([two, {**sed, "command": f"sed -n '1,100p' {path}"}], lines)[0]["recovered"] is False
+
+    command = "python - <<'PY'\nx = 1\nassert x == 1\nPY\npython - <<'PY'\nx = 2\nassert x == 3\nPY"
+    output = 'File "<stdin>", line 2, in <module>\nAssertionError'
+    assert _with_source("AssertionError", command, output) == "AssertionError"  # two heredocs: ambiguous
+
+    retry = {"is_command": True, "retry": True, "failed": True, "job": False, "job_failed": False,
+             "phase": "read skills", "base_phase": "read skills",
+             "command": f"cat {path} ./missing-data",
+             "output": "# Skill\nsee skills/a: No such file or directory\n"
+                       "cat: ./missing-data: No such file or directory"}
+    assert _retries([retry])[0]["phase"] == "explore"
