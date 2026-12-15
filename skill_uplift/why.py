@@ -210,6 +210,7 @@ def trial_breakdown(record: Path) -> dict | None:
                 result = result or {}
                 act = {"t": stamp, "command": command, "output": output, "is_command": True, "job": job,
                        "failed": block.get("id") in counted,
+                       "status_failed": result.get("status") == "failed",
                        "job_failed": job and result.get("status") == "failed",
                        "phase": phase_of(command, output, job)}
             else:
@@ -217,6 +218,7 @@ def trial_breakdown(record: Path) -> dict | None:
                 if phase is None and actions:
                     phase = actions[-1]["phase"]
                 act = {"t": stamp, "command": str(block.get("name") or ""), "output": "", "is_command": False,
+                       "partial": bool(tool_input.get("offset") or tool_input.get("limit")),
                        "job": False, "failed": str(block.get("id") or "") in errored, "job_failed": False,
                        "phase": phase or "other",
                        # A Read of skills/x/SKILL.md, or the Skill tool's skill name, for skills_opened.
@@ -251,17 +253,47 @@ _TRUNCATED = re.compile(r"(\d[\d,]*) (tokens|characters|chars|lines) truncated")
 _SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md)")
 
 
+# A whole-file print the output can be attributed to: the command is only cat of
+# files (chained with &&), nothing conditional, piped on, redirected or added.
+_CAT_ONLY = re.compile(r"^cat\s+[^;&|<>`$()\n]+(?:\s*&&\s*cat\s+[^;&|<>`$()\n]+)*$")
+
+
+def _full_reads(a: dict) -> set[str]:
+    """Skill files this action read whole and successfully, with the text recorded: a
+    shell cat that printed it (not piped on or redirected). A listing, head, sed range,
+    failed read, or a tool Read (its result is not recorded) is not one."""
+    if (not a["is_command"] or a["failed"] or a.get("status_failed") or not a["output"].strip()
+            or _TRUNCATED.search(a["output"])):
+        return set()
+    command = a["command"].strip()
+    if not _CAT_ONLY.match(command):
+        return set()
+    # Whole operands only: SKILL.md.bak is not SKILL.md.
+    found = set()
+    for part in command.split("&&"):
+        for operand in (_words(part) or [])[1:]:
+            m = re.search(_SKILL_DOC.pattern + "$", operand)
+            if m:
+                found.add(m.group(1))
+    return found
+
+
 def _skill_text_cut(actions: list[dict]) -> list[dict]:
     """Skill reads whose output the agent's tool cut: the files read and how
     much was cut. The agent did not see that part of the skills."""
     out = []
-    for a in actions:
+    for i, a in enumerate(actions):
         if not a["is_command"] or a.get("base_phase", a["phase"]) != "read skills":
             continue
         cuts = _TRUNCATED.findall(a["output"])
         if cuts:
-            out.append({"files": sorted(set(_SKILL_DOC.findall(a["command"]))),
-                        "cut": ", ".join(f"{n} {unit}" for n, unit in cuts)})
+            files = sorted(set(_SKILL_DOC.findall(a["command"])))
+            # Recovered: every cut file was read again later, whole and successfully. A read
+            # naming no file (a loop or glob over skills) is recovered by a later whole SKILL.md read.
+            later = set().union(set(), *[_full_reads(b) for b in actions[i + 1:]])
+            recovered = all(f in later for f in files) if files else any(f.endswith("/SKILL.md") for f in later)
+            out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
+                        "recovered": recovered})
     return out
 
 
@@ -322,6 +354,70 @@ def _mark_retries(actions: list[dict]) -> None:
             a["phase"] = "recover"
 
 
+# Readers whose output is the file's text: a search (grep, rg) or edit (sed) has a
+# pattern operand and is not one.
+_LOG_READERS = {"cat", "tail", "head", "less"}
+_VALUE_OPTIONS = {"-n", "-c", "--lines", "--bytes"}
+
+
+def _single_operand(words: list[str]) -> str | None:
+    """A reader's one file operand, or None when it reads none or several files."""
+    operands, skip = [], False
+    for w in words[1:]:
+        if skip:
+            skip = False
+        elif w in _VALUE_OPTIONS:
+            skip = True
+        elif not w.startswith("-"):
+            operands.append(w)
+    return operands[0] if len(operands) == 1 else None
+
+
+def _words(command: str) -> list[str] | None:
+    import shlex
+
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
+def _log_targets(command: str) -> set[str] | None:
+    """Files the command's output went to (> path, >> path, tee path); None if unparsable."""
+    words = _words(command)
+    if words is None:
+        return None
+    out = set()
+    for i, w in enumerate(words):
+        if w in (">", ">>", "1>", "1>>") and i + 1 < len(words):
+            out.add(words[i + 1])
+        elif re.fullmatch(r"1?>>?[^&>].*", w):
+            out.add(re.sub(r"^1?>>?", "", w))
+        elif w == "tee":
+            out.update(x for x in words[i + 1:i + 3] if not x.startswith("-"))
+    return {p for p in out if p != "/dev/null"}
+
+
+def _log_evidence(failed: dict, later: list[dict]) -> list[str]:
+    """What later commands printed that can explain a failure: commands whose recorded
+    result succeeded. When the failed command wrote to a log, only a single read of that
+    exact path counts; anything less certain gives no evidence (the error stays its own)."""
+    ok = [x for x in later if x["is_command"] and not (x["failed"] or x.get("status_failed") or x["job_failed"])]
+    logs = _log_targets(failed["command"])
+    if logs is None:
+        return []
+    if not logs:
+        return [x["output"] for x in ok]
+    out = []
+    for x in ok:
+        words = _words(x["command"])
+        # Output attributable to one file: a single reader of exactly one log path.
+        if words and words[0] in _LOG_READERS and not set("|;&<>") & set(x["command"]) \
+                and _single_operand(words) in logs:
+            out.append(x["output"])
+    return out
+
+
 _LOOP_PHASES = {"run and validate", "write", "install"}
 _LOOP_WINDOW = 12  # commands; a "fix" further away is a new attempt, not this loop's end
 
@@ -347,8 +443,10 @@ def _loops(actions: list[dict]) -> list[dict]:
         stop = actions[last + 1]["t"] if last + 1 < len(actions) else span[-1]["t"]
         loops.append({
             "trigger": error_class(a["output"]),
-            "error": _last_error_line(a["output"], [x["output"] for x in span[1:] if x["is_command"]]),
-            "command": a["command"][:160],
+            # Evidence only from later commands that succeeded: a failed lookup (a missing log)
+            # prints its own error, not the job's.
+            "error": _last_error_line(a["output"], _log_evidence(a, span[1:])),
+            "command": _short(a["command"], 160),
             "phase": a["base_phase"],
             "fixed": end is not None,
             "after_skills": any(x["phase"] == "read skills" for x in actions[:i]),
@@ -387,6 +485,16 @@ def _retry_classes(actions: list[dict]) -> dict[str, int]:
     return out
 
 
+_ENV_PREFIX = re.compile(r"^(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S*)\s+)+")
+
+
+def _short(command: str, n: int) -> str:
+    """A command on one line, without leading VAR=value settings, cut to n characters:
+    the settings can fill the whole cut and hide what was run."""
+    one = " ".join(command.split())
+    return _ENV_PREFIX.sub("", one)[:n]
+
+
 def _retries(actions: list[dict]) -> list[dict]:
     """Each counted retry with its phase, class, command and error line, so a
     retry outside a recovery loop can still be traced to what failed."""
@@ -399,7 +507,7 @@ def _retries(actions: list[dict]) -> list[dict]:
             failed = a.get("failed") or a.get("job_failed")
             error = _last_error_line(a["output"])[:200] if failed and kind != "read or search failed" else ""
             out.append({"phase": a.get("base_phase", a["phase"]), "class": kind,
-                        "command": " ".join(a["command"].split())[:200], "error": error})
+                        "command": _short(a["command"], 200), "error": error})
     return out
 
 
@@ -414,7 +522,7 @@ def _stopped_waits(actions: list[dict]) -> list[dict]:
     """Waits the agent's tool cut off or refused (not failures): what they cost."""
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
-    return [{"command": " ".join(a["command"].split())[:160], "seconds": round(_seconds(actions, i), 1),
+    return [{"command": _short(a["command"], 160), "seconds": round(_seconds(actions, i), 1),
              "tokens": sum(a["tokens"].values())}
             for i, a in enumerate(actions)
             if a["is_command"] and _logic.is_stopped_wait({"command": a["command"], "output": a["output"]})]
@@ -474,8 +582,11 @@ def _last_error_line(output: str, later: list[str] | None = None) -> str:
     replace it. Clipped around the message."""
     lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
     extra = [x.strip() for o in later or [] for x in (o or "").splitlines() if x.strip()]
-    last = next((x for x in reversed(lines) if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x)),
-                lines[-1] if lines else "")
+    pattern = r"Error|ERROR|error:|Exception|not found|No such|Killed"
+    # No error in the command's own output (the job wrote to a log): take it from the log the
+    # recovery read next.
+    last = next((x for x in reversed(lines) if re.search(pattern, x)),
+                next((x for x in extra if re.search(pattern, x)), lines[-1] if lines else ""))
     name = _EXCEPTION.search(last)
     if not name:
         return last[:_ERROR_CHARS]
@@ -749,7 +860,7 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
     d_run = s["phases"]["run and validate"]["commands"] - b["phases"]["run and validate"]["commands"]
     worse = {x["measure"] for x in data.get("why") or []}
     if d_run >= 5 and "commands" in worse:
-        out.append({"target": "skill", "title": "validation adds commands",
+        out.append({"target": "skill", "title": "validation adds commands", "note": True,
                     "action": "Consider one combined validation step in the skill (a tradeoff, not a defect).",
                     "text": f"Run and validate adds {d_run:.1f} commands per trial with skills; if the skill asks "
                             "for several separate checks, one combined check would cut commands (a tradeoff, not "
@@ -760,7 +871,7 @@ def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
     skill_tokens = s.get("skill_text_tokens", 0) + s["carry_tokens"]
     skill_share = skill_tokens / total_s
     if skill_share >= 0.25 and "tokens" in worse:
-        out.append({"target": "skill", "title": "skill text is a large share of tokens",
+        out.append({"target": "skill", "title": "skill text is a large share of tokens", "note": True,
                     "action": "Shorten SKILL.md and move details to references read on demand.",
                     "text": f"The skill text read, and sent again with later turns, is about {skill_share:.0%} of "
                             "with-skills tokens (estimated); shorter SKILL.md files, with details in references "
