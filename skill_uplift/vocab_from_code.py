@@ -84,14 +84,17 @@ def vocabularies(source: Path) -> list[dict]:
     files = [p for folder in folders for p in sorted(folder.glob("*.py"))][:MAX_FILES]
     for n, path in enumerate(files):
         sys.path.insert(0, str(path.parent))
-        spec = importlib.util.spec_from_file_location(f"_job_module_{n}", path)
+        name = f"_job_module_{n}"
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module  # dataclasses and typing look the module up here
         try:
             spec.loader.exec_module(module)
         except BaseException:  # a module that fails at import defines nothing usable
             continue
         finally:
             sys.path.remove(str(path.parent))
+            sys.modules.pop(name, None)
         for name, value in vars(module).items():
             if (name.upper().endswith("VOCAB") and isinstance(value, dict) and value
                     and all(isinstance(k, str) and type(v) is int for k, v in value.items())

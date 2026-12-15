@@ -360,10 +360,10 @@ def _loops(actions: list[dict]) -> list[dict]:
     return loops
 
 
-# A tool's own message about a path it was given ("cat: x: No such file or directory",
-# "ls: cannot access 'x'"), not file text that mentions FileNotFoundError.
-_MISSING_ARGUMENT = re.compile(r"^(<tool_use_error>)?[\w./-]+: .*(No such file or directory|cannot access|"
-                               r"cannot open)|^(<tool_use_error>)?File does not exist", re.M)
+# A tool's own message that a path it was given does not exist ("cat: x: No such file
+# or directory", "ls: cannot access 'x': No such file or directory"; not "Permission denied"), not file text that mentions FileNotFoundError.
+_MISSING_ARGUMENT = re.compile(r"^(<tool_use_error>)?[\w./-]+: .*No such file or directory|"
+                               r"^(<tool_use_error>)?File does not exist", re.M)
 
 
 def _retry_class(a: dict) -> str:
@@ -425,7 +425,7 @@ def _simulator_seconds(actions: list[dict]) -> float:
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
     return round(sum(_seconds(actions, i) for i, a in enumerate(actions) if a["is_command"] and (
-        a["job"] or _logic._WAIT_COMMAND.search(a["command"]))), 1)
+        a["job"] or _logic._wait_only(a["command"]))), 1)
 
 
 def _missing_skill_files(actions: list[dict]) -> list[str]:
@@ -602,7 +602,8 @@ def analyze(run_dir: Path) -> dict | None:
                                         "reference": _skill_reference(run_dir, f)}
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
             "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"],
-                              "retries": t.get("retries", []), "waits": t.get("waits", [])}
+                              "retries": t.get("retries", []), "waits": t.get("waits", []),
+                              "simulator_seconds": t.get("simulator_seconds", 0)}
                              for t in ts]
                        for arm, ts in trials.items()}}
     data["why"] = explain(data)

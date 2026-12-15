@@ -31,3 +31,14 @@ def test_a_vocabulary_fixed_in_job_code_is_printed_as_data(tmp_path):
 def test_only_string_to_int_dicts_named_vocab_count(tmp_path):
     (tmp_path / "a.py").write_text("VOCAB = {'a': 'x'}\nOTHER = {'a': 0}\nshared_vocab = {'a': 0, 'b': 1}\n")
     assert _run(tmp_path) == [{"a": 0, "b": 1}]
+
+
+def test_a_module_with_a_dataclass_still_yields_its_vocabulary(tmp_path):
+    (tmp_path / "client.py").write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass\n"
+        "class Args:\n"
+        "    max_len: int = 160\n"
+        "VOCAB = {'<pad>': 0, '<unk>': 1, 'C': 2}\n")
+    assert _run(tmp_path) == [{"<pad>": 0, "<unk>": 1, "C": 2}]

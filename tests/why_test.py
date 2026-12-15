@@ -549,3 +549,39 @@ def test_stopped_waits_and_simulator_time_are_recorded():
     assert _stopped_waits(actions) == [{"command": "until ! pgrep -f job.py; do sleep 3; done",
                                         "seconds": 600.0, "tokens": 100}]
     assert _simulator_seconds(actions) == 700.0
+
+
+def test_a_wait_followed_by_real_work_is_not_a_stopped_wait():
+    from skill_uplift.analysis.harness.sdks.nvflare._logic import is_stopped_wait
+
+    out = '[metadata] {"timedOutAfterMs": 600000}'
+    assert not is_stopped_wait({"command": "sleep 5; python job.py", "output": out})
+    assert not is_stopped_wait({"command": "sleep 2 && cd x && python job.py", "output": out})
+    assert is_stopped_wait({"command": "while pgrep -f job.py; do sleep 5; done; grep -c epoch run.log",
+                            "output": out})
+
+
+def test_a_permission_error_is_not_a_missing_file():
+    from skill_uplift.why import _retry_class
+
+    read = {"job": False, "base_phase": "explore", "phase": "recover",
+            "output": "head: cannot open 'sample.py' for reading: Permission denied"}
+    assert _retry_class(read) == "read or search failed"
+
+
+def test_why_json_trial_rows_carry_the_simulator_total(tmp_path, monkeypatch):
+    from skill_uplift import why
+
+    def breakdown(seconds):
+        return {"phases": {p: {"seconds": 0, "tokens": 0, "commands": 0, "retries": 0} for p in why.PHASES},
+                "loops": [], "carry_tokens": 0, "skill_text_tokens": 0, "missing_skill_files": [],
+                "retry_classes": {}, "retries": [], "waits": [], "simulator_seconds": seconds,
+                "skill_reads": 0, "skill_text_cut": [], "skills_opened": []}
+
+    monkeypatch.setattr(why, "_records", lambda run_dir: {"without_skills": [("b1", 100)], "with_skills": [("s1", 40)]})
+    monkeypatch.setattr(why, "trial_breakdown", lambda record: breakdown(record))
+    monkeypatch.setattr(why, "_measured", lambda run_dir: {})
+    monkeypatch.setattr(why, "suggest", lambda data, run_dir: [])
+    data = why.analyze(tmp_path)
+    assert data["trials"]["with_skills"][0]["simulator_seconds"] == 40
+    assert data["arms"]["without_skills"]["simulator_seconds"] == 100

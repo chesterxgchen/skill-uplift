@@ -1,0 +1,57 @@
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from skill_uplift import model_eval
+
+EVALUATE = Path(__file__).resolve().parents[1] / "sdks/nvflare/templates/train/model_eval/ames/evaluate.py"
+
+
+def _evaluate():
+    spec = importlib.util.spec_from_file_location("ames_evaluate", EVALUATE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_two_different_vocabularies_that_fit_make_the_model_not_measurable(tmp_path):
+    ev = _evaluate()
+    (tmp_path / "vocab_code_0.json").write_text(json.dumps({"<pad>": 0, "<unk>": 1, "C": 2, "N": 3}))
+    assert ev.saved_vocab(4, [tmp_path]) == {"<pad>": 0, "<unk>": 1, "C": 2, "N": 3}
+    (tmp_path / "vocab_code_1.json").write_text(json.dumps({"<pad>": 0, "<unk>": 1, "N": 2, "C": 3}))
+    with pytest.raises(ev.NotMeasurable, match="2 different vocabularies"):
+        ev.saved_vocab(4, [tmp_path])
+
+
+def test_source_staging_reaches_no_file_through_a_link(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_text("X = 1\n")
+    root = tmp_path / "source"
+    (root / "pkg").mkdir(parents=True)
+    (root / "client.py").write_text("")
+    (root / "pkg" / "util.py").write_text("")
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+    (root / "link.py").symlink_to(outside / "secret.py")
+    assert model_eval._python_files(root) == [Path("client.py"), Path("pkg/util.py")]
+
+
+def test_the_extractor_container_is_removed_when_it_times_out(tmp_path, monkeypatch):
+    trial = tmp_path / "trial"
+    (trial / "verifier/evidence/workspace/source").mkdir(parents=True)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(command, 1)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(model_eval.subprocess, "run", run)
+    model_eval._vocab_from_code(trial, tmp_path / "task", "image", tmp_path)
+    name = calls[0][calls[0].index("--name") + 1]
+    assert calls[-1] == ["docker", "rm", "-f", name]
+    assert not list(tmp_path.glob("vocab*.json"))

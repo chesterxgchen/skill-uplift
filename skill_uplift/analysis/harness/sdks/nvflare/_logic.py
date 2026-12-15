@@ -1176,10 +1176,29 @@ _WAIT_COMMAND = re.compile(r"^\s*(until|while)\b.*\b(pgrep|pidof|kill\s+-0|ps)\b
 _WAIT_STOPPED = re.compile(r"timedOutAfterMs|Blocked: sleep|[Cc]ommand timed out")
 
 
+_WAIT_HEAD = re.compile(r"^\s*((until|while)\b.*?\bdone\b|sleep\s+[\d.]+[smh]?)", re.S)
+# Read-only commands an agent checks a job's status with after a wait.
+_STATUS_READERS = {"tail", "cat", "head", "grep", "egrep", "rg", "wc", "ls", "echo", "find", "stat", "du",
+                   "pgrep", "ps", "test", "true", "date", "sort", "uniq", "cut"}
+
+
+def _wait_only(command: str) -> bool:
+    """A wait (a poll loop on a process, or a sleep), alone or followed only by
+    read-only status checks; anything else (python job.py) is real work."""
+    head = _WAIT_HEAD.match(command)
+    if not head or not _WAIT_COMMAND.match(command[:head.end()]):
+        return False
+    for seg in re.split(r"&&|\|\||;|\||\n", command[head.end():]):
+        words = [w for w in seg.split() if not re.match(r"^(\d?>|<|/dev/null$)", w)]
+        if words and words[0] not in _STATUS_READERS:
+            return False
+    return True
+
+
 def is_stopped_wait(event: dict[str, Any]) -> bool:
     """A wait the agent's tool cut off or refused: the job it waits on is not
     affected, so this is waiting, not a failed command."""
-    return bool(_WAIT_COMMAND.search(str(event.get("command") or ""))
+    return bool(_wait_only(str(event.get("command") or ""))
                 and _WAIT_STOPPED.search(str(event.get("output") or "")))
 
 
