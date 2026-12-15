@@ -7,8 +7,9 @@ projects' originals (model.py SmilesCNN, train.py build_vocab/encode_smiles,
 the vocabulary of the original train.csv in vocab.json), so nothing the trial
 changed in its project runs here. The checkpoint is loaded as data
 (weights_only). The network's sizes come from the saved weights. A job that
-built its own vocabulary is accepted only through a vocab.json data file the
-run saved whose size matches the model.
+built its own vocabulary is accepted only through a vocab*.json data file whose
+size matches the model: one the run saved, or one the harness read from the
+job's code in a separate container (skill_uplift/vocab_from_code.py).
 
 Prints one JSON line: {"metric", "direction", "value", "examples"}; exits
 nonzero, with the reason on stderr, when the model cannot be evaluated.
@@ -73,7 +74,11 @@ def _state_dict(path: Path) -> dict:
 
 
 def saved_vocab(size: int, roots) -> dict | None:
-    """A vocab.json data file under `roots` whose size matches the model's embedding."""
+    """The vocab*.json data file under `roots` whose size matches the model's
+    embedding. Several different mappings that fit make the model not
+    measurable: which one it was trained with is unknown, and the wrong one
+    would score it as a different model."""
+    found = []
     for root in roots:
         for path in sorted(Path(root).rglob("vocab*.json")):
             try:
@@ -86,9 +91,14 @@ def saved_vocab(size: int, roots) -> dict | None:
                 and vocab.get("<pad>") == 0
                 and "<unk>" in vocab
                 and all(isinstance(v, int) for v in vocab.values())
+                # Every ID an embedding row: 0..size-1, each once.
+                and sorted(vocab.values()) == list(range(size))
+                and vocab not in found
             ):
-                return vocab
-    return None
+                found.append(vocab)
+    if len(found) > 1:
+        raise NotMeasurable(f"{len(found)} different vocabularies of {size} entries fit the model")
+    return found[0] if found else None
 
 
 def auroc(labels, scores) -> float:
@@ -106,6 +116,26 @@ class NotMeasurable(Exception):
     """The checkpoint is fine but cannot be scored here (exit 4: part is n/a)."""
 
 
+def choose_vocab(vocab_size: int, model_path: Path, source: Path | None = None) -> dict:
+    """The job's own mapping comes first: a vocabulary it saved, or one read from
+    its code, beside the model (or in an explicitly given source folder; never
+    the rest of the container). The project's vocabulary is used only when the
+    job left none: a job mapping of the same size but other IDs would
+    otherwise be scored as the project's."""
+    vocab = saved_vocab(vocab_size, [p for p in (source, model_path.parent) if p])
+    if vocab is not None:
+        return vocab
+    vocab = json.loads((HERE / "vocab.json").read_text())
+    if len(vocab) != vocab_size:
+        # A vocabulary neither saved nor found in the job's code: the token
+        # mapping is unknown, so the model cannot be scored; that says
+        # nothing about its quality.
+        raise NotMeasurable(
+            f"model vocabulary has {vocab_size} entries, not the project's, and the job saved no vocab.json"
+        )
+    return vocab
+
+
 def main() -> None:
     model_path = Path(sys.argv[1])
     source = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -115,17 +145,7 @@ def main() -> None:
     weights = _state_dict(model_path)
     vocab_size, embed_dim = weights["embedding.weight"].shape
     num_filters = weights["convs.0.weight"].shape[0]
-    vocab = json.loads((HERE / "vocab.json").read_text())
-    if len(vocab) != vocab_size:
-        # The job built its own vocabulary (e.g. over every split it read).
-        vocab = saved_vocab(vocab_size, [p for p in (source, *model_path.parents[:6]) if p])
-        if vocab is None:
-            # A vocabulary fixed in the job's code (e.g. every printable
-            # character) and never saved: the token mapping is unknown, so the
-            # model cannot be scored; that says nothing about its quality.
-            raise NotMeasurable(
-                f"model vocabulary has {vocab_size} entries, not the project's, and the job saved no vocab.json"
-            )
+    vocab = choose_vocab(vocab_size, model_path, source)
     model = smiles_cnn(vocab_size, embed_dim, num_filters)
     model.load_state_dict(weights)
     model.eval()
