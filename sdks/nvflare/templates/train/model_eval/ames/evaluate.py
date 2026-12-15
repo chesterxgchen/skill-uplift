@@ -74,7 +74,11 @@ def _state_dict(path: Path) -> dict:
 
 
 def saved_vocab(size: int, roots) -> dict | None:
-    """A vocab.json data file under `roots` whose size matches the model's embedding."""
+    """The vocab*.json data file under `roots` whose size matches the model's
+    embedding. Several different mappings that fit make the model not
+    measurable: which one it was trained with is unknown, and the wrong one
+    would score it as a different model."""
+    found = []
     for root in roots:
         for path in sorted(Path(root).rglob("vocab*.json")):
             try:
@@ -87,9 +91,12 @@ def saved_vocab(size: int, roots) -> dict | None:
                 and vocab.get("<pad>") == 0
                 and "<unk>" in vocab
                 and all(isinstance(v, int) for v in vocab.values())
+                and vocab not in found
             ):
-                return vocab
-    return None
+                found.append(vocab)
+    if len(found) > 1:
+        raise NotMeasurable(f"{len(found)} different vocabularies of {size} entries fit the model")
+    return found[0] if found else None
 
 
 def auroc(labels, scores) -> float:
