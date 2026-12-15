@@ -190,7 +190,12 @@ def judge(run_dir: Path, judge_name: str = "auto", model: str | None = None) -> 
     data, stamp = why.load(run_dir), _fingerprint(run_dir)
     if data is None or stamp is None:
         return None
-    brief = {k: v for k, v in data.items() if k != "trials"}  # per-trial phases add length, not evidence
+    # Per-trial phases add length, not evidence; each trial's retries and stopped waits are evidence.
+    brief = {k: v for k, v in data.items() if k != "trials"}
+    brief["trial_retries"] = {arm: [{"trial": t.get("trial"), "retries": t.get("retries") or [],
+                                     "waits": t.get("waits") or []}
+                                    for t in trials if t.get("retries") or t.get("waits")]
+                              for arm, trials in (data.get("trials") or {}).items()}
     rows = trial_results(run_dir, data)
     prompt = build_prompt(json.dumps(brief, indent=1)[:60_000], _task_prompt(run_dir), _skills_text(run_dir, data),
                           json.dumps(rows, indent=1))

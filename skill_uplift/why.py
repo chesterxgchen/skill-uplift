@@ -354,7 +354,7 @@ def _loops(actions: list[dict]) -> list[dict]:
         loops.append({
             "trigger": error_class(a["output"]),
             "error": _last_error_line(a["output"], [x["output"] for x in span[1:] if x["is_command"]]),
-            "command": a["command"][:160],
+            "command": _short(a["command"], 160),
             "phase": a["base_phase"],
             "fixed": end is not None,
             "after_skills": any(x["phase"] == "read skills" for x in actions[:i]),
@@ -393,6 +393,16 @@ def _retry_classes(actions: list[dict]) -> dict[str, int]:
     return out
 
 
+_ENV_PREFIX = re.compile(r"^(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S*)\s+)+")
+
+
+def _short(command: str, n: int) -> str:
+    """A command on one line, without leading VAR=value settings, cut to n characters:
+    the settings can fill the whole cut and hide what was run."""
+    one = " ".join(command.split())
+    return _ENV_PREFIX.sub("", one)[:n]
+
+
 def _retries(actions: list[dict]) -> list[dict]:
     """Each counted retry with its phase, class, command and error line, so a
     retry outside a recovery loop can still be traced to what failed."""
@@ -405,7 +415,7 @@ def _retries(actions: list[dict]) -> list[dict]:
             failed = a.get("failed") or a.get("job_failed")
             error = _last_error_line(a["output"])[:200] if failed and kind != "read or search failed" else ""
             out.append({"phase": a.get("base_phase", a["phase"]), "class": kind,
-                        "command": " ".join(a["command"].split())[:200], "error": error})
+                        "command": _short(a["command"], 200), "error": error})
     return out
 
 
@@ -420,7 +430,7 @@ def _stopped_waits(actions: list[dict]) -> list[dict]:
     """Waits the agent's tool cut off or refused (not failures): what they cost."""
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
-    return [{"command": " ".join(a["command"].split())[:160], "seconds": round(_seconds(actions, i), 1),
+    return [{"command": _short(a["command"], 160), "seconds": round(_seconds(actions, i), 1),
              "tokens": sum(a["tokens"].values())}
             for i, a in enumerate(actions)
             if a["is_command"] and _logic.is_stopped_wait({"command": a["command"], "output": a["output"]})]
@@ -480,8 +490,11 @@ def _last_error_line(output: str, later: list[str] | None = None) -> str:
     replace it. Clipped around the message."""
     lines = [x.strip() for x in (output or "").splitlines() if x.strip()]
     extra = [x.strip() for o in later or [] for x in (o or "").splitlines() if x.strip()]
-    last = next((x for x in reversed(lines) if re.search(r"Error|ERROR|error:|Exception|not found|No such|Killed", x)),
-                lines[-1] if lines else "")
+    pattern = r"Error|ERROR|error:|Exception|not found|No such|Killed"
+    # No error in the command's own output (the job wrote to a log): take it from the log the
+    # recovery read next.
+    last = next((x for x in reversed(lines) if re.search(pattern, x)),
+                next((x for x in extra if re.search(pattern, x)), lines[-1] if lines else ""))
     name = _EXCEPTION.search(last)
     if not name:
         return last[:_ERROR_CHARS]
