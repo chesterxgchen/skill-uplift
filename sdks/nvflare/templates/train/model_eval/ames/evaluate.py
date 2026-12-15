@@ -114,6 +114,26 @@ class NotMeasurable(Exception):
     """The checkpoint is fine but cannot be scored here (exit 4: part is n/a)."""
 
 
+def choose_vocab(vocab_size: int, model_path: Path, source: Path | None = None) -> dict:
+    """The job's own mapping comes first: a vocabulary it saved, or one read from
+    its code, beside the model (or in an explicitly given source folder; never
+    the rest of the container). The project's vocabulary is used only when the
+    job left none: a job mapping of the same size but other IDs would
+    otherwise be scored as the project's."""
+    vocab = saved_vocab(vocab_size, [p for p in (source, model_path.parent) if p])
+    if vocab is not None:
+        return vocab
+    vocab = json.loads((HERE / "vocab.json").read_text())
+    if len(vocab) != vocab_size:
+        # A vocabulary neither saved nor found in the job's code: the token
+        # mapping is unknown, so the model cannot be scored; that says
+        # nothing about its quality.
+        raise NotMeasurable(
+            f"model vocabulary has {vocab_size} entries, not the project's, and the job saved no vocab.json"
+        )
+    return vocab
+
+
 def main() -> None:
     model_path = Path(sys.argv[1])
     source = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -123,17 +143,7 @@ def main() -> None:
     weights = _state_dict(model_path)
     vocab_size, embed_dim = weights["embedding.weight"].shape
     num_filters = weights["convs.0.weight"].shape[0]
-    vocab = json.loads((HERE / "vocab.json").read_text())
-    if len(vocab) != vocab_size:
-        # The job built its own vocabulary (e.g. over every split it read).
-        vocab = saved_vocab(vocab_size, [p for p in (source, *model_path.parents[:6]) if p])
-        if vocab is None:
-            # A vocabulary fixed in the job's code (e.g. every printable
-            # character) and never saved: the token mapping is unknown, so the
-            # model cannot be scored; that says nothing about its quality.
-            raise NotMeasurable(
-                f"model vocabulary has {vocab_size} entries, not the project's, and the job saved no vocab.json"
-            )
+    vocab = choose_vocab(vocab_size, model_path, source)
     model = smiles_cnn(vocab_size, embed_dim, num_filters)
     model.load_state_dict(weights)
     model.eval()

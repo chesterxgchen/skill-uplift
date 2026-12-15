@@ -1170,27 +1170,34 @@ def _expected_unset_simulator_workspace_probe(event: dict[str, Any]) -> bool:
     )
 
 
-# A command that only waits for a background job: a poll loop or a sleep.
-_WAIT_COMMAND = re.compile(r"^\s*(until|while)\b.*\b(pgrep|pidof|kill\s+-0|ps)\b|^\s*sleep\s+\d", re.S)
 # The agent's tool stopped it (Claude Code: 10-minute limit, or a refused long sleep).
 _WAIT_STOPPED = re.compile(r"timedOutAfterMs|Blocked: sleep|[Cc]ommand timed out")
-
-
-_WAIT_HEAD = re.compile(r"^\s*((until|while)\b.*?\bdone\b|sleep\s+[\d.]+[smh]?)", re.S)
-# Read-only commands an agent checks a job's status with after a wait.
-_STATUS_READERS = {"tail", "cat", "head", "grep", "egrep", "rg", "wc", "ls", "echo", "find", "stat", "du",
-                   "pgrep", "ps", "test", "true", "date", "sort", "uniq", "cut"}
+# A wait for a background job: a loop polling a process whose body only sleeps,
+# or a plain sleep. Nothing in it can run or change anything.
+_SLEEP = r"sleep\s+[\d.]+[smh]?"
+_WAIT_HEAD = re.compile(
+    r"^\s*(?:(?:until|while)\s+(?:!\s*)?(?:pgrep|pidof|kill\s+-0)\b[^;&|\n]*(?:\|\s*grep\b[^;&|\n]*)?"
+    rf"\s*;\s*do\s+{_SLEEP}\s*;?\s*done\b|{_SLEEP})"
+)
+# Read-only commands an agent checks a job's status with after a wait, and the
+# arguments that would make one of them write.
+_STATUS_READERS = {"tail", "cat", "head", "grep", "egrep", "rg", "wc", "ls", "echo", "stat", "du",
+                   "pgrep", "ps", "test", "true", "date", "cut", "find"}
+_WRITING_ARGS = re.compile(r"^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$")
 
 
 def _wait_only(command: str) -> bool:
-    """A wait (a poll loop on a process, or a sleep), alone or followed only by
-    read-only status checks; anything else (python job.py) is real work."""
+    """A wait, alone or followed only by read-only status checks; anything else
+    (python job.py, find -delete, a redirect into a file) is real work."""
     head = _WAIT_HEAD.match(command)
-    if not head or not _WAIT_COMMAND.match(command[:head.end()]):
+    if not head:
         return False
-    for seg in re.split(r"&&|\|\||;|\||\n", command[head.end():]):
+    rest = command[head.end():]
+    if re.search(r"(^|[^\d&])>>?\s*(?!/dev/null\b)\S", re.sub(r"\d?>&\d", "", rest)):
+        return False  # output written to a file
+    for seg in re.split(r"&&|\|\||;|\||\n", rest):
         words = [w for w in seg.split() if not re.match(r"^(\d?>|<|/dev/null$)", w)]
-        if words and words[0] not in _STATUS_READERS:
+        if words and (words[0] not in _STATUS_READERS or any(_WRITING_ARGS.match(w) for w in words)):
             return False
     return True
 
