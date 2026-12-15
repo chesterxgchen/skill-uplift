@@ -71,6 +71,17 @@ def _part_mean(graded: dict, arm: str, name: str) -> float | None:
 
 
 DETERMINISTIC = "deterministic metrics"
+# Documented run-to-run variation: differences inside it are noise, not issues.
+SCORE_NOISE = 0.05
+TOKEN_NOISE = 0.20
+
+
+def tokens_worse(base, skills) -> bool:
+    return bool(base and skills and skills > base * (1 + TOKEN_NOISE))
+
+
+def score_worse(base, skills) -> bool:
+    return base is not None and skills is not None and base - skills > SCORE_NOISE
 
 
 def _recorded(path: Path, key: str) -> str | None:
@@ -240,7 +251,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
     commits = {t["commit"] for t in tasks}
     for t in tasks:
         b, k, task = t["arms"]["baseline"], t["arms"]["with_skills"], t["task"]
-        if b["tokens"] and k["tokens"] and k["tokens"] > b["tokens"]:
+        if tokens_worse(b["tokens"], k["tokens"]):
             token_flags.append(
                 f"- **{task}**: {_fmt(k['tokens'], 'int')} tokens with skills vs {_fmt(b['tokens'], 'int')} "
                 f"baseline ({_change_pct(b['tokens'], k['tokens'])})"
@@ -290,7 +301,7 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
 
     lines += found_issues.markdown(found_issues.collect(tasks, merge_file), out_dir, {t["run"]: t["run_dir"] for t in tasks})
     if token_flags:
-        lines += ["", "## With skills used more tokens than baseline", "", *token_flags]
+        lines += ["", "## With skills used more tokens than baseline (beyond run-to-run variation)", "", *token_flags]
     if gaps:
         lines += ["", "## With-skills checks that did not always pass", "", *gaps]
     why_rows = [(t["task"], why.summary_line(t.get("why")), t.get("why")) for t in tasks if t.get("why")]

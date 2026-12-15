@@ -493,7 +493,22 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     run = {**cut, "phase": "run and validate", "base_phase": "run and validate"}
     assert _skill_text_cut([cut, whole, run]) == [{
         "files": ["nvflare-shared/references/conversion-common.md", "nvflare-shared/references/dependency-install.md"],
-        "cut": "689 tokens"}]
+        "cut": "689 tokens", "recovered": True}]
+    # Not read again whole: the cut part never reached the agent.
+    assert _skill_text_cut([cut, run])[0]["recovered"] is False
+    assert _skill_text_cut([cut, cut])[0]["recovered"] is False
+    # A loop over several SKILL.md files names none; a later whole SKILL.md read recovers it.
+    survey = {**cut, "command": "for p in /root/.agents/skills/nvflare-{orient,shared}/SKILL.md; do sed -n 1,220p $p; done"}
+    chosen = {**whole, "command": "cat /root/.agents/skills/nvflare-shared/SKILL.md"}
+    assert _skill_text_cut([survey, chosen])[0]["recovered"] is True
+    assert _skill_text_cut([survey, run])[0]["recovered"] is False
+
+
+def test_attention_lists_only_items_that_need_a_fix():
+    from skill_uplift.summary import score_worse, tokens_worse
+
+    assert not tokens_worse(100, 115) and tokens_worse(100, 125)
+    assert not score_worse(0.92, 0.88) and score_worse(0.92, 0.80)
 
 
 def test_each_retry_records_its_command_and_error():
