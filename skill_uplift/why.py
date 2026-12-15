@@ -312,16 +312,18 @@ def _missing_lines(a: dict, path: str, lines) -> tuple[int, int] | None:
     return (max(first, 1), min(last, total))
 
 
-def _range_reads(actions: list[dict], path: str) -> list[tuple[int, int]]:
-    """Line ranges of the file printed whole by later sed -n 'a,bp' reads that succeeded."""
+def _range_reads(actions: list[dict], operand: str) -> list[tuple[int, int]]:
+    """Line ranges of the same file (the cut read's exact operand) that later sed -n 'a,bp'
+    reads printed: from a, as many lines as the output holds, never past b."""
     out = []
     for b in actions:
         m = _SED_RANGE.match(" ".join(b["command"].split())) if b["is_command"] else None
-        doc = re.search(_SKILL_DOC.pattern + "$", m.group(3)) if m else None
-        if (doc and doc.group(1) == path
+        if (m and m.group(3).strip("'\"") == operand
                 and not (b["failed"] or b.get("status_failed")) and b["output"].strip()
                 and not _TRUNCATED.search(b["output"])):
-            out.append((int(m.group(1)), int(m.group(2))))
+            start = int(m.group(1))
+            shown = len(b["output"].rstrip("\n").splitlines())
+            out.append((start, min(int(m.group(2)), start + shown - 1)))
     return out
 
 
@@ -350,7 +352,8 @@ def _skill_text_cut(actions: list[dict], lines=None) -> list[dict]:
             if not recovered and len(files) == 1:
                 # A cut single-file read is also recovered by later line-range reads of the cut part.
                 span = _missing_lines(a, files[0], lines)
-                recovered = span is not None and _covered(span, _range_reads(actions[i + 1:], files[0]))
+                operand = (_words(a["command"]) or ["", ""])[-1]
+                recovered = span is not None and _covered(span, _range_reads(actions[i + 1:], operand))
             out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
                         "recovered": recovered})
     return out
@@ -554,10 +557,18 @@ def _short(command: str, n: int) -> str:
     return _ENV_PREFIX.sub("", one)[:n]
 
 
+def _executable(segment: str) -> str:
+    """The program a shell segment runs: past VAR=value settings and env/command/exec."""
+    words = _ENV_PREFIX.sub("", " ".join(segment.split())).split()
+    while words and words[0] in ("env", "command", "exec", "builtin"):
+        words = words[1:]
+    return words[0].rsplit("/", 1)[-1] if words else ""
+
+
 def _missing_in_skills(command: str, output: str) -> bool:
     """Every missing-path diagnostic from a tool the command ran ("cat: <path>: No such
     file or directory", not printed file text) names a path under skills/."""
-    tools = {seg.split()[0].rsplit("/", 1)[-1] for seg in re.split(r"[;&|\n]+", command) if seg.split()}
+    tools = {t for seg in re.split(r"[;&|\n]+", command) if (t := _executable(seg))}
     paths = []
     for line in output.splitlines():
         head, _, rest = line.partition(": ")

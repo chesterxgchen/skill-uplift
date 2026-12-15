@@ -773,14 +773,18 @@ def test_line_range_rereads_recover_a_cut_only_when_they_cover_it():
     cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
            "command": f"cat {path}", "output": head + "…500 tokens truncated…\n" + tail}
 
-    def sed(a, b):
-        return {**cut, "command": f"sed -n '{a},{b}p' {path}", "output": "text\n"}
+    def sed(a, b, where=path):
+        return {**cut, "command": f"sed -n '{a},{b}p' {where}", "output": "x\n" * (b - a + 1)}
 
     lines = {"nvflare-x/references/guide.md": 100}.get
     assert _skill_text_cut([cut, sed(5, 60), sed(61, 95)], lines)[0]["recovered"] is True
     assert _skill_text_cut([cut, sed(5, 60)], lines)[0]["recovered"] is False  # lines 61-91 unseen
     assert _skill_text_cut([cut, sed(5, 95)], None)[0]["recovered"] is False  # file length unknown
     assert _skill_text_cut([cut, {**sed(1, 100), "status_failed": True}], lines)[0]["recovered"] is False
+    # Another checkout with the same skills/... suffix, or a short output, does not count.
+    assert _skill_text_cut([cut, sed(5, 95, "/old/skills/nvflare-x/references/guide.md")],
+                           lines)[0]["recovered"] is False
+    assert _skill_text_cut([cut, {**sed(5, 95), "output": "x\nx\n"}], lines)[0]["recovered"] is False
 
 
 def test_bare_assertion_gets_its_source_line_and_lookups_are_not_skill_reads():
@@ -816,10 +820,14 @@ def test_review_round_one_cases_for_cut_ranges_heredocs_and_lookup_phases():
                            lines)[0]["recovered"] is False
     two = {**cut, "command": f"cat {path} notes.txt"}
     assert _skill_text_cut([two, {**sed, "command": f"sed -n '1,100p' {path}"}], lines)[0]["recovered"] is False
+    assert _skill_text_cut([cut, {**sed, "command": f"sed -n '11,95p' {path}", "output": "x\n" * 85}],
+                           lines)[0]["recovered"] is True
 
     command = "python - <<'PY'\nx = 1\nassert x == 1\nPY\npython - <<'PY'\nx = 2\nassert x == 3\nPY"
     output = 'File "<stdin>", line 2, in <module>\nAssertionError'
     assert _with_source("AssertionError", command, output) == "AssertionError"  # two heredocs: ambiguous
+    redirected = "python - <<'PY'\nx = 1\nassert x == 1\nPY\npython - <<'PY' 2>&1\nx = 2\nassert x == 3\nPY"
+    assert _with_source("AssertionError", redirected, output) == "AssertionError"
 
     retry = {"is_command": True, "retry": True, "failed": True, "job": False, "job_failed": False,
              "phase": "read skills", "base_phase": "read skills",
@@ -827,3 +835,7 @@ def test_review_round_one_cases_for_cut_ranges_heredocs_and_lookup_phases():
              "output": "# Skill\nsee skills/a: No such file or directory\n"
                        "cat: ./missing-data: No such file or directory"}
     assert _retries([retry])[0]["phase"] == "explore"
+    for prefix in ("LC_ALL=C ", "command ", "env LC_ALL=C "):
+        missing = {**retry, "command": f"{prefix}cat /root/.agents/skills/x/missing.md",
+                   "output": "cat: /root/.agents/skills/x/missing.md: No such file or directory"}
+        assert _retries([missing])[0]["phase"] == "read skills", prefix
