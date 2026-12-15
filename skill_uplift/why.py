@@ -210,6 +210,7 @@ def trial_breakdown(record: Path) -> dict | None:
                 result = result or {}
                 act = {"t": stamp, "command": command, "output": output, "is_command": True, "job": job,
                        "failed": block.get("id") in counted,
+                       "status_failed": result.get("status") == "failed",
                        "job_failed": job and result.get("status") == "failed",
                        "phase": phase_of(command, output, job)}
             else:
@@ -252,20 +253,16 @@ _TRUNCATED = re.compile(r"(\d[\d,]*) (tokens|characters|chars|lines) truncated")
 _SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md)")
 
 
-# A whole-file print: cat with its output not piped into another command (head, sed).
-_CAT = re.compile(r"(?:^|[;&]\s*)cat\s+([^;&|\n]+)(?=$|[;&\n])")
+# A whole-file print: cat with its output neither piped on (head, sed) nor redirected.
+_CAT = re.compile(r"(?:^|[;&]\s*)cat\s+([^;&|<>\n]+)(?=$|[;&\n])")
 
 
 def _full_reads(a: dict) -> set[str]:
-    """Skill files this action read whole and successfully: a cat not piped on, or a
-    Read without offset or limit. A listing, head, sed range or failed read is not one."""
-    if a["failed"] or a.get("job_failed") or _TRUNCATED.search(a["output"]):
-        return set()
-    if not a["is_command"]:
-        name = a["command"].lower()
-        return set(_SKILL_DOC.findall(a.get("skill_text", ""))) if name in ("read", "view") and not a.get("partial") \
-            else set()
-    if not a["output"].strip():
+    """Skill files this action read whole and successfully, with the text recorded: a
+    shell cat that printed it (not piped on or redirected). A listing, head, sed range,
+    failed read, or a tool Read (its result is not recorded) is not one."""
+    if (not a["is_command"] or a["failed"] or a.get("status_failed") or not a["output"].strip()
+            or _TRUNCATED.search(a["output"])):
         return set()
     return {f for args in _CAT.findall(a["command"]) for f in _SKILL_DOC.findall(args)}
 
@@ -346,6 +343,19 @@ def _mark_retries(actions: list[dict]) -> None:
             a["phase"] = "recover"
 
 
+_LOG_TARGET = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*([^\s;&|<>]+)")
+
+
+def _log_evidence(failed: dict, later: list[dict]) -> list[str]:
+    """What later commands printed that can explain a failure: only commands whose
+    recorded result succeeded and, when the failed command wrote to a log, that read it."""
+    ok = [x for x in later if x["is_command"] and not (x["failed"] or x.get("status_failed") or x["job_failed"])]
+    logs = {p.rsplit("/", 1)[-1] for p in _LOG_TARGET.findall(failed["command"]) if p not in ("&1", "/dev/null")}
+    if logs:
+        ok = [x for x in ok if any(name in x["command"] for name in logs)]
+    return [x["output"] for x in ok]
+
+
 _LOOP_PHASES = {"run and validate", "write", "install"}
 _LOOP_WINDOW = 12  # commands; a "fix" further away is a new attempt, not this loop's end
 
@@ -373,8 +383,7 @@ def _loops(actions: list[dict]) -> list[dict]:
             "trigger": error_class(a["output"]),
             # Evidence only from later commands that succeeded: a failed lookup (a missing log)
             # prints its own error, not the job's.
-            "error": _last_error_line(a["output"], [x["output"] for x in span[1:]
-                                                    if x["is_command"] and not (x["failed"] or x["job_failed"])]),
+            "error": _last_error_line(a["output"], _log_evidence(a, span[1:])),
             "command": _short(a["command"], 160),
             "phase": a["base_phase"],
             "fixed": end is not None,

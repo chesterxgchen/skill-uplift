@@ -506,7 +506,12 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     path = "/root/.agents/skills/nvflare-shared/SKILL.md"
     for partial in ({**whole, "command": f"ls -l {path}"}, {**whole, "command": f"head -n 3 {path}"},
                     {**whole, "command": f"cat {path} | head -n 3"},
-                    {**whole, "command": f"cat {path}", "failed": True}):
+                    {**whole, "command": f"cat {path}", "failed": True},
+                    {**whole, "command": f"cat {path}", "status_failed": True},
+                    {**whole, "command": f"cat {path} > /tmp/skill.md && wc -l /tmp/skill.md"},
+                    {**whole, "command": f"cat {path}", "output": ""},
+                    {"is_command": False, "command": "Read", "output": "", "failed": False,
+                     "skill_text": path, "phase": "read skills"}):
         assert _skill_text_cut([survey, partial])[0]["recovered"] is False, partial["command"]
 
 
@@ -706,6 +711,11 @@ def test_failed_log_lookup_is_not_the_jobs_error():
     actions = [act("python job.py > sim.log 2>&1", "", failed=True, job=True),
                act("tail -20 /tmp/x/missing.log", "tail: cannot open '/tmp/x/missing.log': No such file or directory",
                    failed=True),
+               # Exited 1, but not a counted retry: its recorded status still marks it failed.
+               {**act("tail /tmp/run.log", "tail: cannot open '/tmp/run.log': No such file or directory"),
+                "status_failed": True},
+               # Succeeded, but read another file: not the failed job's log.
+               act("cat notes.txt", "ValueError: unrelated"),
                act("tail -20 sim.log", "INFO start\nRuntimeError: CUDA out of memory"),
                act("python job.py > sim.log 2>&1", "done", job=True)]
     (loop,) = _loops(actions)
@@ -726,3 +736,9 @@ def test_attention_skips_notes_and_scanner_limits_only():
     assert not scanner_limit_only(missing, "security")
     assert not scanner_limit_only({**gate, "security": {"incomplete_checks": ["Dependency Vulnerability Audit"]}},
                                   "security")
+    # The stored list is capped: the decision uses the full count when recorded ...
+    capped = [{"at": f"SKILL.md:{i}", "false_positive": True} for i in range(20)]
+    assert not scanner_limit_only({**gate, "unresolved_references": capped, "real_missing_references": 1}, "security")
+    assert scanner_limit_only({**gate, "unresolved_references": capped, "real_missing_references": 0}, "security")
+    # ... and an older, capped result without it is not assumed clean.
+    assert not scanner_limit_only({**gate, "unresolved_references": capped}, "security")

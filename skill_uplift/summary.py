@@ -99,7 +99,13 @@ def scanner_limit_only(skill: dict, area: str) -> bool:
     reference that may be a real missing file, and no incomplete check besides the scan."""
     if not skill.get("scanner_notes"):
         return False
-    if any(not r.get("false_positive") for r in skill.get("unresolved_references") or []):
+    from skill_uplift.skill_gates import MAX_UNRESOLVED
+
+    shown = skill.get("unresolved_references") or []
+    real = skill.get("real_missing_references")
+    if real is None:  # older results: only the capped list, so a full list is unknown
+        real = 1 if len(shown) >= MAX_UNRESOLVED else sum(not r.get("false_positive") for r in shown)
+    if real:
         return False
     return (set(skill.get("incomplete") or []) <= {"skillspector"}
             and set((skill.get(area) or {}).get("incomplete_checks") or []) <= {"Security Scan"})
