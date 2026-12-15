@@ -266,7 +266,16 @@ def _full_reads(a: dict) -> set[str]:
             or _TRUNCATED.search(a["output"])):
         return set()
     command = a["command"].strip()
-    return set(_SKILL_DOC.findall(command)) if _CAT_ONLY.match(command) else set()
+    if not _CAT_ONLY.match(command):
+        return set()
+    # Whole operands only: SKILL.md.bak is not SKILL.md.
+    found = set()
+    for part in command.split("&&"):
+        for operand in (_words(part) or [])[1:]:
+            m = re.search(_SKILL_DOC.pattern + "$", operand)
+            if m:
+                found.add(m.group(1))
+    return found
 
 
 def _skill_text_cut(actions: list[dict]) -> list[dict]:
@@ -345,7 +354,23 @@ def _mark_retries(actions: list[dict]) -> None:
             a["phase"] = "recover"
 
 
-_LOG_READERS = {"cat", "tail", "head", "less", "grep", "rg", "sed"}
+# Readers whose output is the file's text: a search (grep, rg) or edit (sed) has a
+# pattern operand and is not one.
+_LOG_READERS = {"cat", "tail", "head", "less"}
+_VALUE_OPTIONS = {"-n", "-c", "--lines", "--bytes"}
+
+
+def _single_operand(words: list[str]) -> str | None:
+    """A reader's one file operand, or None when it reads none or several files."""
+    operands, skip = [], False
+    for w in words[1:]:
+        if skip:
+            skip = False
+        elif w in _VALUE_OPTIONS:
+            skip = True
+        elif not w.startswith("-"):
+            operands.append(w)
+    return operands[0] if len(operands) == 1 else None
 
 
 def _words(command: str) -> list[str] | None:
@@ -386,8 +411,9 @@ def _log_evidence(failed: dict, later: list[dict]) -> list[str]:
     out = []
     for x in ok:
         words = _words(x["command"])
+        # Output attributable to one file: a single reader of exactly one log path.
         if words and words[0] in _LOG_READERS and not set("|;&<>") & set(x["command"]) \
-                and any(w in logs for w in words[1:]):
+                and _single_operand(words) in logs:
             out.append(x["output"])
     return out
 

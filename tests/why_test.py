@@ -510,6 +510,7 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
                     {**whole, "command": f"cat {path}", "status_failed": True},
                     {**whole, "command": f"cat {path} > /tmp/skill.md && wc -l /tmp/skill.md"},
                     {**whole, "command": f"test -f setup.complete && cat {path}; echo checked", "output": "checked"},
+                    {**whole, "command": f"cat {path}.bak"},
                     {**whole, "command": f"cat {path}", "output": ""},
                     {"is_command": False, "command": "Read", "output": "", "failed": False,
                      "skill_text": path, "phase": "read skills"}):
@@ -756,5 +757,8 @@ def test_job_log_evidence_needs_the_exact_path():
     cur = act("tail -n 50 current/simulation.log", "RuntimeError: CUDA out of memory")
     assert _log_evidence(job, [old, cur]) == ["RuntimeError: CUDA out of memory"]
     assert _log_evidence(job, [old]) == []  # ambiguous: no evidence rather than the wrong log
+    both = act("tail -20 old/simulation.log current/simulation.log", "ValueError: old run")
+    grep = act("grep current/simulation.log notes.txt", "ValueError: notes")
+    assert _log_evidence(job, [both, grep]) == []
     quoted = act('python job.py > "/tmp/run dir/sim.log" 2>&1', "")
     assert _log_evidence(quoted, [act('tail "/tmp/run dir/sim.log"', "KeyError: x")]) == ["KeyError: x"]
