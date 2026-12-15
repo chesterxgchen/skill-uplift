@@ -18,6 +18,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -42,6 +43,7 @@ NOT_MEASURABLE = 4
 # code and saved none, it is read from that code (vocab_from_code.py).
 VOCAB_FROM_CODE = {"ames"}
 VOCAB_TIMEOUT_SECONDS = 120
+CLEANUP_TIMEOUT_SECONDS = 30
 MAX_SOURCE_BYTES = 1_000_000
 
 
@@ -151,7 +153,11 @@ def _vocab_from_code(trial_dir: Path, task_dir: Path, image: str, dst_dir: Path)
             return
         finally:
             # A timeout kills only the docker client: stop the container running the trial's code.
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            try:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=CLEANUP_TIMEOUT_SECONDS)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                print(f"warning: could not remove extractor container {name}: {type(exc).__name__}",
+                      file=sys.stderr)
     for n, vocab in enumerate(found if isinstance(found, list) else []):
         if isinstance(vocab, dict) and all(isinstance(k, str) and type(v) is int for k, v in vocab.items()):
             (dst_dir / f"vocab_code_{n}.json").write_text(json.dumps(vocab))

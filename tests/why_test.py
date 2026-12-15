@@ -559,6 +559,11 @@ def test_a_wait_followed_by_real_work_is_not_a_stopped_wait():
     assert not is_stopped_wait({"command": "sleep 2 && cd x && python job.py", "output": out})
     assert is_stopped_wait({"command": "while pgrep -f job.py; do sleep 5; done; grep -c epoch run.log",
                             "output": out})
+    # A loop body that does work, or a status command that writes, is not a wait.
+    assert not is_stopped_wait({"command": "while pgrep -f worker.py; do python job.py; sleep 1; done",
+                                "output": out})
+    assert not is_stopped_wait({"command": "sleep 1; find . -name output.tmp -delete", "output": out})
+    assert not is_stopped_wait({"command": "sleep 3; tail run.log > copy.log", "output": out})
 
 
 def test_a_permission_error_is_not_a_missing_file():

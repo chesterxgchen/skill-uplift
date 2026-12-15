@@ -55,3 +55,41 @@ def test_the_extractor_container_is_removed_when_it_times_out(tmp_path, monkeypa
     name = calls[0][calls[0].index("--name") + 1]
     assert calls[-1] == ["docker", "rm", "-f", name]
     assert not list(tmp_path.glob("vocab*.json"))
+
+
+def test_the_jobs_mapping_wins_over_the_projects_of_the_same_size(tmp_path):
+    ev = _evaluate()
+    project = json.loads((EVALUATE.parent / "vocab.json").read_text())
+    swapped = dict(project)
+    swapped["C"], swapped["N"] = project["N"], project["C"]
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    model = model_dir / "global_model.pt"
+    assert ev.choose_vocab(len(project), model) == project  # the job left none
+    (model_dir / "vocab_code_0.json").write_text(json.dumps(swapped))
+    assert ev.choose_vocab(len(project), model) == swapped
+
+
+def test_the_vocabulary_search_stays_beside_the_model(tmp_path):
+    ev = _evaluate()
+    other = {"<pad>": 0, "<unk>": 1, "N": 2, "C": 3}
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "vocab.json").write_text(json.dumps(other))  # elsewhere in the container
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "vocab_code_0.json").write_text(json.dumps({"<pad>": 0, "<unk>": 1, "C": 2, "N": 3}))
+    assert ev.choose_vocab(4, model_dir / "global_model.pt") == {"<pad>": 0, "<unk>": 1, "C": 2, "N": 3}
+
+
+def test_a_failed_cleanup_is_reported_and_does_not_stop_scoring(tmp_path, monkeypatch, capsys):
+    trial = tmp_path / "trial"
+    (trial / "verifier/evidence/workspace/source").mkdir(parents=True)
+
+    def run(command, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(command, 1)
+        raise OSError("docker missing")
+
+    monkeypatch.setattr(model_eval.subprocess, "run", run)
+    model_eval._vocab_from_code(trial, tmp_path / "task", "image", tmp_path)
+    assert "could not remove extractor container" in capsys.readouterr().err
