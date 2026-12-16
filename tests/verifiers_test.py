@@ -986,3 +986,21 @@ def test_fedstats_results_in_the_project_folder_are_found_when_data_dir_is_the_p
         p.write_text("{}")
     found = set(check.walk_files(tmp_path))
     assert result in found and site_input not in found
+
+
+def test_train_final_model_ignores_models_older_than_the_agent(tmp_path, monkeypatch):
+    import os
+
+    check = _load("train_model_age", TEMPLATES / "train" / "tests" / "check.py")
+    baseline = tmp_path / "baseline_manifest.json"
+    baseline.write_text("{}")
+    monkeypatch.setattr(check, "BASELINE", baseline)
+    server = tmp_path / "sim" / "server" / "simulate_job"
+    server.mkdir(parents=True)
+    stale, fresh = server / "FL_global_model.pt", server / "latest.pt"
+    stale.write_text("old")
+    fresh.write_text("new")
+    old, new = baseline.stat().st_mtime - 100, baseline.stat().st_mtime + 100
+    os.utime(stale, (old, old))
+    os.utime(fresh, (new, new))
+    assert check.final_global_model(tmp_path / "sim") == fresh

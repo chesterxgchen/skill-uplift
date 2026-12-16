@@ -228,6 +228,8 @@ def load(run_dir: Path) -> dict | None:
         return None
     if not isinstance(data, dict) or data.get("schema") != SCHEMA or data.get("based_on") != _fingerprint(run_dir):
         return None
+    if why.load(run_dir) is None:
+        return None  # made from an outdated breakdown (an older why.json schema)
     return data
 
 

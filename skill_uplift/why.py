@@ -1107,9 +1107,10 @@ def write(run_dir: Path) -> Path | None:
         return None
     if out.is_symlink():
         raise SystemExit(f"Refusing to write {out}: it is a link")
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(out)
+    from skill_uplift.runlock import write_report_file
+
+    # Exclusive temp file, never through a link, replaced atomically.
+    write_report_file(out, json.dumps(data, indent=2) + "\n")
     return out
 
 
