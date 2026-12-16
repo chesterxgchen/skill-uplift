@@ -56,23 +56,22 @@ def unreadable_calls(events_text: str) -> tuple[int, int]:
     return unread, total
 
 
-def share(record_dir: Path) -> float | None:
-    """Share of a trial's command-running tool calls the harness could not read;
-    None without an events file."""
+def share(record_dir: Path) -> float:
+    """Share of a trial's command-running tool calls the harness could not read. A
+    missing or empty trace (no agent events) is wholly unread (1.0): nothing parsed
+    would otherwise show as zero commands and retries. Used by every caller, so scoring,
+    the breakdown and the reports agree."""
     events = Path(record_dir) / "agent_events.jsonl"
     if not events.is_file():
-        return None
-    unread, total = unreadable_calls(events.read_text(errors="replace"))
+        return 1.0
+    text = events.read_text(errors="replace")
+    if not _has_agent_events(text):
+        return 1.0
+    unread, total = unreadable_calls(text)
     return unread / total if total else 0.0
 
 
-def scored_share(record_dir: Path) -> float | None:
-    """share() for scoring and the breakdown: a missing or empty trace (no agent events)
-    is wholly unread (1.0), as nothing parsed would score as zero commands and retries."""
-    events = Path(record_dir) / "agent_events.jsonl"
-    if not events.is_file() or not _has_agent_events(events.read_text(errors="replace")):
-        return 1.0
-    return share(record_dir)
+scored_share = share  # one check for scoring, the breakdown and the reports
 
 
 def _has_agent_events(text: str) -> bool:
@@ -81,7 +80,13 @@ def _has_agent_events(text: str) -> bool:
             event = json.loads(line)
         except ValueError:
             continue
-        if isinstance(event, dict) and event.get("event_type") == "assistant":
+        if not isinstance(event, dict):
+            continue
+        message = event.get("message")
+        # An assistant event, a recorded message with content, or a raw Codex item: the agent
+        # did something. Lifecycle lines alone ({"type": "thread.started"}) are an empty trace.
+        if (event.get("event_type") == "assistant" or (isinstance(message, dict) and message.get("content"))
+                or isinstance(event.get("item"), dict)):
             return True
     return False
 

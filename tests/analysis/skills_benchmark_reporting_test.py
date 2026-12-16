@@ -1026,7 +1026,8 @@ def test_benchmark_reports_read_canonical_record_layout(tmp_path):
     assert "| With skills | ames-lightning | Lightning target | agent=codex, model=default | not captured |" in insights
     assert "### Skill Evidence" in insights
     assert "| Run | Skills available | Skills inspected | Skills applied/used | Shared refs read |" in insights
-    assert "| No skills baseline | not enabled | none | none | none |" in insights
+    na = "NA (commands not readable)"  # the baseline trace is empty: nothing inspected or read can be shown
+    assert f"| No skills baseline | not enabled | {na} | none | {na} |" in insights
     assert "| With skills | not recorded | nvflare-convert-pytorch | nvflare-convert-pytorch | none |" in insights
     assert "## Run Identity" in insights
     assert "| No skills baseline | codex | default | scenario | without_skills | not captured |" in insights
