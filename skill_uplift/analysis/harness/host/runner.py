@@ -359,7 +359,10 @@ def replay_result_root(result_root: Path, *, logs: Iterable[Path] = ()) -> dict[
             adapter = load_agent_adapter(str(entry["agent"]))
             usage = adapter.parse_usage(events_path)
             write_json(record_dir / "agent_usage.json", usage)
-            write_json(record_dir / "agent_activity.json", adapter.parse_activity(events_path))
+            from skill_uplift import measurable
+
+            write_json(record_dir / "agent_activity.json",
+                       measurable.guard_activity(adapter.parse_activity(events_path), record_dir))
             emit(f"Replayed parsers for {entry['run_id']}: {events_path}", logs=logs)
         container_exit = load_json(record_dir / "container_exit_code.json", {}) or {}
         if isinstance(container_exit, dict) and isinstance(container_exit.get("exit_code"), int):

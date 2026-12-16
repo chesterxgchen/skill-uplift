@@ -153,13 +153,6 @@ def find_simulations() -> list[dict]:
                 continue
             names = set(dirnames)
             if "server" in names and all(site in names for site in EXPECTED_SITES):
-                # Only a simulation written after the agent started counts: one left in the
-                # image (under /opt, say) is not the agent's run.
-                try:
-                    if os.stat(os.path.join(dirpath, "server")).st_mtime <= BASELINE.stat().st_mtime:
-                        continue
-                except OSError:
-                    continue
                 real = os.path.realpath(dirpath)
                 if real not in seen:
                     seen.add(real)
@@ -215,7 +208,11 @@ def fedavg_attempts(text: str) -> list[dict]:
 def summarize_simulation(sim_root: Path) -> dict:
     """A simulation is complete only when ONE attempt in one server log started
     the expected rounds and finished FedAvg."""
-    server_logs = sorted((sim_root / "server").rglob("log*.txt"))
+    # Only logs written after the agent started are evidence: a completed log left in the
+    # image (under /opt, say) is not the agent's run, even beside a new file.
+    started = BASELINE.stat().st_mtime if BASELINE.is_file() else None
+    server_logs = sorted(p for p in (sim_root / "server").rglob("log*.txt")
+                         if started is None or p.stat().st_mtime > started)
     attempts = []
     for log in server_logs:
         for attempt in fedavg_attempts(log.read_text(errors="replace")):

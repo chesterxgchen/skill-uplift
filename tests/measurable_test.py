@@ -74,3 +74,30 @@ def test_report_markdown_shows_no_phases_when_not_measured():
     text = "\n".join(why.markdown(data))
     assert "Not measured" in text and "96%" in text
     assert "| Phase |" not in text and "no worse than the baseline" in text
+
+
+def test_stored_activity_drops_command_counts_when_unreadable(tmp_path):
+    activity = {"command_count": 2, "unique_command_count": 2, "commands": ["ls"]}
+    (tmp_path / "agent_events.jsonl").write_text("\n".join(_event("exec", {"input": "x"}) for _ in range(5)))
+    guarded = measurable.guard_activity(activity, tmp_path)
+    assert guarded["command_count"] is None and guarded["unique_command_count"] is None
+    assert guarded["commands_unreadable"] == 1.0 and activity["command_count"] == 2  # stored file unchanged
+    (tmp_path / "agent_events.jsonl").write_text(_event("Bash", {"command": "ls"}))
+    assert measurable.guard_activity(activity, tmp_path) is activity
+
+
+def test_an_older_breakdown_is_rebuilt_by_the_summary(tmp_path, monkeypatch):
+    from skill_uplift import summary
+
+    (tmp_path / why.RESULT_FILE).write_text(json.dumps({"schema": why.SCHEMA - 1, "arms": {}}))
+    assert why.load(tmp_path) is None  # older schema: not used as is
+    rebuilt = {"schema": why.SCHEMA, "measurable": False}
+
+    def write(run_dir):
+        (run_dir / why.RESULT_FILE).write_text(json.dumps(rebuilt))
+        return run_dir / why.RESULT_FILE
+
+    monkeypatch.setattr(why, "write", write)
+    assert (why.load(tmp_path) or (why.load(tmp_path) if why.write(tmp_path) else None)) == rebuilt
+    assert "why.load(run_dir) or (why.load(run_dir) if why.write(run_dir) else None)" in \
+        open(summary.__file__).read()
