@@ -101,6 +101,10 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
         for name, record in why._records(run_dir).get(ARM, []):
             tr = why.trial_breakdown(record) or {}
             tr["trial"] = name
+            from skill_uplift import measurable
+
+            if not measurable.readable(tr.get("unreadable")):
+                continue  # skill reads come from the commands, which were not read
             opened = tr.get("skills_opened") or []
             for group in plugin.alternative_skills:
                 used = [s for s in opened if s in group]

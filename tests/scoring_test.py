@@ -254,7 +254,8 @@ def test_process_counts_use_the_engine_records(tmp_path):
     record.mkdir(parents=True)
     (record / "harbor_source.json").write_text(json.dumps({"trial_dir": "/x/with_skills/t__abc"}))
     (record / "run_summary.json").write_text(json.dumps({"command_count": 7}))
-    (record / "agent_events.jsonl").write_text("")
+    (record / "agent_events.jsonl").write_text(json.dumps({"event_type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}))  # a readable trace
     assert scoring.process_counts(tmp_path) == {
         "t__abc": {"commands": 7, "failed_commands": 0, "job_runs": 0, "retries": 0}
     }
@@ -299,7 +300,8 @@ def test_a_failed_job_run_and_its_rerun_count_one_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(_events, "agent_command_events", lambda run: [job_fail, other_fail, job_ok])
     monkeypatch.setattr(_logic, "command_failure_events", lambda run: [job_fail, other_fail])
     (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": 3}))
-    (tmp_path / "agent_events.jsonl").write_text("")
+    (tmp_path / "agent_events.jsonl").write_text(json.dumps({"event_type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}))  # a readable trace
     counts = scoring._process(tmp_path)
     # The failed job run is counted once, by its rerun; the failed install is one more.
     assert counts == {"commands": 3, "failed_commands": 2, "job_runs": 2, "retries": 2}
@@ -361,3 +363,34 @@ def test_arm_means_cover_measured_trials_and_say_how_many():
     assert measured_mean(m, "with_skills", "skill_quality", 3) == "1.00"
     # No measured trial: the arm stays n/a.
     assert m[("baseline", "outcome")] is None and measured_mean(m, "baseline", "outcome", 1) == "n/a"
+
+
+def test_one_unreadable_trial_drops_commands_and_retries_for_every_trial(tmp_path, monkeypatch):
+    counts = {
+        "baseline": {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": 0.9},
+        "with_skills": {"commands": 30, "failed_commands": 0, "job_runs": 1, "retries": 0},
+    }
+    monkeypatch.setattr(scoring, "process_counts", lambda _: counts)
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())], tmp_path)
+    for s in run["trials"]:  # one scale for both arms: neither is scored on commands or retries
+        assert s.overall_parts["commands"]["applies"] is False and s.overall_parts["retries"]["applies"] is False
+        assert "could not be read" in s.overall_parts["commands"]["reason"]
+
+
+def test_unreadable_trial_keeps_its_reason_when_the_stored_count_is_missing(tmp_path):
+    import json
+
+    (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": None}))
+    (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps({
+        "event_type": "assistant",
+        "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": "x"}}]}}) for _ in range(4)))
+    assert scoring._process(tmp_path)["unreadable"] == 1.0
+
+
+def test_a_missing_or_empty_trace_is_not_scored_as_zero_commands(tmp_path):
+    import json
+
+    (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": 0}))
+    assert scoring._process(tmp_path)["unreadable"] == 1.0  # no events file
+    (tmp_path / "agent_events.jsonl").write_text("")
+    assert scoring._process(tmp_path)["unreadable"] == 1.0  # empty trace

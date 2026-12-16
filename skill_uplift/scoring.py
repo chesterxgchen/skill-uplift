@@ -279,8 +279,15 @@ def _process(record_dir: Path) -> dict | None:
     from skill_uplift.analysis.harness.reports._events import agent_command_events
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
+    from skill_uplift import measurable
+
     summary = json.loads((record_dir / "run_summary.json").read_text())
     events_path = record_dir / "agent_events.jsonl"
+    # Readability first: an unreadable trial's stored command count may be None too, and the
+    # reason it is not scored is that its commands could not be read.
+    unread = measurable.scored_share(record_dir)
+    if not measurable.readable(unread):
+        return {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": unread}
     if summary.get("command_count") is None or not events_path.is_file():
         return None
     run = {"agent_events_text": events_path.read_text(errors="replace")}
@@ -364,6 +371,10 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     # A partial engine build (some trials without a record) would set the
     # benchmark from the trials it reached and zero the rest: use all or none.
     process_missing = bool(process) and any(t.trial not in process for t in trials)
+    # The same for unreadable commands: when any trial's commands could not be read, no
+    # trial in either arm is scored on commands or retries, so all compare on one scale.
+    unread_shares = [p["unreadable"] for p in process.values() if p.get("unreadable") is not None]
+    run_unread = max(unread_shares) if unread_shares else None
     if process_missing:
         process = {}
 
@@ -383,11 +394,17 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
         graded = s.graded or {}  # normalized by the host spec (clamped layout, etc.)
         parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
         s.process = process.get(t.trial, {})
+        unread = run_unread
         for name, value, bench in (
             ("time", t.agent_seconds, bench_time),
             ("tokens", _tokens(t), bench_tokens),
             ("commands", s.process.get("commands"), bench_commands),
         ):
+            if name == "commands" and unread is not None:
+                from skill_uplift import measurable
+
+                parts[name] = {"applies": False, "weight": OVERALL_WEIGHTS[name], "reason": measurable.note(unread)}
+                continue
             if bench is None:
                 why = (
                     "no trial passed the gates" if not qualified
@@ -399,7 +416,12 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
                 v, reason = _relative(value, bench, ok, name)
                 parts[name] = {"score": v, "weight": OVERALL_WEIGHTS[name], "reason": reason}
         retries = s.process.get("retries")
-        if retries is None:
+        if unread is not None:
+            from skill_uplift import measurable
+
+            parts["retries"] = {"applies": False, "weight": OVERALL_WEIGHTS["retries"],
+                                "reason": measurable.note(unread)}
+        elif retries is None:
             parts["retries"] = {"applies": False, "weight": OVERALL_WEIGHTS["retries"], "reason": "not recorded by the bench engine"}
         elif not ok:
             parts["retries"] = {"score": 0.0, "weight": OVERALL_WEIGHTS["retries"], "reason": "outcome gate failed"}

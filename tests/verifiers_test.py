@@ -921,3 +921,86 @@ def test_simulations_under_the_collected_artifacts_folder_are_searched(template)
     # the verifier must look there too.
     check = _load(f"{template}_roots", TEMPLATES / template / "tests" / "check.py")
     assert Path("/logs/artifacts") in check.SEARCH_ROOTS
+
+
+@pytest.mark.parametrize("template", ["train", "fedstats"])
+def test_results_anywhere_outside_system_folders_are_searched(template, tmp_path):
+    # An agent ran its stats job under /mnt/data (fedstats-image__TigigoM, sweep 213y); the
+    # verifier looked only in a fixed list and scored a correct run as missing.
+    check = _load(f"{template}_anywhere", TEMPLATES / template / "tests" / "check.py")
+    for name in ("mnt", "tmp", "srv", "proc", "usr", "logs"):
+        (tmp_path / name).mkdir()
+    roots = check.search_roots(tmp_path)
+    names = {p.name for p in roots}
+    assert {"mnt", "tmp", "srv"} <= names and not {"proc", "usr"} & names
+    assert tmp_path / "logs" / "artifacts" in roots and tmp_path / "logs" not in roots
+    assert roots[0] == check.WORKSPACE
+
+
+def test_fedstats_outputs_under_a_data_folder_are_found_but_not_the_input_dataset(tmp_path):
+    check = _load("fedstats_datadir", TEMPLATES / "fedstats" / "tests" / "check.py")
+    out = tmp_path / "mnt" / "data" / "run" / "statistics.json"
+    control = tmp_path / "mnt" / "control" / "statistics.json"
+    inputs = tmp_path / "inputs" / "site-1.json"
+    for p in (out, control, inputs):
+        p.parent.mkdir(parents=True)
+        p.write_text("{}")
+    found = set(check.walk_files(tmp_path, skip_paths=(tmp_path / "inputs",)))
+    assert out in found and control in found and inputs not in found
+
+
+def test_train_counts_only_server_logs_written_after_the_agent_started(tmp_path, monkeypatch):
+    import os
+
+    check = _load("train_stale", TEMPLATES / "train" / "tests" / "check.py")
+    baseline = tmp_path / "baseline_manifest.json"
+    baseline.write_text("{}")
+    monkeypatch.setattr(check, "BASELINE", baseline)
+    monkeypatch.setattr(check, "fedavg_attempts", lambda text: [{
+        "completed": True, "finished_fedavg": True, "rounds_started": [0, 1, 2], "errors": 0,
+        "best_model_rounds": []}])
+    sim = tmp_path / "opt" / "demo"
+    log = sim / "server" / "log.txt"
+    log.parent.mkdir(parents=True)
+    log.write_text("old run")
+    old, new = baseline.stat().st_mtime - 100, baseline.stat().st_mtime + 100
+    # An old completed log beside a new, unrelated server file: not the agent's run.
+    os.utime(log, (old, old))
+    (sim / "server" / "new.txt").write_text("x")
+    os.utime(sim / "server", (new, new))
+    assert check.summarize_simulation(sim)["completed"] is False
+    # A fresh completed log in a server folder that already existed: the agent's run.
+    os.utime(log, (new, new))
+    os.utime(sim / "server", (old, old))
+    assert check.summarize_simulation(sim)["completed"] is True
+
+
+def test_fedstats_results_in_the_project_folder_are_found_when_data_dir_is_the_project(tmp_path, monkeypatch):
+    # All fedstats tasks use data_dir = "."; only the site input folders are skipped.
+    check = _load("fedstats_project", TEMPLATES / "fedstats" / "tests" / "check.py")
+    monkeypatch.setattr(check, "DATA_DIR", tmp_path)
+    result = tmp_path / "out" / "statistics.json"
+    site_input = tmp_path / check.SITES[0] / "part.json"
+    for p in (result, site_input):
+        p.parent.mkdir(parents=True)
+        p.write_text("{}")
+    found = set(check.walk_files(tmp_path))
+    assert result in found and site_input not in found
+
+
+def test_train_final_model_ignores_models_older_than_the_agent(tmp_path, monkeypatch):
+    import os
+
+    check = _load("train_model_age", TEMPLATES / "train" / "tests" / "check.py")
+    baseline = tmp_path / "baseline_manifest.json"
+    baseline.write_text("{}")
+    monkeypatch.setattr(check, "BASELINE", baseline)
+    server = tmp_path / "sim" / "server" / "simulate_job"
+    server.mkdir(parents=True)
+    stale, fresh = server / "FL_global_model.pt", server / "latest.pt"
+    stale.write_text("old")
+    fresh.write_text("new")
+    old, new = baseline.stat().st_mtime - 100, baseline.stat().st_mtime + 100
+    os.utime(stale, (old, old))
+    os.utime(fresh, (new, new))
+    assert check.final_global_model(tmp_path / "sim") == fresh

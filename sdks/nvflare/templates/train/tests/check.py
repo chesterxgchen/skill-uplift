@@ -95,8 +95,25 @@ def _skills_injected() -> bool:
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
-# /logs/artifacts: the folder Harbor collects with the trial; agents may run there.
-SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"), Path("/logs/artifacts"))
+# System folders an agent's results never live in. Everything else at the top level is
+# searched, so a run the agent placed anywhere (/tmp, /mnt/data, /srv, a new folder)
+# is found; only files written after the agent started count, so this stays bounded.
+SYSTEM_DIRS = {"proc", "sys", "dev", "usr", "lib", "lib32", "lib64", "libx32", "bin", "sbin", "etc", "boot",
+               "run", "var", "snap", "logs"}
+
+
+def search_roots(top: Path = Path("/")) -> tuple[Path, ...]:
+    """Top-level folders to search, plus /logs/artifacts (the folder Harbor collects
+    with the trial; agents may run there). /logs itself holds the verifier's output."""
+    try:
+        found = [p for p in sorted(top.iterdir()) if p.name not in SYSTEM_DIRS and p.is_dir() and not p.is_symlink()]
+    except OSError:
+        found = []
+    roots = [WORKSPACE] + [p for p in found if p != WORKSPACE and WORKSPACE.is_relative_to(p) is False]
+    return tuple(roots) + (top / "logs" / "artifacts",)
+
+
+SEARCH_ROOTS = search_roots()
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages"}
 MAX_FILE_BYTES = 1_000_000
 MAX_TOTAL_BYTES = 30_000_000
@@ -191,7 +208,11 @@ def fedavg_attempts(text: str) -> list[dict]:
 def summarize_simulation(sim_root: Path) -> dict:
     """A simulation is complete only when ONE attempt in one server log started
     the expected rounds and finished FedAvg."""
-    server_logs = sorted((sim_root / "server").rglob("log*.txt"))
+    # Only logs written after the agent started are evidence: a completed log left in the
+    # image (under /opt, say) is not the agent's run, even beside a new file.
+    started = BASELINE.stat().st_mtime if BASELINE.is_file() else None
+    server_logs = sorted(p for p in (sim_root / "server").rglob("log*.txt")
+                         if started is None or p.stat().st_mtime > started)
     attempts = []
     for log in server_logs:
         for attempt in fedavg_attempts(log.read_text(errors="replace")):
@@ -696,7 +717,11 @@ def final_global_model(sim_root: Path) -> Path | None:
     server = sim_root / "server"
     if not server.is_dir():
         return None
-    models = [p for p in server.rglob("*") if p.is_file() and p.suffix in {".pt", ".pth", ".ckpt"}]
+    # Only models written after the agent started: an old FL_global_model.pt left in the
+    # workspace must not win over the run's own (newer) file.
+    started = BASELINE.stat().st_mtime if BASELINE.is_file() else None
+    models = [p for p in server.rglob("*") if p.is_file() and p.suffix in {".pt", ".pth", ".ckpt"}
+              and (started is None or p.stat().st_mtime > started)]
     named = [p for p in models if p.name == "FL_global_model.pt"]
     others = [p for p in models if "best" not in p.name.lower()]
     pick = named or others

@@ -187,7 +187,10 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "weights": graded["weights"],
                 # SkillEvaluator Tier-1 on the run's skills (None when not run).
                 "gates": skill_gates.load(run_dir),
-                "why": why.load(run_dir),
+                # An older breakdown (no readability check) is recomputed in memory; the run
+                # folder is not written (it may be archived or read-only). why_judge.load then
+                # gives no results, as they were made from the outdated file.
+                "why": why.load(run_dir) or why.analyze(run_dir),
                 # Who judged the code review and the suggested fixes (None: no judge ran).
                 "judges": judges_of(run_dir, graded),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.
@@ -327,6 +330,16 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
     from skill_uplift import issues as found_issues
 
     lines += found_issues.markdown(found_issues.collect(tasks, merge_file), out_dir, {t["run"]: t["run_dir"] for t in tasks})
+    unread = [t for t in tasks if (t.get("why") or {}).get("measurable") is False]
+    if unread:
+        from skill_uplift import measurable
+
+        lines += ["", "## Not measured", "",
+                  "Pass, outcome and tokens are measured for every task. For these tasks the harness could not "
+                  "read most of the agent's commands, so commands, retries, phases and skill-read checks are not "
+                  "reported (and skill quality and overall leave out commands and retries):", ""]
+        lines += [f"- **{t['task']}**: " + measurable.note(max((t['why']['arms'][a].get('unreadable') or 0)
+                                                              for a in t['why']['arms'])) for t in unread]
     if token_flags:
         lines += ["", "## With skills used more tokens than baseline (beyond run-to-run variation)", "", *token_flags]
     if gaps:
