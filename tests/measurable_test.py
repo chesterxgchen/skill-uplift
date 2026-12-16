@@ -111,3 +111,13 @@ def test_activity_signals_and_skill_inspection_show_na_when_unreadable():
     assert _sections._activity_cell(Run(), "py_compile") == "NA"
     assert benchmark_insights._run_skill_inspection_display(Run()).startswith("NA")
     assert benchmark_insights._run_shared_skill_display(Run()).startswith("NA")
+
+
+def test_skill_usage_displays_show_na_for_unreadable_events():
+    from skill_uplift.analysis.harness.reports import _skill_usage
+
+    text = "\n".join(_event("exec", {"input": 'await eval(load("cmd"))(`cat x`)'}) for _ in range(4))
+    assert _skill_usage.skill_usage_display(events_text=text).startswith("NA")
+    assert _skill_usage.skill_inspection_display(text).startswith("NA")
+    assert _skill_usage.shared_skill_usage_display(text).startswith("NA")
+    assert _skill_usage.skill_inspection_display("") == "none"

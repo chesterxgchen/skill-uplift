@@ -285,7 +285,7 @@ def _process(record_dir: Path) -> dict | None:
     events_path = record_dir / "agent_events.jsonl"
     # Readability first: an unreadable trial's stored command count may be None too, and the
     # reason it is not scored is that its commands could not be read.
-    unread = measurable.share(record_dir)
+    unread = measurable.scored_share(record_dir)
     if not measurable.readable(unread):
         return {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": unread}
     if summary.get("command_count") is None or not events_path.is_file():

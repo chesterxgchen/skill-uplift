@@ -283,7 +283,7 @@ def _full_reads(a: dict) -> set[str]:
 def _unreadable(record: Path) -> float | None:
     from skill_uplift import measurable
 
-    return measurable.share(record)
+    return measurable.scored_share(record)
 
 
 def _line_counter(record: Path):
