@@ -112,6 +112,11 @@ def collect(run_dir: Path) -> dict | None:
     graded = score_run(trials, run_dir)
     scores = {s.trial: s for s in graded["trials"]}
     records = _record_dirs(run_dir)
+    from skill_uplift import measurable
+
+    # As scoring and why.json: one trial whose commands could not be read makes every
+    # trial's phases and failed-command lists unmeasured, so trials compare on one scale.
+    readable = all(measurable.readable(measurable.share(r)) for r in records.values())
     rows = []
     for t in trials:
         s = scores[t.trial]
@@ -137,9 +142,9 @@ def collect(run_dir: Path) -> dict | None:
             for name, part in (s.parts or {}).items()
             if part.get("applies", True) and part.get("reason") and part.get("score") not in (None, 1)
         ][:3]
-        if not t.succeeded:
+        if not t.succeeded and readable:
             why += [f"unrecovered: {f}" for f in _unrecovered_failures(records.get(t.trial))]
-        phases = _phases(records.get(t.trial))
+        phases = _phases(records.get(t.trial)) if readable else None
         rows.append(
             {
                 "arm": t.arm,

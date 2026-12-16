@@ -361,3 +361,15 @@ def test_arm_means_cover_measured_trials_and_say_how_many():
     assert measured_mean(m, "with_skills", "skill_quality", 3) == "1.00"
     # No measured trial: the arm stays n/a.
     assert m[("baseline", "outcome")] is None and measured_mean(m, "baseline", "outcome", 1) == "n/a"
+
+
+def test_one_unreadable_trial_drops_commands_and_retries_for_every_trial(tmp_path, monkeypatch):
+    counts = {
+        "baseline": {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": 0.9},
+        "with_skills": {"commands": 30, "failed_commands": 0, "job_runs": 1, "retries": 0},
+    }
+    monkeypatch.setattr(scoring, "process_counts", lambda _: counts)
+    run = scoring.score_run([_trial("baseline", _graded()), _trial("with_skills", _graded())], tmp_path)
+    for s in run["trials"]:  # one scale for both arms: neither is scored on commands or retries
+        assert s.overall_parts["commands"]["applies"] is False and s.overall_parts["retries"]["applies"] is False
+        assert "could not be read" in s.overall_parts["commands"]["reason"]

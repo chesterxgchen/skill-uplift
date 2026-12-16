@@ -821,8 +821,9 @@ def analyze(run_dir: Path) -> dict | None:
             "simulator_seconds": round(_mean([t.get("simulator_seconds", 0) for t in ts]), 1),
             "wait_stopped": {k: round(_mean([sum(w[k] for w in t.get("waits", [])) for t in ts]), 1)
                              for k in ("seconds", "tokens")},
-            # Share of command tool calls the harness could not read (skill_uplift/measurable.py).
-            "unreadable": round(_mean([t["unreadable"] for t in ts if t.get("unreadable") is not None]), 2),
+            # The highest share of command tool calls the harness could not read in any trial
+            # (skill_uplift/measurable.py); rounded for display only.
+            "unreadable": round(max([t["unreadable"] for t in ts if t.get("unreadable") is not None] or [0.0]), 2),
         }
         totals = {k: round(sum(arms[arm]["phases"][p][k] for p in PHASES), 2)
                   for k in ("seconds", "tokens", "commands", "retries")}
@@ -845,7 +846,9 @@ def analyze(run_dir: Path) -> dict | None:
                        for arm, ts in trials.items()}}
     from skill_uplift import measurable
 
-    data["measurable"] = all(measurable.readable(arms[arm]["unreadable"]) for arm in ARMS)
+    # Decided per trial on the unrounded share, as scoring does: one unreadable trial in
+    # either arm makes the run's process comparison unmeasurable.
+    data["measurable"] = all(measurable.readable(t.get("unreadable")) for ts in trials.values() for t in ts)
     data["why"] = explain(data)
     data["suggestions"] = suggest(data, run_dir)
     return data
@@ -1126,6 +1129,15 @@ def markdown(data: dict | None) -> list[str]:
     if not data:
         return lines + ["Not available for this run (no engine records for both arms)."]
     b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
+    if data.get("measurable") is False:
+        from skill_uplift import measurable
+
+        share = max(b.get("unreadable") or 0, s.get("unreadable") or 0)
+        lines += [f"Not measured: in at least one trial {measurable.note(share)}. Pass, outcome, time and "
+                  "tokens are measured; the measured time and token differences follow.", ""]
+        lines += [f"- {x}" for x in why_lines(data)] or ["- With skills, time and tokens were no worse than "
+                                                         "the baseline."]
+        return lines + _suggestion_lines(data)
     lines += [
         "Every agent action of every trial is put in one phase; means per trial, "
         f"{b['trials']} baseline and {s['trials']} with-skills trials. Commands and retries are the summary's own "
@@ -1161,7 +1173,11 @@ def markdown(data: dict | None) -> list[str]:
         lines += ["", "Failed skill-file lookups (no skill refers to these paths, so they are the agent's guesses, "
                   "not skill defects):", ""]
         lines += [f"- `{p}` ({len(f['trials'])}/{s['trials']} with-skills trials)" for p, f in guessed.items()]
-    lines += ["", "### Suggested fixes", ""]
+    return lines + _suggestion_lines(data)
+
+
+def _suggestion_lines(data: dict) -> list[str]:
+    lines = ["", "### Suggested fixes", ""]
     if not data.get("suggestions"):
         lines.append("None from the rules.")
     for item in data.get("suggestions") or []:

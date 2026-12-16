@@ -153,6 +153,13 @@ def find_simulations() -> list[dict]:
                 continue
             names = set(dirnames)
             if "server" in names and all(site in names for site in EXPECTED_SITES):
+                # Only a simulation written after the agent started counts: one left in the
+                # image (under /opt, say) is not the agent's run.
+                try:
+                    if os.stat(os.path.join(dirpath, "server")).st_mtime <= BASELINE.stat().st_mtime:
+                        continue
+                except OSError:
+                    continue
                 real = os.path.realpath(dirpath)
                 if real not in seen:
                     seen.add(real)

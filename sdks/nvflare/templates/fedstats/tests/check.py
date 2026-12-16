@@ -98,7 +98,9 @@ def search_roots(top: Path = Path("/")) -> tuple[Path, ...]:
 
 
 SEARCH_ROOTS = search_roots()
-SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages", "data"}
+# Not "data": agents put runs under /mnt/data and similar. Only the task's own input
+# dataset folder is skipped, by its path (walk_files).
+SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages"}
 MAX_JSON_BYTES = 5_000_000
 MAX_FILE_BYTES = 1_000_000
 
@@ -107,9 +109,12 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def walk_files(root: Path, skip=SKIP_DIRS):
+def walk_files(root: Path, skip=SKIP_DIRS, skip_paths=None):
+    """Files under root, without the skipped folder names and the input dataset folder."""
+    skip_real = {os.path.realpath(p) for p in (skip_paths if skip_paths is not None else (DATA_DIR,))}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in skip]
+        dirnames[:] = [d for d in dirnames
+                       if d not in skip and os.path.realpath(os.path.join(dirpath, d)) not in skip_real]
         for name in filenames:
             yield Path(dirpath, name)
 
@@ -117,7 +122,9 @@ def walk_files(root: Path, skip=SKIP_DIRS):
 def workspace_delta() -> dict:
     baseline = json.loads(BASELINE.read_text())
     current = {
-        str(p.relative_to(WORKSPACE)): p for p in walk_files(WORKSPACE, skip={"__pycache__", ".git"}) if p.is_file()
+        str(p.relative_to(WORKSPACE)): p
+        for p in walk_files(WORKSPACE, skip={"__pycache__", ".git"}, skip_paths=())
+        if p.is_file()
     }
     modified = sorted(rel for rel, digest in baseline.items() if rel in current and sha256(current[rel]) != digest)
     deleted = sorted(rel for rel in baseline if rel not in current)
