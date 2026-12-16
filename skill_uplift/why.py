@@ -802,11 +802,14 @@ def _mean(values: list[float]) -> float:
 def analyze(run_dir: Path) -> dict | None:
     """The phase breakdown of every trial and the comparison of the arms."""
     trials: dict[str, list[dict]] = {arm: [] for arm in ARMS}
+    missing = []  # trials with no breakdown (no events): the arms would compare unequal sets
     for arm, items in _records(run_dir).items():
         for name, record in items:
             found = trial_breakdown(record)
             if found is not None:
                 trials[arm].append({"trial": name, **found})
+            else:
+                missing.append(name)
     if not trials["without_skills"] or not trials["with_skills"]:
         return None
     arms = {}
@@ -849,7 +852,10 @@ def analyze(run_dir: Path) -> dict | None:
 
     # Decided per trial on the unrounded share, as scoring does: one unreadable trial in
     # either arm makes the run's process comparison unmeasurable.
-    data["measurable"] = all(measurable.readable(t.get("unreadable")) for ts in trials.values() for t in ts)
+    data["measurable"] = not missing and all(measurable.readable(t.get("unreadable"))
+                                             for ts in trials.values() for t in ts)
+    if missing:
+        data["unmeasured_trials"] = sorted(missing)
     data["why"] = explain(data)
     data["suggestions"] = suggest(data, run_dir)
     return data

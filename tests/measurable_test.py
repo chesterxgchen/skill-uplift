@@ -28,7 +28,7 @@ def test_code_mode_scripts_without_a_command_count_as_unread(tmp_path):
     (tmp_path / "agent_events.jsonl").write_text("\n".join(lines))
     assert measurable.share(tmp_path) == 0.9 and not measurable.readable(0.9)
     assert measurable.readable(0.1) and measurable.readable(None)
-    assert measurable.share(tmp_path / "missing") is None
+    assert measurable.share(tmp_path / "missing") == 1.0
 
 
 def test_unreadable_runs_give_no_process_explanations_or_fixes():
@@ -121,3 +121,39 @@ def test_skill_usage_displays_show_na_for_unreadable_events():
     assert _skill_usage.skill_inspection_display(text).startswith("NA")
     assert _skill_usage.shared_skill_usage_display(text).startswith("NA")
     assert _skill_usage.skill_inspection_display("") == "none"
+
+
+def _no_trace(record_dir, kind):
+    record_dir.mkdir(parents=True, exist_ok=True)
+    if kind == "empty":
+        (record_dir / "agent_events.jsonl").write_text("")
+
+
+def test_missing_and_empty_traces_are_unmeasured_in_reports(tmp_path):
+    activity = {"command_count": 0, "unique_command_count": 0, "commands": []}
+    for kind in ("missing", "empty"):
+        record_dir = tmp_path / kind
+        _no_trace(record_dir, kind)
+        assert measurable.share(record_dir) == 1.0 and not measurable.readable(measurable.share(record_dir))
+        guarded = measurable.guard_activity(activity, record_dir)
+        assert guarded["command_count"] is None and guarded["unique_command_count"] is None, kind
+        assert guarded["commands_unreadable"] == 1.0, kind
+
+
+def test_missing_and_empty_traces_make_the_breakdown_unmeasured(tmp_path, monkeypatch):
+    for kind in ("missing", "empty"):
+        dirs = {arm: [(f"{arm}{i}", tmp_path / kind / arm / str(i)) for i in range(2)] for arm in why.ARMS}
+        for arm in why.ARMS:
+            for _, record_dir in dirs[arm]:
+                record_dir.mkdir(parents=True)
+                (record_dir / "agent_events.jsonl").write_text(_event("Bash", {"command": "ls"}))
+        bad = dirs["with_skills"][1][1]
+        (bad / "agent_events.jsonl").unlink()
+        _no_trace(bad, kind)
+        monkeypatch.setattr(why, "_records", lambda run_dir, d=dirs: d)
+        data = why.analyze(tmp_path / kind)
+        assert data["measurable"] is False, kind
+        if kind == "missing":
+            assert data["unmeasured_trials"] == ["with_skills1"]
+        else:
+            assert data["arms"]["with_skills"]["unreadable"] == 1.0
