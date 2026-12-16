@@ -79,9 +79,29 @@ def _skills_injected() -> bool:
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
-# /logs/artifacts: the folder Harbor collects with the trial; agents may run there.
-SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"), Path("/logs/artifacts"))
-SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages", "data"}
+# System folders an agent's results never live in. Everything else at the top level is
+# searched, so a run the agent placed anywhere (/tmp, /mnt/data, /srv, a new folder)
+# is found; only files written after the agent started count, so this stays bounded.
+SYSTEM_DIRS = {"proc", "sys", "dev", "usr", "lib", "lib32", "lib64", "libx32", "bin", "sbin", "etc", "boot",
+               "run", "var", "snap", "logs"}
+
+
+def search_roots(top: Path = Path("/")) -> tuple[Path, ...]:
+    """Top-level folders to search, plus /logs/artifacts (the folder Harbor collects
+    with the trial; agents may run there). /logs itself holds the verifier's output."""
+    try:
+        found = [p for p in sorted(top.iterdir()) if p.name not in SYSTEM_DIRS and p.is_dir() and not p.is_symlink()]
+    except OSError:
+        found = []
+    roots = [WORKSPACE] + [p for p in found if p != WORKSPACE and WORKSPACE.is_relative_to(p) is False]
+    return tuple(roots) + (top / "logs" / "artifacts",)
+
+
+SEARCH_ROOTS = search_roots()
+# Not "data": agents put runs under /mnt/data and similar. Only the task's own input
+# site folders are skipped, by path (walk_files): the dataset folder is often the
+# project itself (data_dir = "."), where generated results also live.
+SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages"}
 MAX_JSON_BYTES = 5_000_000
 MAX_FILE_BYTES = 1_000_000
 
@@ -90,9 +110,13 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def walk_files(root: Path, skip=SKIP_DIRS):
+def walk_files(root: Path, skip=SKIP_DIRS, skip_paths=None):
+    """Files under root, without the skipped folder names and the input site folders."""
+    inputs = skip_paths if skip_paths is not None else tuple(DATA_DIR / site for site in SITES)
+    skip_real = {os.path.realpath(p) for p in inputs}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in skip]
+        dirnames[:] = [d for d in dirnames
+                       if d not in skip and os.path.realpath(os.path.join(dirpath, d)) not in skip_real]
         for name in filenames:
             yield Path(dirpath, name)
 
@@ -100,7 +124,9 @@ def walk_files(root: Path, skip=SKIP_DIRS):
 def workspace_delta() -> dict:
     baseline = json.loads(BASELINE.read_text())
     current = {
-        str(p.relative_to(WORKSPACE)): p for p in walk_files(WORKSPACE, skip={"__pycache__", ".git"}) if p.is_file()
+        str(p.relative_to(WORKSPACE)): p
+        for p in walk_files(WORKSPACE, skip={"__pycache__", ".git"}, skip_paths=())
+        if p.is_file()
     }
     modified = sorted(rel for rel, digest in baseline.items() if rel in current and sha256(current[rel]) != digest)
     deleted = sorted(rel for rel in baseline if rel not in current)

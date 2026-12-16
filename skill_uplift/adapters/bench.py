@@ -505,7 +505,10 @@ def write_record(entry: dict, result_root: Path, run_dir: Path, task_dir: Path, 
     adapter = load_agent_adapter(agent)
     events_path = record_dir / "agent_events.jsonl"
     _write(record_dir / "agent_usage.json", adapter.parse_usage(events_path))
-    _write(record_dir / "agent_activity.json", adapter.parse_activity(events_path))
+    from skill_uplift import measurable
+
+    _write(record_dir / "agent_activity.json",
+           measurable.guard_activity(adapter.parse_activity(events_path), record_dir))
 
     scratch = result_root / "_reconstructed" / mode
     write_workspace_delta(sdk, task_dir, trial, record_dir, scratch)

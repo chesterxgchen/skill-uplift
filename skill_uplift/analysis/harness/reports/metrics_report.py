@@ -113,6 +113,10 @@ def collect_runs(root: Path) -> list[dict[str, Any]]:
             record = {}
         if not isinstance(activity, dict):
             activity = {}
+        if mode_dir.exists():
+            from skill_uplift import measurable
+
+            activity = measurable.guard_activity(activity, mode_dir)
         if not isinstance(usage, dict):
             usage = {}
         if not isinstance(runtime_image, dict):

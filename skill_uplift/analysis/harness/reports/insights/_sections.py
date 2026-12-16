@@ -31,6 +31,7 @@ from .._events import (
     exit_code,
     failure_evidence,
     fmt_seconds_with_unit,
+    run_activity,
 )
 from .._text import fmt_number, markdown_cell
 from ..evidence import RunEvidence
@@ -258,6 +259,13 @@ def _agent_setup_failure(run: RunEvidence) -> str:
     return category if category.startswith("AgentSetup") else ""
 
 
+def _activity_cell(run: RunEvidence, key: str) -> str:
+    """A command-derived count, or NA when the agent's commands could not be read."""
+    if run_activity(run.raw).get("commands_unreadable") is not None:
+        return "NA"
+    return str(hint_count(run, key))
+
+
 def activity_insights_table(runs: dict[str, RunEvidence], modes: list[str], ctx: ReportContext | None = None) -> str:
     ctx = ctx or _report_context(runs, modes)
     rows = [
@@ -293,7 +301,7 @@ def activity_insights_table(runs: dict[str, RunEvidence], modes: list[str], ctx:
     for label, key, note in rows:
         lines.append(
             f"| {markdown_cell(label)} | "
-            + " | ".join(str(hint_count(runs[mode], key)) for mode in modes)
+            + " | ".join(_activity_cell(runs[mode], key) for mode in modes)
             + f" | {markdown_cell(note)} |"
         )
     return "\n".join(lines)

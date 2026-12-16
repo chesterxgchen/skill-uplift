@@ -630,6 +630,14 @@ def _attention(tasks: list[dict], out_dir: Path | None = None) -> list[tuple[str
                      _link(out_dir, run_dir / "bench" / "metrics_report.html", "full report")]
         data = t.get("why") or {}
         fixes = data.get("suggestions") or []
+        if data and data.get("measurable") is False:
+            from skill_uplift import measurable
+
+            share = max((data["arms"][a].get("unreadable") or 0) for a in data["arms"])
+            items.append(("Fix in Harness", _item(
+                f"<b>{name}</b>: {_e(measurable.note(share))}",
+                "Teach the trace parser the agent's tool format; until then read only pass, outcome and tokens.",
+                links)))
         why_line = _e(skill_uplift_why_line(data))
         if tokens_worse(b["tokens"], k["tokens"]):
             items.append((SCORES, _item(
