@@ -935,3 +935,35 @@ def test_results_anywhere_outside_system_folders_are_searched(template, tmp_path
     assert {"mnt", "tmp", "srv"} <= names and not {"proc", "usr"} & names
     assert tmp_path / "logs" / "artifacts" in roots and tmp_path / "logs" not in roots
     assert roots[0] == check.WORKSPACE
+
+
+def test_fedstats_outputs_under_a_data_folder_are_found_but_not_the_input_dataset(tmp_path):
+    check = _load("fedstats_datadir", TEMPLATES / "fedstats" / "tests" / "check.py")
+    out = tmp_path / "mnt" / "data" / "run" / "statistics.json"
+    control = tmp_path / "mnt" / "control" / "statistics.json"
+    inputs = tmp_path / "inputs" / "site-1.json"
+    for p in (out, control, inputs):
+        p.parent.mkdir(parents=True)
+        p.write_text("{}")
+    found = set(check.walk_files(tmp_path, skip_paths=(tmp_path / "inputs",)))
+    assert out in found and control in found and inputs not in found
+
+
+def test_train_ignores_a_simulation_left_before_the_agent_started(tmp_path, monkeypatch):
+    import os
+
+    check = _load("train_stale", TEMPLATES / "train" / "tests" / "check.py")
+    baseline = tmp_path / "baseline_manifest.json"
+    baseline.write_text("{}")
+    sim = tmp_path / "opt" / "demo"
+    for name in ["server", *check.EXPECTED_SITES]:
+        (sim / name).mkdir(parents=True)
+    old = baseline.stat().st_mtime - 100
+    os.utime(sim / "server", (old, old))
+    monkeypatch.setattr(check, "BASELINE", baseline)
+    monkeypatch.setattr(check, "SEARCH_ROOTS", (tmp_path / "opt",))
+    monkeypatch.setattr(check, "summarize_simulation", lambda p: {"path": str(p)})
+    assert check.find_simulations() == []
+    new = baseline.stat().st_mtime + 100
+    os.utime(sim / "server", (new, new))
+    assert check.find_simulations() == [{"path": str(sim)}]

@@ -370,6 +370,10 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
     # A partial engine build (some trials without a record) would set the
     # benchmark from the trials it reached and zero the rest: use all or none.
     process_missing = bool(process) and any(t.trial not in process for t in trials)
+    # The same for unreadable commands: when any trial's commands could not be read, no
+    # trial in either arm is scored on commands or retries, so all compare on one scale.
+    unread_shares = [p["unreadable"] for p in process.values() if p.get("unreadable") is not None]
+    run_unread = max(unread_shares) if unread_shares else None
     if process_missing:
         process = {}
 
@@ -389,7 +393,7 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
         graded = s.graded or {}  # normalized by the host spec (clamped layout, etc.)
         parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
         s.process = process.get(t.trial, {})
-        unread = s.process.get("unreadable")
+        unread = run_unread
         for name, value, bench in (
             ("time", t.agent_seconds, bench_time),
             ("tokens", _tokens(t), bench_tokens),

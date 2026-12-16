@@ -48,3 +48,29 @@ def test_unreadable_runs_give_no_process_explanations_or_fixes():
     assert {x["measure"] for x in explained} == {"time", "tokens"}
     assert all(x["drivers"] == [] for x in explained)
     assert why.suggest(data, None) == []
+
+
+def test_measurable_is_decided_per_trial_unrounded(tmp_path, monkeypatch):
+    shares = iter([0.2, 0.0, 0.0, 0.0, 0.0, 0.0])  # one trial at 20%: arm max, not a 7% mean
+    monkeypatch.setattr(why, "_unreadable", lambda record: next(shares))
+    monkeypatch.setattr(why, "_records", lambda run_dir: {arm: [(f"{arm}{i}", tmp_path) for i in range(3)]
+                                                         for arm in why.ARMS})
+    phases = {p: {"seconds": 0.0, "tokens": 0.0, "new_tokens": 0.0, "cached_tokens": 0.0, "output_tokens": 0.0,
+                  "commands": 0.0, "retries": 0.0} for p in why.PHASES}
+    monkeypatch.setattr(why, "trial_breakdown", lambda record: {
+        "phases": phases, "loops": [], "carry_tokens": 0, "skill_text_tokens": 0, "missing_skill_files": [],
+        "retry_classes": {}, "waits": [], "simulator_seconds": 0, "retries": [], "skill_reads": 0,
+        "skill_text_cut": [], "skills_opened": [], "unreadable": why._unreadable(record)})
+    data = why.analyze(tmp_path)
+    assert data["measurable"] is False
+    assert max(data["arms"][a]["unreadable"] for a in why.ARMS) == 0.2
+    assert not measurable.readable(3 / 29)  # 10.3% is over the line, though it rounds to 10%
+
+
+def test_report_markdown_shows_no_phases_when_not_measured():
+    arm = {"trials": 3, "unreadable": 0.96, "phases": {}, "loops": []}
+    data = {"arms": {"without_skills": arm, "with_skills": arm}, "measurable": False, "why": [],
+            "loops": {"without_skills": [], "with_skills": []}, "suggestions": []}
+    text = "\n".join(why.markdown(data))
+    assert "Not measured" in text and "96%" in text
+    assert "| Phase |" not in text and "no worse than the baseline" in text
