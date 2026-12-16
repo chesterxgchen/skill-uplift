@@ -86,18 +86,28 @@ def test_stored_activity_drops_command_counts_when_unreadable(tmp_path):
     assert measurable.guard_activity(activity, tmp_path) is activity
 
 
-def test_an_older_breakdown_is_rebuilt_by_the_summary(tmp_path, monkeypatch):
-    from skill_uplift import summary
+def test_an_older_breakdown_is_recomputed_in_memory_and_its_judge_results_retired(tmp_path, monkeypatch):
+    from skill_uplift import summary, why_judge
 
-    (tmp_path / why.RESULT_FILE).write_text(json.dumps({"schema": why.SCHEMA - 1, "arms": {}}))
+    old = json.dumps({"schema": why.SCHEMA - 1, "arms": {}})
+    (tmp_path / why.RESULT_FILE).write_text(old)
     assert why.load(tmp_path) is None  # older schema: not used as is
-    rebuilt = {"schema": why.SCHEMA, "measurable": False}
+    judged = {"schema": why_judge.SCHEMA, "based_on": why_judge._fingerprint(tmp_path), "suggestions": [{"title": "x"}]}
+    (tmp_path / why_judge.RESULT_FILE).write_text(json.dumps(judged))
+    assert why_judge.load(tmp_path) is None  # made from the outdated breakdown
+    source = open(summary.__file__).read()
+    assert "why.load(run_dir) or why.analyze(run_dir)" in source and "why.write(" not in source
+    assert (tmp_path / why.RESULT_FILE).read_text() == old  # nothing written to the run folder
 
-    def write(run_dir):
-        (run_dir / why.RESULT_FILE).write_text(json.dumps(rebuilt))
-        return run_dir / why.RESULT_FILE
 
-    monkeypatch.setattr(why, "write", write)
-    assert (why.load(tmp_path) or (why.load(tmp_path) if why.write(tmp_path) else None)) == rebuilt
-    assert "why.load(run_dir) or (why.load(run_dir) if why.write(run_dir) else None)" in \
-        open(summary.__file__).read()
+def test_activity_signals_and_skill_inspection_show_na_when_unreadable():
+    from skill_uplift.analysis.harness.reports import benchmark_insights
+    from skill_uplift.analysis.harness.reports.insights import _sections
+
+    class Run:
+        raw = {"activity": {"commands_unreadable": 0.98, "hint_counts": {"py_compile": 0}},
+               "agent_events_text": ""}
+
+    assert _sections._activity_cell(Run(), "py_compile") == "NA"
+    assert benchmark_insights._run_skill_inspection_display(Run()).startswith("NA")
+    assert benchmark_insights._run_shared_skill_display(Run()).startswith("NA")

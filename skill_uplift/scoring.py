@@ -279,8 +279,15 @@ def _process(record_dir: Path) -> dict | None:
     from skill_uplift.analysis.harness.reports._events import agent_command_events
     from skill_uplift.analysis.harness.sdks.nvflare import _logic
 
+    from skill_uplift import measurable
+
     summary = json.loads((record_dir / "run_summary.json").read_text())
     events_path = record_dir / "agent_events.jsonl"
+    # Readability first: an unreadable trial's stored command count may be None too, and the
+    # reason it is not scored is that its commands could not be read.
+    unread = measurable.share(record_dir)
+    if not measurable.readable(unread):
+        return {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": unread}
     if summary.get("command_count") is None or not events_path.is_file():
         return None
     run = {"agent_events_text": events_path.read_text(errors="replace")}
@@ -295,12 +302,6 @@ def _process(record_dir: Path) -> dict | None:
     # A retry is a failed command that is not a job run, or a job run after the
     # first. A failed job run is already counted by the rerun that follows it.
     failed_other = sum(not job_run(e) for e in failed_events)
-    from skill_uplift import measurable
-
-    unread = measurable.share(record_dir)
-    if not measurable.readable(unread):
-        # The parsed counts would be wrong, not just low: leave commands and retries out.
-        return {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": unread}
     return {
         "commands": int(summary["command_count"]),
         "failed_commands": failed,

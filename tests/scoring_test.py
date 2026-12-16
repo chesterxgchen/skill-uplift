@@ -373,3 +373,13 @@ def test_one_unreadable_trial_drops_commands_and_retries_for_every_trial(tmp_pat
     for s in run["trials"]:  # one scale for both arms: neither is scored on commands or retries
         assert s.overall_parts["commands"]["applies"] is False and s.overall_parts["retries"]["applies"] is False
         assert "could not be read" in s.overall_parts["commands"]["reason"]
+
+
+def test_unreadable_trial_keeps_its_reason_when_the_stored_count_is_missing(tmp_path):
+    import json
+
+    (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": None}))
+    (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps({
+        "event_type": "assistant",
+        "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": "x"}}]}}) for _ in range(4)))
+    assert scoring._process(tmp_path)["unreadable"] == 1.0

@@ -717,7 +717,11 @@ def final_global_model(sim_root: Path) -> Path | None:
     server = sim_root / "server"
     if not server.is_dir():
         return None
-    models = [p for p in server.rglob("*") if p.is_file() and p.suffix in {".pt", ".pth", ".ckpt"}]
+    # Only models written after the agent started: an old FL_global_model.pt left in the
+    # workspace must not win over the run's own (newer) file.
+    started = BASELINE.stat().st_mtime if BASELINE.is_file() else None
+    models = [p for p in server.rglob("*") if p.is_file() and p.suffix in {".pt", ".pth", ".ckpt"}
+              and (started is None or p.stat().st_mtime > started)]
     named = [p for p in models if p.name == "FL_global_model.pt"]
     others = [p for p in models if "best" not in p.name.lower()]
     pick = named or others

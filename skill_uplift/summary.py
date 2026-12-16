@@ -187,9 +187,10 @@ def collect(run_dirs: list[Path]) -> list[dict]:
                 "weights": graded["weights"],
                 # SkillEvaluator Tier-1 on the run's skills (None when not run).
                 "gates": skill_gates.load(run_dir),
-                # An older breakdown (no readability check) is rebuilt; rebuilding changes its
-                # fingerprint, so judge results made from the old one are no longer used.
-                "why": why.load(run_dir) or (why.load(run_dir) if why.write(run_dir) else None),
+                # An older breakdown (no readability check) is recomputed in memory; the run
+                # folder is not written (it may be archived or read-only). why_judge.load then
+                # gives no results, as they were made from the outdated file.
+                "why": why.load(run_dir) or why.analyze(run_dir),
                 # Who judged the code review and the suggested fixes (None: no judge ran).
                 "judges": judges_of(run_dir, graded),
                 # Effectiveness gaps: with-skills checks that did not pass in every trial.

@@ -407,13 +407,22 @@ def _run_skill_display(run: RunEvidence) -> str:
     )
 
 
+def _unreadable(raw: dict) -> bool:
+    activity = raw.get("activity") if isinstance(raw.get("activity"), dict) else {}
+    return activity.get("commands_unreadable") is not None
+
+
 def _run_skill_inspection_display(run: RunEvidence) -> str:
     raw = run.raw if isinstance(run.raw, dict) else {}
+    if _unreadable(raw):
+        return "NA (commands not readable)"
     return skill_inspection_display(str(raw.get("agent_events_text") or ""))
 
 
 def _run_shared_skill_display(run: RunEvidence) -> str:
     raw = run.raw if isinstance(run.raw, dict) else {}
+    if _unreadable(raw):
+        return "NA (commands not readable)"
     return shared_skill_usage_display(str(raw.get("agent_events_text") or ""))
 
 
