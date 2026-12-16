@@ -921,3 +921,17 @@ def test_simulations_under_the_collected_artifacts_folder_are_searched(template)
     # the verifier must look there too.
     check = _load(f"{template}_roots", TEMPLATES / template / "tests" / "check.py")
     assert Path("/logs/artifacts") in check.SEARCH_ROOTS
+
+
+@pytest.mark.parametrize("template", ["train", "fedstats"])
+def test_results_anywhere_outside_system_folders_are_searched(template, tmp_path):
+    # An agent ran its stats job under /mnt/data (fedstats-image__TigigoM, sweep 213y); the
+    # verifier looked only in a fixed list and scored a correct run as missing.
+    check = _load(f"{template}_anywhere", TEMPLATES / template / "tests" / "check.py")
+    for name in ("mnt", "tmp", "srv", "proc", "usr", "logs"):
+        (tmp_path / name).mkdir()
+    roots = check.search_roots(tmp_path)
+    names = {p.name for p in roots}
+    assert {"mnt", "tmp", "srv"} <= names and not {"proc", "usr"} & names
+    assert tmp_path / "logs" / "artifacts" in roots and tmp_path / "logs" not in roots
+    assert roots[0] == check.WORKSPACE

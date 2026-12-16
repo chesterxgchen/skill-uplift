@@ -327,6 +327,16 @@ def render(run_dirs: list[Path], tasks: list[dict] | None = None, out_dir: Path 
     from skill_uplift import issues as found_issues
 
     lines += found_issues.markdown(found_issues.collect(tasks, merge_file), out_dir, {t["run"]: t["run_dir"] for t in tasks})
+    unread = [t for t in tasks if (t.get("why") or {}).get("measurable") is False]
+    if unread:
+        from skill_uplift import measurable
+
+        lines += ["", "## Not measured", "",
+                  "Pass, outcome and tokens are measured for every task. For these tasks the harness could not "
+                  "read most of the agent's commands, so commands, retries, phases and skill-read checks are not "
+                  "reported (and skill quality and overall leave out commands and retries):", ""]
+        lines += [f"- **{t['task']}**: " + measurable.note(max((t['why']['arms'][a].get('unreadable') or 0)
+                                                              for a in t['why']['arms'])) for t in unread]
     if token_flags:
         lines += ["", "## With skills used more tokens than baseline (beyond run-to-run variation)", "", *token_flags]
     if gaps:

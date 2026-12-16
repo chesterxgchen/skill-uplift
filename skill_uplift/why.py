@@ -238,6 +238,7 @@ def trial_breakdown(record: Path) -> dict | None:
             "retries": _retries(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
             "skill_text_cut": _skill_text_cut(actions, _line_counter(record)),
+            "unreadable": _unreadable(record),
             "skills_opened": _skills_opened(actions)}
 
 
@@ -276,6 +277,12 @@ def _full_reads(a: dict) -> set[str]:
             if m:
                 found.add(m.group(1))
     return found
+
+
+def _unreadable(record: Path) -> float | None:
+    from skill_uplift import measurable
+
+    return measurable.share(record)
 
 
 def _line_counter(record: Path):
@@ -814,6 +821,8 @@ def analyze(run_dir: Path) -> dict | None:
             "simulator_seconds": round(_mean([t.get("simulator_seconds", 0) for t in ts]), 1),
             "wait_stopped": {k: round(_mean([sum(w[k] for w in t.get("waits", [])) for t in ts]), 1)
                              for k in ("seconds", "tokens")},
+            # Share of command tool calls the harness could not read (skill_uplift/measurable.py).
+            "unreadable": round(_mean([t["unreadable"] for t in ts if t.get("unreadable") is not None]), 2),
         }
         totals = {k: round(sum(arms[arm]["phases"][p][k] for p in PHASES), 2)
                   for k in ("seconds", "tokens", "commands", "retries")}
@@ -830,9 +839,13 @@ def analyze(run_dir: Path) -> dict | None:
                                     for f in sorted({f for t in trials["with_skills"] for f in t["missing_skill_files"]})},
             "trials": {arm: [{"trial": t["trial"], "phases": t["phases"], "skills_opened": t["skills_opened"],
                               "retries": t.get("retries", []), "waits": t.get("waits", []),
-                              "simulator_seconds": t.get("simulator_seconds", 0)}
+                              "simulator_seconds": t.get("simulator_seconds", 0),
+                              "unreadable": t.get("unreadable")}
                              for t in ts]
                        for arm, ts in trials.items()}}
+    from skill_uplift import measurable
+
+    data["measurable"] = all(measurable.readable(arms[arm]["unreadable"]) for arm in ARMS)
     data["why"] = explain(data)
     data["suggestions"] = suggest(data, run_dir)
     return data
@@ -846,7 +859,10 @@ def explain(data: dict) -> list[dict]:
     """For each measure the arms differ on: the difference and the phases behind it."""
     b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
     out = []
+    readable = data.get("measurable", True)
     for key, label, fmt in _MEASURES:
+        if not readable and key not in ("seconds", "tokens"):
+            continue  # commands and retries were not read: no difference to explain
         phase_delta = s["totals"][key] - b["totals"][key]
         mb, ms = (b.get("measured") or {}).get(key), (s.get("measured") or {}).get(key)
         # Time and tokens: the summary's measured difference is the headline; the
@@ -859,6 +875,8 @@ def explain(data: dict) -> list[dict]:
         parts = sorted(((s["phases"][p][key] - b["phases"][p][key], p) for p in PHASES),
                        key=lambda x: -abs(x[0]))
         drivers = [{"phase": p, "delta": round(d, 2)} for d, p in parts if abs(d) >= _threshold(key, delta)][:4]
+        if not readable:
+            drivers = []  # phases come from the commands, which were not read
         if key == "retries":  # say what the retries were, not just that they are the recover phase
             names = set(b["retry_classes"]) | set(s["retry_classes"])
             diffs = sorted(((s["retry_classes"].get(c, 0) - b["retry_classes"].get(c, 0), c) for c in names),
@@ -867,11 +885,13 @@ def explain(data: dict) -> list[dict]:
         item = {"measure": label, "baseline": mb if measured else b["totals"][key],
                 "with_skills": ms if measured else s["totals"][key],
                 "delta": round(delta, 2), "text": fmt.format(delta), "drivers": drivers}
-        if measured:
+        if not readable and not measured:
+            continue
+        if measured and readable:
             item["phases_delta"] = round(phase_delta, 2)
             item["unattributed"] = round(delta - phase_delta, 2)
         out.append(item)
-    if s["carry_tokens"] and any(x["measure"] == "tokens" for x in out):
+    if readable and s["carry_tokens"] and any(x["measure"] == "tokens" for x in out):
         out.append({"measure": "skill text carried", "baseline": 0, "with_skills": s["carry_tokens"],
                     "delta": s["carry_tokens"], "text": f"~{s['carry_tokens']:,.0f} tokens", "drivers": []})
     return out
@@ -917,6 +937,9 @@ def why_lines(data: dict) -> list[str]:
 def suggest(data: dict, run_dir: Path | None = None) -> list[dict]:
     """Rule-based fixes for what the breakdown found, each with its evidence
     and target (skill, sdk, task, harness). No model."""
+    if not data.get("measurable", True):
+        # Every rule below reads the agent's commands, which the harness could not read.
+        return _gate_suggestions(run_dir) if run_dir is not None else []
     b, s = data["arms"]["without_skills"], data["arms"]["with_skills"]
     loops_b, loops_s = data["loops"]["without_skills"], data["loops"]["with_skills"]
     n_b, n_s = b["trials"], s["trials"]
