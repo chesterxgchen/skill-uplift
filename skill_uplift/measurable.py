@@ -74,3 +74,12 @@ def readable(value: float | None) -> bool:
 def note(value: float) -> str:
     return (f"{value:.0%} of the agent's command tool calls could not be read (the agent's tool format), "
             "so commands, phases, retries and skill-read checks are not measured")
+
+
+def guard_activity(activity: dict, record_dir: Path) -> dict:
+    """A stored agent_activity.json for reporting: when the trial's commands could not
+    be read, its command counts are not reported (None, shown as n/a)."""
+    unread = share(record_dir)
+    if readable(unread):
+        return activity
+    return {**activity, "command_count": None, "unique_command_count": None, "commands_unreadable": unread}

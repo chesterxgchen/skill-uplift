@@ -36,7 +36,8 @@ from datetime import datetime
 from pathlib import Path
 
 RESULT_FILE = "why.json"
-SCHEMA = 2
+# 3: per-trial unreadable share and the run's measurable flag (skill_uplift/measurable.py).
+SCHEMA = 3
 ARMS = ("without_skills", "with_skills")
 PHASES = ("read skills", "explore", "install", "write", "run and validate", "recover", "other")
 TARGETS = ("skill", "sdk", "task", "harness")

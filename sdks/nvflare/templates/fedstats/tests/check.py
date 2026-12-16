@@ -99,7 +99,8 @@ def search_roots(top: Path = Path("/")) -> tuple[Path, ...]:
 
 SEARCH_ROOTS = search_roots()
 # Not "data": agents put runs under /mnt/data and similar. Only the task's own input
-# dataset folder is skipped, by its path (walk_files).
+# site folders are skipped, by path (walk_files): the dataset folder is often the
+# project itself (data_dir = "."), where generated results also live.
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages"}
 MAX_JSON_BYTES = 5_000_000
 MAX_FILE_BYTES = 1_000_000
@@ -110,8 +111,9 @@ def sha256(path: Path) -> str:
 
 
 def walk_files(root: Path, skip=SKIP_DIRS, skip_paths=None):
-    """Files under root, without the skipped folder names and the input dataset folder."""
-    skip_real = {os.path.realpath(p) for p in (skip_paths if skip_paths is not None else (DATA_DIR,))}
+    """Files under root, without the skipped folder names and the input site folders."""
+    inputs = skip_paths if skip_paths is not None else tuple(DATA_DIR / site for site in SITES)
+    skip_real = {os.path.realpath(p) for p in inputs}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames
                        if d not in skip and os.path.realpath(os.path.join(dirpath, d)) not in skip_real]

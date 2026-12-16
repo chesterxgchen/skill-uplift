@@ -53,6 +53,16 @@ _TERMINAL_EXIT_KEYS = (
 )
 
 
+
+def _guarded_activity(mode_dir: Path) -> dict:
+    """The stored activity, without command counts when the commands could not be read."""
+    from skill_uplift import measurable
+
+    if not mode_dir.exists():
+        return {}
+    activity = load_json(mode_dir / "agent_activity.json", {})
+    return measurable.guard_activity(activity if isinstance(activity, dict) else {}, mode_dir)
+
 def _has_terminal_result(payload: Any) -> bool:
     """Whether a captured JSON object records a terminal run outcome."""
 
@@ -388,7 +398,7 @@ def collect_benchmark_runs(root: Path) -> dict[str, dict[str, Any]]:
                 load_json(mode_dir / "code_quality_assessment.json", {}) if mode_dir.exists() else {}
             ),
             "usage": load_json(mode_dir / "agent_usage.json", {}) if mode_dir.exists() else {},
-            "activity": load_json(mode_dir / "agent_activity.json", {}) if mode_dir.exists() else {},
+            "activity": _guarded_activity(mode_dir),
             "workspace_delta": workspace_delta,
             "skills_list": skills_list,
             "prompt_text": (

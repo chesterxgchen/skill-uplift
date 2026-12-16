@@ -949,21 +949,40 @@ def test_fedstats_outputs_under_a_data_folder_are_found_but_not_the_input_datase
     assert out in found and control in found and inputs not in found
 
 
-def test_train_ignores_a_simulation_left_before_the_agent_started(tmp_path, monkeypatch):
+def test_train_counts_only_server_logs_written_after_the_agent_started(tmp_path, monkeypatch):
     import os
 
     check = _load("train_stale", TEMPLATES / "train" / "tests" / "check.py")
     baseline = tmp_path / "baseline_manifest.json"
     baseline.write_text("{}")
-    sim = tmp_path / "opt" / "demo"
-    for name in ["server", *check.EXPECTED_SITES]:
-        (sim / name).mkdir(parents=True)
-    old = baseline.stat().st_mtime - 100
-    os.utime(sim / "server", (old, old))
     monkeypatch.setattr(check, "BASELINE", baseline)
-    monkeypatch.setattr(check, "SEARCH_ROOTS", (tmp_path / "opt",))
-    monkeypatch.setattr(check, "summarize_simulation", lambda p: {"path": str(p)})
-    assert check.find_simulations() == []
-    new = baseline.stat().st_mtime + 100
+    monkeypatch.setattr(check, "fedavg_attempts", lambda text: [{
+        "completed": True, "finished_fedavg": True, "rounds_started": [0, 1, 2], "errors": 0,
+        "best_model_rounds": []}])
+    sim = tmp_path / "opt" / "demo"
+    log = sim / "server" / "log.txt"
+    log.parent.mkdir(parents=True)
+    log.write_text("old run")
+    old, new = baseline.stat().st_mtime - 100, baseline.stat().st_mtime + 100
+    # An old completed log beside a new, unrelated server file: not the agent's run.
+    os.utime(log, (old, old))
+    (sim / "server" / "new.txt").write_text("x")
     os.utime(sim / "server", (new, new))
-    assert check.find_simulations() == [{"path": str(sim)}]
+    assert check.summarize_simulation(sim)["completed"] is False
+    # A fresh completed log in a server folder that already existed: the agent's run.
+    os.utime(log, (new, new))
+    os.utime(sim / "server", (old, old))
+    assert check.summarize_simulation(sim)["completed"] is True
+
+
+def test_fedstats_results_in_the_project_folder_are_found_when_data_dir_is_the_project(tmp_path, monkeypatch):
+    # All fedstats tasks use data_dir = "."; only the site input folders are skipped.
+    check = _load("fedstats_project", TEMPLATES / "fedstats" / "tests" / "check.py")
+    monkeypatch.setattr(check, "DATA_DIR", tmp_path)
+    result = tmp_path / "out" / "statistics.json"
+    site_input = tmp_path / check.SITES[0] / "part.json"
+    for p in (result, site_input):
+        p.parent.mkdir(parents=True)
+        p.write_text("{}")
+    found = set(check.walk_files(tmp_path))
+    assert result in found and site_input not in found
