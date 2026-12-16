@@ -79,8 +79,25 @@ def _skills_injected() -> bool:
 CONVENTION_FILES = ("client.py", "job.py")
 OUT = Path("/logs/verifier")
 EVIDENCE = OUT / "evidence"
-# /logs/artifacts: the folder Harbor collects with the trial; agents may run there.
-SEARCH_ROOTS = (Path("/tmp"), WORKSPACE, Path("/root"), Path("/home"), Path("/logs/artifacts"))
+# System folders an agent's results never live in. Everything else at the top level is
+# searched, so a run the agent placed anywhere (/tmp, /mnt/data, /srv, a new folder)
+# is found; only files written after the agent started count, so this stays bounded.
+SYSTEM_DIRS = {"proc", "sys", "dev", "usr", "lib", "lib32", "lib64", "libx32", "bin", "sbin", "etc", "boot",
+               "run", "var", "snap", "logs"}
+
+
+def search_roots(top: Path = Path("/")) -> tuple[Path, ...]:
+    """Top-level folders to search, plus /logs/artifacts (the folder Harbor collects
+    with the trial; agents may run there). /logs itself holds the verifier's output."""
+    try:
+        found = [p for p in sorted(top.iterdir()) if p.name not in SYSTEM_DIRS and p.is_dir() and not p.is_symlink()]
+    except OSError:
+        found = []
+    roots = [WORKSPACE] + [p for p in found if p != WORKSPACE and WORKSPACE.is_relative_to(p) is False]
+    return tuple(roots) + (top / "logs" / "artifacts",)
+
+
+SEARCH_ROOTS = search_roots()
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".cache", "site-packages", "data"}
 MAX_JSON_BYTES = 5_000_000
 MAX_FILE_BYTES = 1_000_000

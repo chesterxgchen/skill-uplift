@@ -295,6 +295,12 @@ def _process(record_dir: Path) -> dict | None:
     # A retry is a failed command that is not a job run, or a job run after the
     # first. A failed job run is already counted by the rerun that follows it.
     failed_other = sum(not job_run(e) for e in failed_events)
+    from skill_uplift import measurable
+
+    unread = measurable.share(record_dir)
+    if not measurable.readable(unread):
+        # The parsed counts would be wrong, not just low: leave commands and retries out.
+        return {"commands": None, "failed_commands": None, "job_runs": None, "retries": None, "unreadable": unread}
     return {
         "commands": int(summary["command_count"]),
         "failed_commands": failed,
@@ -383,11 +389,17 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
         graded = s.graded or {}  # normalized by the host spec (clamped layout, etc.)
         parts = {"outcome": {"score": s.outcome, "weight": OVERALL_WEIGHTS["outcome"], "reason": s.outcome_reason}}
         s.process = process.get(t.trial, {})
+        unread = s.process.get("unreadable")
         for name, value, bench in (
             ("time", t.agent_seconds, bench_time),
             ("tokens", _tokens(t), bench_tokens),
             ("commands", s.process.get("commands"), bench_commands),
         ):
+            if name == "commands" and unread is not None:
+                from skill_uplift import measurable
+
+                parts[name] = {"applies": False, "weight": OVERALL_WEIGHTS[name], "reason": measurable.note(unread)}
+                continue
             if bench is None:
                 why = (
                     "no trial passed the gates" if not qualified
@@ -399,7 +411,12 @@ def score_run(trials: list[TrialEvidence], run_dir: Path | None = None) -> dict:
                 v, reason = _relative(value, bench, ok, name)
                 parts[name] = {"score": v, "weight": OVERALL_WEIGHTS[name], "reason": reason}
         retries = s.process.get("retries")
-        if retries is None:
+        if unread is not None:
+            from skill_uplift import measurable
+
+            parts["retries"] = {"applies": False, "weight": OVERALL_WEIGHTS["retries"],
+                                "reason": measurable.note(unread)}
+        elif retries is None:
             parts["retries"] = {"applies": False, "weight": OVERALL_WEIGHTS["retries"], "reason": "not recorded by the bench engine"}
         elif not ok:
             parts["retries"] = {"score": 0.0, "weight": OVERALL_WEIGHTS["retries"], "reason": "outcome gate failed"}
