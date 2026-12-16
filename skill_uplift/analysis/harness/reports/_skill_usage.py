@@ -258,7 +258,22 @@ def skill_availability_display(skills_list: Any, *, skills_enabled: Any = None) 
     return "not recorded" if skills_enabled else "none"
 
 
+_NOT_READABLE = "NA (commands not readable)"
+
+
+def _commands_unreadable(events_text: str) -> bool:
+    """The agent's commands could not be read, so skill use inferred from them is not shown."""
+    from skill_uplift import measurable
+
+    if not events_text:
+        return False
+    unread, total = measurable.unreadable_calls(events_text)
+    return not measurable.readable(unread / total if total else 0.0)
+
+
 def skill_usage_display(*, events_text: str = "", observed_skill_name: Any = None, skills_enabled: Any = None) -> str:
+    if _commands_unreadable(events_text):
+        return _NOT_READABLE
     explicit = explicit_skill_tool_calls(events_text)
     if explicit:
         return "; ".join(explicit)
@@ -272,10 +287,14 @@ def skill_usage_display(*, events_text: str = "", observed_skill_name: Any = Non
 
 
 def skill_inspection_display(events_text: str = "") -> str:
+    if _commands_unreadable(events_text):
+        return _NOT_READABLE
     inspected = skill_inspection_reads(events_text)
     return "; ".join(inspected) if inspected else "none"
 
 
 def shared_skill_usage_display(events_text: str = "") -> str:
+    if _commands_unreadable(events_text):
+        return _NOT_READABLE
     refs = shared_skill_reference_reads(events_text)
     return "; ".join(refs) if refs else "none"

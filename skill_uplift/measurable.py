@@ -66,6 +66,26 @@ def share(record_dir: Path) -> float | None:
     return unread / total if total else 0.0
 
 
+def scored_share(record_dir: Path) -> float | None:
+    """share() for scoring and the breakdown: a missing or empty trace (no agent events)
+    is wholly unread (1.0), as nothing parsed would score as zero commands and retries."""
+    events = Path(record_dir) / "agent_events.jsonl"
+    if not events.is_file() or not _has_agent_events(events.read_text(errors="replace")):
+        return 1.0
+    return share(record_dir)
+
+
+def _has_agent_events(text: str) -> bool:
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("event_type") == "assistant":
+            return True
+    return False
+
+
 def readable(value: float | None) -> bool:
     """A trial's (or arm's mean) unread share is within what the numbers can bear."""
     return value is None or value <= UNREADABLE_SHARE

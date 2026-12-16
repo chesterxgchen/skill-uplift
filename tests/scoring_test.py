@@ -254,7 +254,8 @@ def test_process_counts_use_the_engine_records(tmp_path):
     record.mkdir(parents=True)
     (record / "harbor_source.json").write_text(json.dumps({"trial_dir": "/x/with_skills/t__abc"}))
     (record / "run_summary.json").write_text(json.dumps({"command_count": 7}))
-    (record / "agent_events.jsonl").write_text("")
+    (record / "agent_events.jsonl").write_text(json.dumps({"event_type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}))  # a readable trace
     assert scoring.process_counts(tmp_path) == {
         "t__abc": {"commands": 7, "failed_commands": 0, "job_runs": 0, "retries": 0}
     }
@@ -299,7 +300,8 @@ def test_a_failed_job_run_and_its_rerun_count_one_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(_events, "agent_command_events", lambda run: [job_fail, other_fail, job_ok])
     monkeypatch.setattr(_logic, "command_failure_events", lambda run: [job_fail, other_fail])
     (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": 3}))
-    (tmp_path / "agent_events.jsonl").write_text("")
+    (tmp_path / "agent_events.jsonl").write_text(json.dumps({"event_type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}))  # a readable trace
     counts = scoring._process(tmp_path)
     # The failed job run is counted once, by its rerun; the failed install is one more.
     assert counts == {"commands": 3, "failed_commands": 2, "job_runs": 2, "retries": 2}
@@ -383,3 +385,12 @@ def test_unreadable_trial_keeps_its_reason_when_the_stored_count_is_missing(tmp_
         "event_type": "assistant",
         "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": "x"}}]}}) for _ in range(4)))
     assert scoring._process(tmp_path)["unreadable"] == 1.0
+
+
+def test_a_missing_or_empty_trace_is_not_scored_as_zero_commands(tmp_path):
+    import json
+
+    (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": 0}))
+    assert scoring._process(tmp_path)["unreadable"] == 1.0  # no events file
+    (tmp_path / "agent_events.jsonl").write_text("")
+    assert scoring._process(tmp_path)["unreadable"] == 1.0  # empty trace
