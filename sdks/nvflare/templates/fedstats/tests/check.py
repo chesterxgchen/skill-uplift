@@ -386,8 +386,9 @@ def normalize_stats(data, features: set | None = None) -> dict:
     def walk(node, path):
         if _is_value(node):
             record(path, node)
-        elif path and _stat_key(path[-1]) == "histogram" and _is_intensity_counts(node):
-            # One count per 8-bit intensity 0..255, no edges: the bins are [v, v + 1).
+        elif any(_stat_key(k) == "histogram" for k in path) and _is_intensity_counts(node):
+            # One count per 8-bit intensity 0..255, no edges: the bins are [v, v + 1),
+            # under a histogram key at any depth (site-first or statistic-first).
             record(path, [[value, value + 1, count] for value, count in enumerate(node)])
         elif isinstance(node, dict):
             for key, child in node.items():

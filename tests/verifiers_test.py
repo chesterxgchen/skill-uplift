@@ -1042,3 +1042,19 @@ def test_an_images_container_key_keeps_its_nested_statistics():
     got = check.normalize_stats({"site-1": {"images": {"count": 2, "histogram": hist}}})
     assert got["image"]["count"] == {"site-1": 2}
     assert got["image"]["histogram"] == {"site-1": hist}
+
+
+def test_intensity_counts_grade_the_same_in_any_nesting_order():
+    # i7kMeDn's values regrouped statistic-first must grade as they do site-first.
+    check = _load("fedstats_order", TEMPLATES / "fedstats" / "tests" / "check.py")
+    check.SITES = ["site-1", "site-2"]
+    counts = {"site-1": [0] * 256, "site-2": [0] * 256}
+    counts["site-1"][10], counts["site-2"][200] = 8, 4
+    counts["Global"] = [a + b for a, b in zip(counts["site-1"], counts["site-2"])]
+    images = {"site-1": 2, "site-2": 1, "Global": 3}
+    truth = {"count_readable": images, "unreadable": {}, "pixels": {"site-1": 8, "site-2": 4, "Global": 12},
+             "intensity_counts": counts}
+    site_first = {s: {"image_count": images[s], "pixel_intensity_histogram": counts[s]} for s in counts}
+    stat_first = {"image_count": images, "pixel_intensity_histogram": counts}
+    assert check.normalize_stats(site_first) == check.normalize_stats(stat_first)
+    assert check.check_image(check.normalize_stats(stat_first), truth)["correct"]
