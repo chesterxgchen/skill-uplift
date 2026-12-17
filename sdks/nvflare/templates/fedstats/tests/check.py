@@ -398,6 +398,16 @@ def normalize_stats(data, features: set | None = None) -> dict:
     return {f: stats for f, stats in out.items() if any(len(sites) >= 1 for sites in stats.values())}
 
 
+def _intensity_bins(node, in_histogram: bool = False):
+    """The standard layout with 256 intensity counts under a histogram key turned
+    into [v, v + 1, count] bins, as normalize_stats does for other layouts."""
+    if in_histogram and _is_intensity_counts(node):
+        return [[value, value + 1, count] for value, count in enumerate(node)]
+    if isinstance(node, dict):
+        return {k: _intensity_bins(v, in_histogram or _stat_key(str(k)) == "histogram") for k, v in node.items()}
+    return node
+
+
 def leaf_values(entry) -> list:
     """A site entry is {dataset: value}; tolerate a bare value."""
     if isinstance(entry, dict):
@@ -830,7 +840,7 @@ def main() -> None:
     for path in outputs:
         raw = json.loads(path.read_text())
         standard = _looks_like_stats(raw)
-        output = raw if standard else normalize_stats(raw, set(truth) if kind == "tabular" else None)
+        output = _intensity_bins(raw) if standard else normalize_stats(raw, set(truth) if kind == "tabular" else None)
         try:
             result = check_tabular(output, truth) if kind == "tabular" else check_image(output, truth)
         except Exception as exc:  # malformed output must fail the check, not the verifier
