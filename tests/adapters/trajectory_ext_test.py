@@ -888,6 +888,13 @@ def test_codex_code_mode_reads_each_mapped_list_shape(tmp_path: Path):
     assert commands('await Promise.allSettled(["/s/a.md","/s/b.md"].map(p=>tools.exec_command({cmd:"cat "+p})));'
                     ) == ["cat /s/a.md", "cat /s/b.md"]
     assert commands('const p="/s/x.md";await tools.exec_command({cmd:"cat "+p});') == ["cat /s/x.md"]
+    # Mapped reads next to direct calls keep every command, in order (sgJHodZ, f49PTxV).
+    assert commands('const ps=["/s/a.md","/s/b.md"];await Promise.allSettled([...ps.map(p=>tools.exec_command('
+                    '{cmd:`cat ${p}`})),tools.exec_command({cmd:"ls"})]);') == ["cat /s/a.md", "cat /s/b.md", "ls"]
+    assert commands('const ps=["/s/a.md"];const r=ps.map(p=>tools.exec_command({cmd:`cat ${p}`}));'
+                    'r.push(tools.exec_command({cmd:"pwd"}));') == ["cat /s/a.md", "pwd"]
+    assert commands('await tools.exec_command({cmd:"ls"});await Promise.all(["x"].map(f=>tools.exec_command('
+                    '{cmd:`cat ${f}`})));') == ["ls", "cat x"]
     # Plain lists keep working.
     assert commands('await Promise.all([{cmd:"ls"},{cmd:"pwd"}].map(x=>tools.exec_command(x)));') == ["ls", "pwd"]
     assert commands('await Promise.all(["ls","pwd"].map(cmd=>tools.exec_command({cmd})));') == ["ls", "pwd"]

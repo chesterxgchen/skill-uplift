@@ -514,10 +514,10 @@ def _js_full(text: str, values: dict[str, str]) -> str | None:
 
 class _MapCall:
     """A .map() whose callback calls tools.exec_command: where the .map starts,
-    and where the exec_command argument starts."""
+    where the exec_command argument starts, and where the .map's call closes."""
 
-    def __init__(self, start: int, end: int):
-        self._start, self._end = start, end
+    def __init__(self, start: int, end: int, close: int = 0):
+        self._start, self._end, self.close = start, end, close
 
     def start(self) -> int:
         return self._start
@@ -526,14 +526,15 @@ class _MapCall:
         return self._end
 
 
-def _map_call(script: str) -> _MapCall | None:
-    """The first .map() in the script's code (not inside a string) whose own
-    callback calls tools.exec_command; a map that only formats text does not count."""
+def _map_calls(script: str) -> list[_MapCall]:
+    """Each .map() in the script's code (not inside a string) whose own callback
+    calls tools.exec_command; a map that only formats text does not count."""
     code = dict(_js_scan(script))
+    found: list[_MapCall] = []
     for m in _MAP_PARAM.finditer(script):
-        if m.start() not in code:
+        if m.start() not in code or any(c.start() < m.start() < c.close for c in found):
             continue
-        depth, i = 0, m.start() + len(".map")
+        depth, i, at = 0, m.start() + len(".map"), None
         while i < len(script):
             if i in code:
                 char = code[i]
@@ -543,10 +544,12 @@ def _map_call(script: str) -> _MapCall | None:
                     depth -= 1
                     if depth == 0:
                         break
-                elif char == "t" and script.startswith("tools.exec_command(", i):
-                    return _MapCall(m.start(), i + len("tools.exec_command("))
+                elif at is None and char == "t" and script.startswith("tools.exec_command(", i):
+                    at = i + len("tools.exec_command(")
             i += 1
-    return None
+        if at is not None:
+            found.append(_MapCall(m.start(), at, i))
+    return found
 
 
 def _spread_items(item: str, constants: dict[str, str]) -> list[str] | None:
@@ -617,20 +620,6 @@ def _js_string_literal(value: str) -> str:
     return json.dumps(value)
 
 
-def _mapped_commands(script: str, starts: list) -> list[str] | None:
-    """Commands from a list that a script maps over, one exec_command each, in
-    list order: cmds.map(x => tools.exec_command(x)) over {cmd: "..."} objects,
-    cmds.map(cmd => tools.exec_command({cmd})) over strings,
-    pairs.map(([label, cmd]) => tools.exec_command({cmd})) over [label, command]
-    pairs (the label is not a command), or paths.map(p =>
-    tools.exec_command({cmd: "cat " + p})) over values. None when the script
-    names its commands at each call instead, or the list cannot be read."""
-    mapped = _map_call(script)
-    if mapped is None:
-        return None
-    return _mapped_by_shape(script, mapped)
-
-
 def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
     """The exec_command, write_stdin and apply_patch calls in a Codex
     code-mode script, in order."""
@@ -640,15 +629,23 @@ def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
 
 
 def _code_mode_commands(script: str) -> list[tuple[int, tuple[str, dict]]]:
-    """The exec_command and write_stdin calls, each with its script position."""
+    """The exec_command and write_stdin calls, each with its script position. A
+    mapped list (cmds.map(x => tools.exec_command(...))) gives one call per item at
+    the .map; calls outside every map keep their own place, so a batch that mixes
+    mapped reads with direct calls keeps them all, in order."""
     starts = list(_CODE_MODE_CALL.finditer(script))
-    mapped = _mapped_commands(script, starts)
-    if mapped is not None:
-        at = _map_call(script).start()
-        return [(at, ("exec_command", {"cmd": cmd})) for cmd in mapped]
     calls = []
+    inside: list[_MapCall] = []
+    for mapped in _map_calls(script):
+        commands = _mapped_by_shape(script, mapped)
+        if commands is None:
+            continue  # unreadable list: its one call is read where it stands
+        inside.append(mapped)
+        calls += [(mapped.start(), ("exec_command", {"cmd": cmd})) for cmd in commands]
     constants = _js_constants(script)
     for index, match in enumerate(starts):
+        if any(m.start() < match.start() < m.close for m in inside):
+            continue
         body = script[match.end(): starts[index + 1].start() if index + 1 < len(starts) else len(script)]
         arguments: dict = {}
         cmd = _CODE_MODE_CMD.search(body)
@@ -660,7 +657,7 @@ def _code_mode_commands(script: str) -> list[tuple[int, tuple[str, dict]]]:
         if session:
             arguments["session_id"] = int(session.group(1))
         calls.append((match.start(), (match.group(1), arguments)))
-    return calls
+    return sorted(calls, key=lambda item: item[0])
 
 
 def _code_mode_results(content: str) -> list[dict]:
