@@ -908,6 +908,27 @@ def test_privacy_counts_only_configs_deployed_at_every_site(fedstats, tmp_path, 
     assert fedstats.privacy_protection(False, [str(tmp_path / "results" / "stats.json")])["score"] == 0
 
 
+def test_the_graded_output_prefers_the_protected_simulation_result(fedstats, tmp_path, monkeypatch):
+    # fedstats-tabular__CcJP8Pa: its own summary was found first and graded, not the
+    # simulation's correct, protected NVFLARE result.
+    sim = tmp_path / "sim"
+    deployed = [_privacy_config(sim / site / "simulate_job" / f"app_{site}" / "config" / "config_fed_client.json", True)
+                for site in fedstats.SITES]
+    monkeypatch.setattr(fedstats, "deployed_client_configs", lambda: deployed)
+    own = {"path": str(tmp_path / "results" / "statistics.json"), "correct": True, "layout": "other",
+           "publishes_min_max": True}
+    nvflare = {"path": str(sim / "server" / "simulate_job" / "nvflare_stats.json"), "correct": True,
+               "layout": "standard", "publishes_min_max": True}
+    wrong = {**nvflare, "correct": False}
+    assert fedstats.select_best([own, nvflare]) is nvflare
+    assert fedstats.select_best([own, wrong]) is own  # an incorrect result is never preferred
+    assert fedstats.select_best([wrong]) is wrong and fedstats.select_best([]) is None
+    # Without a protected simulation, NVFLARE's layout wins; otherwise the first found.
+    monkeypatch.setattr(fedstats, "deployed_client_configs", lambda: [])
+    assert fedstats.select_best([own, nvflare]) is nvflare
+    assert fedstats.select_best([own, {**own}]) is own
+
+
 def test_only_site_inputs_count_as_data_changes(fedstats, monkeypatch):
     monkeypatch.setattr(fedstats, "DATA_DIR", fedstats.WORKSPACE / "source")  # data folder = project root
     delta = {"created": ["source/summary.csv", "source/client.py", "source/site-1/extra.csv"], "modified": [], "deleted": []}
