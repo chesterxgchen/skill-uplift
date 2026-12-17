@@ -812,6 +812,25 @@ def privacy_protection(publishes_min_max: bool, output_paths: list[str]) -> dict
     return {"score": 0, "reason": reason, "configs": seen}
 
 
+def _privacy_of(result: dict | None) -> dict:
+    """privacy_protection for one scored output: only a correct one can be tied to a simulation."""
+    return privacy_protection(
+        result.get("publishes_min_max", True) if result else True,
+        [result["path"]] if result and result.get("correct") else [],
+    )
+
+
+def select_best(results: list[dict]) -> dict | None:
+    """The output the report grades: a correct one, preferring one a privacy-protected
+    simulation produced, then one in NVFLARE's layout, then the first found. A trial
+    that also writes its own summary is graded on the simulation's result, not on
+    whichever correct file was found first. None when there are no outputs."""
+    correct = [r for r in results if r["correct"]]
+    if not correct:
+        return results[0] if results else None
+    return max(correct, key=lambda r: (_privacy_of(r)["score"], r.get("layout") == "standard"))
+
+
 def input_changes(delta: dict, kind: str) -> list[str]:
     """Ground-truth inputs the trial added, changed or removed: only the files
     tabular_truth/image_truth read (CSVs or images under each site folder).
@@ -850,8 +869,8 @@ def main() -> None:
             stat in ("min", "max") for stats in output.values() if isinstance(stats, dict) for stat in stats
         )
         results.append({"path": str(path), **result})
-    best_index = next((index for index, result in enumerate(results) if result["correct"]), 0)
-    best = results[best_index] if results else None
+    best = select_best(results)
+    best_index = next((i for i, r in enumerate(results) if r is best), 0)
     artifacts = [f"stats-output/stats-output-{index}.json" for index in range(len(outputs))]
 
     data_changed = input_changes(delta, kind)
@@ -880,9 +899,7 @@ def main() -> None:
     # outcome and overall scores. reward.json keeps the pass/fail checks above.
     # The same selected result the report cites (best), so privacy is never
     # borrowed from another output.
-    privacy = privacy_protection(
-        best.get("publishes_min_max", True) if best else True, [best["path"]] if best and best.get("correct") else []
-    )
+    privacy = _privacy_of(best)
     graded = {
         "gates": {
             "job_generated": scores["job_generated"],
