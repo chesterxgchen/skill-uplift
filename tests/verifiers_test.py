@@ -1034,3 +1034,11 @@ def test_image_histograms_as_256_intensity_counts_are_graded(tmp_path):
     # Without edges only 256 counts (one per 8-bit intensity) are read as a histogram.
     short = output({s: v[:255] for s, v in {**counts, "Global": glob_counts}.items()})
     assert not check.check_image(check.normalize_stats(short), truth)["correct"]
+
+
+def test_an_images_container_key_keeps_its_nested_statistics():
+    check = _load("fedstats_images_key", TEMPLATES / "fedstats" / "tests" / "check.py")
+    hist = [[0, 128, 5], [128, 256, 3]]
+    got = check.normalize_stats({"site-1": {"images": {"count": 2, "histogram": hist}}})
+    assert got["image"]["count"] == {"site-1": 2}
+    assert got["image"]["histogram"] == {"site-1": hist}
