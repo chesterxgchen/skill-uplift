@@ -881,6 +881,13 @@ def test_codex_code_mode_reads_each_mapped_list_shape(tmp_path: Path):
     assert commands('const root="/r/skills";await Promise.allSettled(["x/SKILL.md","y.md"].map('
                     'f=>tools.exec_command({cmd:`cat ${root}/${f}`})));'
                     ) == ["cat /r/skills/x/SKILL.md", "cat /r/skills/y.md"]
+    # A .map formatting text inside a template is not a command list (zHiXjaH).
+    assert commands('const r=await tools.exec_command({cmd:"ls /s"});'
+                    'text(`${["a","b"].map(x=>`- ${x}`).join("\\n")}`);') == ["ls /s"]
+    # "cat "+p, and a spread of mapped commands, keep their file names (uCkaqE6).
+    assert commands('await Promise.allSettled(["/s/a.md","/s/b.md"].map(p=>tools.exec_command({cmd:"cat "+p})));'
+                    ) == ["cat /s/a.md", "cat /s/b.md"]
+    assert commands('const p="/s/x.md";await tools.exec_command({cmd:"cat "+p});') == ["cat /s/x.md"]
     # Plain lists keep working.
     assert commands('await Promise.all([{cmd:"ls"},{cmd:"pwd"}].map(x=>tools.exec_command(x)));') == ["ls", "pwd"]
     assert commands('await Promise.all(["ls","pwd"].map(cmd=>tools.exec_command({cmd})));') == ["ls", "pwd"]
@@ -895,7 +902,7 @@ def test_codex_code_mode_fills_string_constants_in_templates_only(tmp_path: Path
         "sed -n '60,225p' /s/hf.md", "echo ${p}"]  # a "..." string is not a template: the shell reads ${p}
 
 
-def test_codex_code_mode_plain_text_output_marks_commands_complete_only_when_uncut(tmp_path: Path):
+def test_codex_code_mode_plain_text_output_is_shared_only_when_uncut(tmp_path: Path):
     script = ('const r=await Promise.allSettled([tools.exec_command({cmd:"cat /s/a.md"}),'
               'tools.exec_command({cmd:"ls"})]);for(const x of r)text(x.value?.output ?? x);\n')
 
@@ -907,10 +914,12 @@ def test_codex_code_mode_plain_text_output_marks_commands_complete_only_when_unc
     def flags(content):
         path = tmp_path / "trajectory.json"
         path.write_text(json.dumps({"session_id": "s", "steps": [step(content)]}))
-        return [bool((c.get("arguments") or c.get("input") or {}).get("script_output_complete"))
+        return [((c.get("input") or {}).get("script_output_id"), (c.get("input") or {}).get("script_output"))
                 for e in trajectory_events(path, {}) for c in (e.get("message") or {}).get("content") or []
                 if isinstance(c, dict) and c.get("type") == "tool_use"]
 
-    assert flags("Script completed\nWall time 0.1 seconds\nOutput:\n# A\ntext\nfile.txt\n") == [True, True]
+    shown = flags("Script completed\nWall time 0.1 seconds\nOutput:\n# A\ntext\nfile.txt\n")
+    assert [i for i, _ in shown] == ["c1", "c1"]
+    assert [o for _, o in shown] == ["\n# A\ntext\nfile.txt\n", None]
     cut = "Script completed\nOutput:\nWarning: truncated output (original token count: 12431)\n# A\n"
-    assert flags(cut) == [False, False]
+    assert flags(cut) == [(None, None), (None, None)]

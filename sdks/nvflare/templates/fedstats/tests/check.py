@@ -303,7 +303,7 @@ def find_stats_outputs() -> list[Path]:
 
 GLOBAL_ALIASES = {"global", "overall", "total", "all", "aggregate", "aggregated", "combined", "federated"}
 STAT_ALIASES = {
-    "count": {"count", "n", "num", "number", "image_count", "images"},
+    "count": {"count", "n", "num", "number", "image_count"},
     "mean": {"mean", "avg", "average"},
     "histogram": {"histogram", "hist", "histograms", "pixel_intensity_histogram", "intensity_histogram"},
     "failure_count": {"failure_count", "failures", "failed"},

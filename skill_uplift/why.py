@@ -187,6 +187,7 @@ def trial_breakdown(record: Path) -> dict | None:
     counted = {e.get("id") for e in _logic.command_failure_events(run)}
     actions: list[dict] = []
     pending = {"new": 0, "cached": 0, "output": 0}
+    script_texts = _script_texts(text)
     for line in text.splitlines():
         try:
             event = json.loads(line)
@@ -210,9 +211,10 @@ def trial_breakdown(record: Path) -> dict | None:
                 job = result is not None and _logic.is_job_run_command(command, output)
                 result = result or {}
                 act = {"t": stamp, "command": command, "output": output, "is_command": True, "job": job,
-                       # A code-mode script command with no result of its own, in a script
-                       # whose whole output Codex printed uncut (adapters/trajectory.py).
-                       "output_complete": not output and bool(tool_input.get("script_output_complete")),
+                       # A code-mode script command with no result of its own: the uncut text
+                       # its script printed, shared by the script's commands (adapters/trajectory.py).
+                       "script_text": "" if output
+                       else script_texts.get(str(tool_input.get("script_output_id") or ""), ""),
                        "failed": block.get("id") in counted,
                        "status_failed": result.get("status") == "failed",
                        "job_failed": job and result.get("status") == "failed",
@@ -241,7 +243,7 @@ def trial_breakdown(record: Path) -> dict | None:
             "simulator_seconds": _simulator_seconds(actions),
             "retries": _retries(actions),
             "skill_reads": sum(a["phase"] == "read skills" for a in actions),
-            "skill_text_cut": _skill_text_cut(actions, _line_counter(record)),
+            "skill_text_cut": _skill_text_cut(actions, _line_counter(record), _skill_reader(record)),
             "unreadable": _unreadable(record),
             "skills_opened": _skills_opened(actions)}
 
@@ -264,12 +266,32 @@ _SKILL_DOC = re.compile(r"skills/([A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_
 _CAT_ONLY = re.compile(r"^cat\s+[^;&|<>`$()\n]+(?:\s*&&\s*cat\s+[^;&|<>`$()\n]+)*$")
 
 
-def _full_reads(a: dict) -> set[str]:
+def _script_texts(text: str) -> dict[str, str]:
+    """script_output_id -> the uncut plain text a code-mode script printed, from the one
+    command of that script that carries it (adapters/trajectory.py)."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        message = event.get("message") if isinstance(event, dict) else None
+        for block in (message or {}).get("content") or [] if isinstance(message, dict) else []:
+            given = block.get("input") if isinstance(block, dict) else None
+            if isinstance(given, dict) and given.get("script_output_id") and given.get("script_output"):
+                out[str(given["script_output_id"])] = str(given["script_output"])
+    return out
+
+
+def _full_reads(a: dict, texts=None) -> set[str]:
     """Skill files this action read whole and successfully, with the text recorded: a
     shell cat that printed it (not piped on or redirected). A listing, head, sed range,
-    failed read, or a tool Read (its result is not recorded) is not one."""
+    failed read, or a tool Read (its result is not recorded) is not one. A cat in a
+    code-mode script with no result of its own counts only for the files whose whole
+    text (texts: path -> the run's copy) appears in what the script printed."""
+    own = a["output"].strip()
     if (not a["is_command"] or a["failed"] or a.get("status_failed")
-            or not (a["output"].strip() or a.get("output_complete")) or _TRUNCATED.search(a["output"])):
+            or not (own or a.get("script_text")) or _TRUNCATED.search(a["output"])):
         return set()
     command = a["command"].strip()
     if not _CAT_ONLY.match(command):
@@ -281,7 +303,10 @@ def _full_reads(a: dict) -> set[str]:
             m = re.search(_SKILL_DOC.pattern + "$", operand)
             if m:
                 found.add(m.group(1))
-    return found
+    if own:
+        return found
+    shown = a["script_text"]
+    return {f for f in found if texts and (texts(f) or "").strip() and texts(f).strip() in shown}
 
 
 def _unreadable(record: Path) -> float | None:
@@ -290,19 +315,30 @@ def _unreadable(record: Path) -> float | None:
     return measurable.scored_share(record)
 
 
-def _line_counter(record: Path):
-    """Lines in a skill file (path below skills/), from the run's copy of the skills;
-    None when the run has no copy or the file is not in it."""
+def _skill_reader(record: Path):
+    """The text of a skill file (path below skills/), from the run's copy of the
+    skills; None when the run has no copy or the file is not in it."""
     root = next((p / "skills" for p in Path(record).resolve().parents if (p / "skills").is_dir()
                  and (p / "bench").is_dir()), None)
 
-    def count(path: str) -> int | None:
+    def read(path: str) -> str | None:
         f = root / path if root is not None else None
         try:
             inside = f is not None and f.resolve().is_relative_to(root.resolve()) and f.is_file()
-            return len(f.read_text(errors="replace").splitlines()) if inside else None
+            return f.read_text(errors="replace") if inside else None
         except OSError:
             return None
+    return read
+
+
+def _line_counter(record: Path):
+    """Lines in a skill file (path below skills/), from the run's copy of the skills;
+    None when the run has no copy or the file is not in it."""
+    read = _skill_reader(record)
+
+    def count(path: str) -> int | None:
+        text = read(path)
+        return None if text is None else len(text.splitlines())
     return count
 
 
@@ -324,33 +360,35 @@ def _missing_lines(a: dict, path: str, lines) -> tuple[int, int] | None:
     return (max(first, 1), min(last, total))
 
 
-def _range_reads(actions: list[dict], operand: str, total: int | None = None) -> list[tuple[int, int]]:
+def _range_reads(actions: list[dict], operand: str, path: str = "", texts=None) -> list[tuple[int, int]]:
     """Line ranges of the same file (the cut read's exact operand) that later sed -n 'a,bp'
-    reads printed: from a, as many lines as the output holds, never past b. A range read
-    followed by other commands (sed -n '198,300p' f; cat g) prints its lines first, then
-    theirs: with the file's line count known, and nothing failed or cut, it printed lines
-    a to min(b, total)."""
+    reads printed. A read with its own output, nothing else in the command: from a, as
+    many lines as the output holds, never past b. Otherwise (a range read chained before
+    other commands, sed -n '198,300p' f; cat g, or one in a code-mode script that printed
+    plain text) the range counts only when the file's lines a..b (texts: path -> the
+    run's copy) appear in what was printed."""
+    body = texts(path) if texts and path else None
+    file_lines = body.splitlines() if body is not None else None
     out = []
     for b in actions:
-        if not b["is_command"] or b["failed"] or b.get("status_failed") \
-                or not (b["output"].strip() or b.get("output_complete")) or _TRUNCATED.search(b["output"]):
+        if not b["is_command"] or b["failed"] or b.get("status_failed") or _TRUNCATED.search(b["output"]):
+            continue
+        shown = b["output"] if b["output"].strip() else b.get("script_text") or ""
+        if not shown.strip():
             continue
         command = " ".join(b["command"].split())
         m = _SED_RANGE.match(command)
-        if m and m.group(3).strip("'\"") == operand and b.get("output_complete"):
-            # Printed in full inside a script whose output was not cut: lines a to min(b, total).
-            if total is not None:
-                out.append((int(m.group(1)), min(int(m.group(2)), total)))
-            continue
-        if m and m.group(3).strip("'\"") == operand:
+        if m and m.group(3).strip("'\"") == operand and b["output"].strip():
             start = int(m.group(1))
-            shown = len(b["output"].rstrip("\n").splitlines())
-            out.append((start, min(int(m.group(2)), start + shown - 1)))
+            count = len(b["output"].rstrip("\n").splitlines())
+            out.append((start, min(int(m.group(2)), start + count - 1)))
             continue
-        first = re.split(r"\s*(?:;|&&)\s*", command, maxsplit=1)
-        m = _SED_RANGE.match(first[0]) if len(first) == 2 or b.get("output_complete") else None
-        if m and total is not None and m.group(3).strip("'\"") == operand:
-            out.append((int(m.group(1)), min(int(m.group(2)), total)))
+        m = m or _SED_RANGE.match(re.split(r"\s*(?:;|&&)\s*", command, maxsplit=1)[0])
+        if not m or m.group(3).strip("'\"") != operand or file_lines is None:
+            continue
+        start, end = int(m.group(1)), min(int(m.group(2)), len(file_lines))
+        if start <= end and "\n".join(file_lines[start - 1:end]) in shown:
+            out.append((start, end))
     return out
 
 
@@ -362,7 +400,7 @@ def _covered(span: tuple[int, int], ranges: list[tuple[int, int]]) -> bool:
     return at > span[1]
 
 
-def _skill_text_cut(actions: list[dict], lines=None) -> list[dict]:
+def _skill_text_cut(actions: list[dict], lines=None, texts=None) -> list[dict]:
     """Skill reads whose output the agent's tool cut: the files read and how
     much was cut. The agent did not see that part of the skills."""
     out = []
@@ -374,14 +412,13 @@ def _skill_text_cut(actions: list[dict], lines=None) -> list[dict]:
             files = sorted(set(_SKILL_DOC.findall(a["command"])))
             # Recovered: every cut file was read again later, whole and successfully. A read
             # naming no file (a loop or glob over skills) is recovered by a later whole SKILL.md read.
-            later = set().union(set(), *[_full_reads(b) for b in actions[i + 1:]])
+            later = set().union(set(), *[_full_reads(b, texts) for b in actions[i + 1:]])
             recovered = all(f in later for f in files) if files else any(f.endswith("/SKILL.md") for f in later)
             if not recovered and len(files) == 1:
                 # A cut single-file read is also recovered by later line-range reads of the cut part.
                 span = _missing_lines(a, files[0], lines)
                 operand = (_words(a["command"]) or ["", ""])[-1]
-                total = lines(files[0]) if lines else None
-                recovered = span is not None and _covered(span, _range_reads(actions[i + 1:], operand, total))
+                recovered = span is not None and _covered(span, _range_reads(actions[i + 1:], operand, files[0], texts))
             out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
                         "recovered": recovered})
     return out
