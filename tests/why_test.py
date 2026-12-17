@@ -844,3 +844,42 @@ def test_review_round_one_cases_for_cut_ranges_heredocs_and_lookup_phases():
         missing = {**retry, "command": f"{prefix}cat /root/.agents/skills/x/missing.md",
                    "output": "cat: /root/.agents/skills/x/missing.md: No such file or directory"}
         assert _retries([missing])[0]["phase"] == "read skills", prefix
+
+
+def test_rereads_recover_a_cut_only_when_the_text_was_printed():
+    from skill_uplift.why import _skill_text_cut
+
+    path = "/root/.agents/skills/nvflare-x/references/guide.md"
+    body = "".join(f"line {i}\n" for i in range(1, 101))
+    head = "".join(f"line {i}\n" for i in range(1, 11))
+    tail = "".join(f"line {i}\n" for i in range(91, 101))
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
+           "command": f"cat {path}", "output": head + "…500 tokens truncated…\n" + tail}
+    lines = {"nvflare-x/references/guide.md": 100}.get
+    texts = {"nvflare-x/references/guide.md": body}.get
+    span = "".join(f"line {i}\n" for i in range(5, 96))
+    # sed -n 'a,bp' file; other: the range prints first (seen in convert-huggingface__NXwkoj3).
+    chained = {**cut, "command": f"sed -n '5,95p' {path}; cat /sys/fs/cgroup/cpu.max", "output": span + "max\n"}
+    assert _skill_text_cut([cut, chained], lines, texts)[0]["recovered"] is True
+    assert _skill_text_cut([cut, {**chained, "status_failed": True}], lines, texts)[0]["recovered"] is False
+    assert _skill_text_cut([cut, {**chained, "output": "x\n" * 92}], lines, texts)[0]["recovered"] is False
+    # A range read in a code-mode script whose plain-text output shows the lines (FdvyoJd).
+    in_script = {**cut, "command": f"sed -n '5,95p' {path}", "output": "", "script_text": "== a\n" + span}
+    assert _skill_text_cut([cut, in_script], lines, texts)[0]["recovered"] is True
+    # The script printed other results, not this one (PYkgi9U): not recovered.
+    unprinted = {**in_script, "script_text": "== a\nother\n"}
+    assert _skill_text_cut([cut, unprinted], lines, texts)[0]["recovered"] is False
+    assert _skill_text_cut([cut, {**in_script, "script_text": ""}], lines, texts)[0]["recovered"] is False
+    # A whole re-read in such a script recovers only if the whole file was printed.
+    whole = {**cut, "output": "", "script_text": "== b\n" + body}
+    assert _skill_text_cut([cut, whole], lines, texts)[0]["recovered"] is True
+    failed = {**whole, "script_text": "cat: x: No such file"}
+    assert _skill_text_cut([cut, failed], lines, texts)[0]["recovered"] is False
+    assert _skill_text_cut([cut, {**whole, "failed": True}], lines, texts)[0]["recovered"] is False
+
+
+def test_a_shell_variable_is_not_a_skill_name():
+    from skill_uplift.why import _SKILL_FILE
+
+    assert _SKILL_FILE.findall('for skill in a b; do sed -n 1,9p "/r/skills/$skill/SKILL.md"; done') == []
+    assert _SKILL_FILE.findall("cat ${root}/x/SKILL.md /r/skills/nvflare-orient/SKILL.md") == ["x", "nvflare-orient"]

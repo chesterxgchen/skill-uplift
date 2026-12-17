@@ -364,7 +364,6 @@ _CODE_MODE_CALL = re.compile(r"\btools\.(exec_command|write_stdin)\(\{")
 _CODE_MODE_PATCH = re.compile(r"\btools\s*\.\s*apply_patch\s*\(")
 # A list mapped one by one to exec_command: .map(x => tools.exec_command(x)),
 # .map(cmd => tools.exec_command({cmd, ...})) or .map(async ([n, a]) => ...).
-_CODE_MODE_MAP_CALL = re.compile(r"\.map\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>[^;]*?\btools\.exec_command\(")
 # A JavaScript string literal in any of its three forms: "...", '...' or a
 # `...` template literal (Codex writes multi-line commands as templates).
 _JS_STRING = r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"""
@@ -399,21 +398,226 @@ _CODE_MODE_SESSION = re.compile(r"""["']?session_id["']?\s*:\s*(\d+)""")
 _CODE_MODE_RESULT_KEYS = ("chunk_id", "exit_code", "session_id", "output")
 
 
-def _mapped_commands(script: str, starts: list) -> list[str] | None:
-    """Commands from a list that a script maps over, one exec_command each:
-    cmds.map(x => tools.exec_command(x)) over {cmd: "..."} objects, or
-    cmds.map(cmd => tools.exec_command({cmd, ...})) over strings. In list
-    order; None when the script names its commands at each call instead."""
-    mapped = _CODE_MODE_MAP_CALL.search(script)
-    if mapped is None:
+# A string constant the script defines: const p = "...". Codex reuses one in
+# later templates: `sed -n '60,225p' ${p}`.
+_JS_CONST = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*" + _JS_STRING)
+_JS_PLACEHOLDER = re.compile(r"\$\{\s*([A-Za-z_$][\w$]*)\s*\}")
+_JS_NAME = r"[A-Za-z_$][\w$]*"
+_MAP_PARAM = re.compile(r"\.map\(\s*(?:async\s*)?(\([^)]*\)|" + _JS_NAME + r")\s*=>")
+
+
+def _js_constants(script: str) -> dict[str, str]:
+    return {m.group(1): _js_string_value(m.group(2)) for m in _JS_CONST.finditer(script)}
+
+
+def _js_value(literal: str, values: dict[str, str]) -> str:
+    """A string literal's value; a template's ${name} placeholders are filled from
+    values (the script's string constants, or the mapped item); others stay."""
+    value = _js_string_value(literal)
+    if literal.startswith("`"):
+        value = _JS_PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), value)
+    return value
+
+
+def _js_scan(text: str):
+    """(index, char) of the script text outside string literals."""
+    i = 0
+    while i < len(text):
+        if text[i] in "\"'`":
+            end = re.match(_JS_STRING, text[i:], re.DOTALL)
+            i += end.end() if end else 1
+            continue
+        yield i, text[i]
+        i += 1
+
+
+def _js_brackets(text: str) -> dict[int, int]:
+    """Matching [ ] positions outside string literals: {close: open}."""
+    pairs, stack = {}, []
+    for i, char in _js_scan(text):
+        if char == "[":
+            stack.append(i)
+        elif char == "]" and stack:
+            pairs[i] = stack.pop()
+    return pairs
+
+
+def _js_items(text: str) -> list[str]:
+    """The top-level items of an array literal's inside, as text."""
+    items, depth, start = [], 0, 0
+    for i, char in _js_scan(text):
+        if char in "[{(":
+            depth += 1
+        elif char in "]})":
+            depth -= 1
+        elif char == "," and depth == 0:
+            items.append(text[start:i].strip())
+            start = i + 1
+    items.append(text[start:].strip())
+    return [item for item in items if item]
+
+
+def _mapped_list(head: str) -> list[str] | None:
+    """Items of the array the script maps over: a literal just before .map, or a
+    name assigned one earlier (const cmds = [...]; ... cmds.map(...))."""
+    stripped = head.rstrip()
+    pairs = _js_brackets(stripped)
+    if stripped.endswith("]") and len(stripped) - 1 in pairs:
+        return _js_items(stripped[pairs[len(stripped) - 1] + 1:-1])
+    name = re.search("(" + _JS_NAME + r")$", stripped)
+    assigned = None
+    if name:
+        for m in re.finditer(r"\b" + re.escape(name.group(1)) + r"\s*=\s*\[", stripped):
+            assigned = m
+    if assigned:
+        start = assigned.end() - 1
+        end = next((close for close, opening in pairs.items() if opening == start), None)
+        if end is not None:
+            return _js_items(stripped[start + 1:end])
+    return None
+
+
+def _js_expr(text: str, values: dict[str, str]) -> tuple[str | None, int]:
+    """A string expression at the start of text: literals and names joined by +
+    ("cat " + p, `cat ${p}`, root + "/" + f). Returns its value and length; the
+    value is None when a name is not a known string."""
+    out, i, expect_term = [], 0, True
+    while True:
+        rest = text[i:]
+        space = len(rest) - len(rest.lstrip())
+        i += space
+        rest = text[i:]
+        if expect_term:
+            literal = re.match(_JS_STRING, rest, re.DOTALL)
+            name = re.match(_JS_NAME, rest)
+            if literal:
+                out.append(_js_value(literal.group(0), values))
+                i += literal.end()
+            elif name and name.group(0) in values:
+                out.append(values[name.group(0)])
+                i += name.end()
+            else:
+                return None, i
+            expect_term = False
+        elif rest.startswith("+"):
+            i += 1
+            expect_term = True
+        else:
+            return "".join(out), i - space
+
+
+def _js_full(text: str, values: dict[str, str]) -> str | None:
+    """The value of text when all of it is one string expression."""
+    value, used = _js_expr(text, values)
+    return value if value is not None and not text[used:].strip() else None
+
+
+class _MapCall:
+    """A .map() whose callback calls tools.exec_command: where the .map starts,
+    where the exec_command argument starts, and where the .map's call closes."""
+
+    def __init__(self, start: int, end: int, close: int = 0):
+        self._start, self._end, self.close = start, end, close
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+
+def _map_calls(script: str) -> list[_MapCall]:
+    """Each .map() in the script's code (not inside a string) whose own callback
+    calls tools.exec_command; a map that only formats text does not count."""
+    code = dict(_js_scan(script))
+    found: list[_MapCall] = []
+    for m in _MAP_PARAM.finditer(script):
+        if m.start() not in code or any(c.start() < m.start() < c.close for c in found):
+            continue
+        depth, i, at = 0, m.start() + len(".map"), None
+        while i < len(script):
+            if i in code:
+                char = code[i]
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif at is None and char == "t" and script.startswith("tools.exec_command(", i):
+                    at = i + len("tools.exec_command(")
+            i += 1
+        if at is not None:
+            found.append(_MapCall(m.start(), at, i))
+    return found
+
+
+def _spread_items(item: str, constants: dict[str, str]) -> list[str] | None:
+    """A spread item's values: ...[a, b].map(x => "prefix" + x)."""
+    m = re.fullmatch(r"\.\.\.\s*\[(.*)\]\s*\.map\(\s*\(?\s*(" + _JS_NAME + r")\s*\)?\s*=>\s*(.*)\)", item, re.DOTALL)
+    if not m:
         return None
-    head = script[:mapped.start()]
-    listed = head.find("[")
-    if listed < 0:
+    values = [_js_full(x, constants) for x in _js_items(m.group(1))]
+    if any(v is None for v in values):
         return None
-    region = head[listed:]
-    commands = [_js_string_value(m.group(1)) for m in _CODE_MODE_CMD.finditer(region)]
-    return commands or [_js_string_value(m.group(1)) for m in re.finditer(_JS_STRING, region)] or None
+    out = [_js_full(m.group(3), {**constants, m.group(2): v}) for v in values]
+    return None if any(v is None for v in out) else out
+
+
+def _mapped_by_shape(script: str, mapped) -> list[str] | None:
+    """Commands of a mapped list, read from the callback's shape: its parameter
+    (an item, or a destructured [label, cmd] pair) and what it passes as cmd
+    (a name, the shorthand {cmd}, an expression such as `cat ${p}` or "cat " + p,
+    or the item itself)."""
+    param = _MAP_PARAM.match(script, mapped.start())
+    items = _mapped_list(script[:mapped.start()])
+    if param is None or not items:
+        return None
+    constants = _js_constants(script)
+    raw = param.group(1).strip()
+    if raw.startswith("("):
+        raw = raw[1:-1].strip()
+    destructured = raw.startswith("[")
+    names = [n.strip() for n in raw.strip("[]").split(",")] if destructured else [raw.split(",")[0].strip()]
+    call = script[mapped.end(): mapped.end() + 600]
+    keyed = re.match(r"\s*\{(?:[^{}]*?,)?\s*[\"']?cmd[\"']?\s*:", call)
+    shorthand = re.match(r"\s*\{(?:[^{}]*?,)?\s*cmd\s*[,}]", call)
+    expression = call[keyed.end():] if keyed else "cmd" if shorthand else None
+    # exec_command(a): the whole item, or the destructured part named a, is the call's argument.
+    bare = re.match(r"\s*(" + _JS_NAME + r")\s*[,)]", call)
+    bare_at = names.index(bare.group(1)) if bare and destructured and bare.group(1) in names else 0
+
+    def argument_command(text: str) -> str | None:
+        if text.startswith("{"):
+            found = re.search(r"[\"']?cmd[\"']?\s*:", text)
+            return _js_expr(text[found.end():], constants)[0] if found else None
+        return _js_full(text, constants)
+
+    expanded = []
+    for item in items:
+        if item.startswith("..."):
+            spread = _spread_items(item, constants)
+            if spread is None:
+                return None
+            expanded += [_js_string_literal(v) for v in spread]
+        else:
+            expanded.append(item)
+    commands = []
+    for item in expanded:
+        parts = _js_items(item[1:-1]) if destructured and item.startswith("[") else [item]
+        bound = {n: _js_full(p, constants) for n, p in zip(names, parts) if n and _js_full(p, constants) is not None}
+        if expression is not None:
+            command, _ = _js_expr(expression, {**constants, **bound})
+        else:
+            command = argument_command(parts[bare_at]) if bare_at < len(parts) else None
+        if command is None:
+            return None
+        commands.append(command)
+    return commands
+
+
+def _js_string_literal(value: str) -> str:
+    return json.dumps(value)
 
 
 def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
@@ -425,24 +629,35 @@ def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
 
 
 def _code_mode_commands(script: str) -> list[tuple[int, tuple[str, dict]]]:
-    """The exec_command and write_stdin calls, each with its script position."""
+    """The exec_command and write_stdin calls, each with its script position. A
+    mapped list (cmds.map(x => tools.exec_command(...))) gives one call per item at
+    the .map; calls outside every map keep their own place, so a batch that mixes
+    mapped reads with direct calls keeps them all, in order."""
     starts = list(_CODE_MODE_CALL.finditer(script))
-    mapped = _mapped_commands(script, starts)
-    if mapped is not None:
-        at = _CODE_MODE_MAP_CALL.search(script).start()
-        return [(at, ("exec_command", {"cmd": cmd})) for cmd in mapped]
     calls = []
+    inside: list[_MapCall] = []
+    for mapped in _map_calls(script):
+        commands = _mapped_by_shape(script, mapped)
+        if commands is None:
+            continue  # unreadable list: its one call is read where it stands
+        inside.append(mapped)
+        calls += [(mapped.start(), ("exec_command", {"cmd": cmd})) for cmd in commands]
+    constants = _js_constants(script)
     for index, match in enumerate(starts):
+        if any(m.start() < match.start() < m.close for m in inside):
+            continue
         body = script[match.end(): starts[index + 1].start() if index + 1 < len(starts) else len(script)]
         arguments: dict = {}
         cmd = _CODE_MODE_CMD.search(body)
         if cmd:
-            arguments["cmd"] = _js_string_value(cmd.group(1))
+            key = re.search(r"""["']?cmd["']?\s*:\s*""", body)
+            value, _ = _js_expr(body[key.end():], constants)
+            arguments["cmd"] = value if value is not None else _js_value(cmd.group(1), constants)
         session = _CODE_MODE_SESSION.search(body)
         if session:
             arguments["session_id"] = int(session.group(1))
         calls.append((match.start(), (match.group(1), arguments)))
-    return calls
+    return sorted(calls, key=lambda item: item[0])
 
 
 def _code_mode_results(content: str) -> list[dict]:
@@ -466,6 +681,9 @@ def _code_mode_results(content: str) -> list[dict]:
 
 
 _CODE_MODE_SCRIPT_ERROR = "\nScript error:\n"
+# Codex's notes that it cut output: on the whole script ("Warning: truncated output
+# (original token count: N)") or inside it ("…N tokens truncated…").
+_CODE_MODE_TRUNCATED = re.compile(r"truncated output \(original token count|\u2026\d+ tokens truncated\u2026")
 
 
 def _code_mode_patch_error(content: str) -> str | None:
@@ -521,9 +739,21 @@ def _expand_code_mode(step: dict) -> dict:
             # Some results are missing (truncated output): matching in order could
             # give one command another's exit code, so none is assigned.
             outputs = []
+        # With no per-command results (the script printed plain text), the script's
+        # uncut printed text is kept with its commands (once, on the first): which
+        # command printed what cannot be told apart, but a reader can check whether a
+        # given text was shown at all.
+        shared = None
+        if (not outputs and error is None and _CODE_MODE_SCRIPT_ERROR not in content
+                and "\nOutput:" in content and not _CODE_MODE_TRUNCATED.search(content)):
+            shared = content.partition("\nOutput:")[2]
         outputs = iter(outputs)
         for index, (name, arguments) in enumerate(inner):
             inner_id = f"{call_id}#{index}"
+            if shared is not None and name == "exec_command":
+                arguments = {**arguments, "script_output_id": call_id}
+                if shared:
+                    arguments["script_output"], shared = shared, ""
             new_calls.append({"tool_call_id": inner_id, "function_name": name, "arguments": arguments})
             if index == failed_patch:
                 details[inner_id] = {"metadata": {"exit_code": 1}}
