@@ -844,3 +844,32 @@ def test_review_round_one_cases_for_cut_ranges_heredocs_and_lookup_phases():
         missing = {**retry, "command": f"{prefix}cat /root/.agents/skills/x/missing.md",
                    "output": "cat: /root/.agents/skills/x/missing.md: No such file or directory"}
         assert _retries([missing])[0]["phase"] == "read skills", prefix
+
+
+def test_rereads_recover_a_cut_when_chained_or_printed_inside_an_uncut_script():
+    from skill_uplift.why import _skill_text_cut
+
+    path = "/root/.agents/skills/nvflare-x/references/guide.md"
+    head = "".join(f"line {i}\n" for i in range(1, 11))
+    tail = "".join(f"line {i}\n" for i in range(91, 101))
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
+           "command": f"cat {path}", "output": head + "…500 tokens truncated…\n" + tail}
+    lines = {"nvflare-x/references/guide.md": 100}.get
+    # sed -n 'a,bp' file; other: the range prints first (seen in convert-huggingface__NXwkoj3).
+    chained = {**cut, "command": f"sed -n '5,95p' {path}; cat /sys/fs/cgroup/cpu.max", "output": "x\n" * 92}
+    assert _skill_text_cut([cut, chained], lines)[0]["recovered"] is True
+    assert _skill_text_cut([cut, {**chained, "status_failed": True}], lines)[0]["recovered"] is False
+    # A range read in a code-mode script that printed plain text, uncut (convert-huggingface__FdvyoJd).
+    in_script = {**cut, "command": f"sed -n '5,95p' {path}", "output": "", "output_complete": True}
+    assert _skill_text_cut([cut, in_script], lines)[0]["recovered"] is True
+    assert _skill_text_cut([cut, {**in_script, "output_complete": False}], lines)[0]["recovered"] is False
+    # A whole re-read in such a script recovers too.
+    whole = {**cut, "output": "", "output_complete": True}
+    assert _skill_text_cut([cut, whole], lines)[0]["recovered"] is True
+
+
+def test_a_shell_variable_is_not_a_skill_name():
+    from skill_uplift.why import _SKILL_FILE
+
+    assert _SKILL_FILE.findall('for skill in a b; do sed -n 1,9p "/r/skills/$skill/SKILL.md"; done') == []
+    assert _SKILL_FILE.findall("cat ${root}/x/SKILL.md /r/skills/nvflare-orient/SKILL.md") == ["x", "nvflare-orient"]

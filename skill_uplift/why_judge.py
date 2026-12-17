@@ -48,7 +48,11 @@ Rules:
   arm averages show it. A check that failed in TRIALS names what failed; do not guess others.
 - A skill fix must also cite the skill text (file:line) that led the agent to act, or the
   missing guidance the task needed. An agent's own guess (a path, a command or a skill it
-  chose to open) that no skill text suggests is agent behavior, not a skill defect.
+  chose to open) that no skill text suggests is agent behavior, not a skill defect. So is a
+  search the agent wrote that found nothing through its own wording or case.
+- Read the cited skill lines before suggesting a skill fix. Never suggest what those lines
+  already say, and never suggest the reverse of a rule they state unless a with-skills trial
+  shows that rule caused the problem.
 - A skill or SDK fix must cite a with-skills trial. The baseline never reads the skills,
   so a baseline-only error is comparison, not evidence against them.
 - Both arms of a run use the same task image and environment. Never suggest pinning,

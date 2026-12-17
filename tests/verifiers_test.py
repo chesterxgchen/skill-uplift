@@ -1004,3 +1004,33 @@ def test_train_final_model_ignores_models_older_than_the_agent(tmp_path, monkeyp
     os.utime(stale, (old, old))
     os.utime(fresh, (new, new))
     assert check.final_global_model(tmp_path / "sim") == fresh
+
+
+def test_image_histograms_as_256_intensity_counts_are_graded(tmp_path):
+    # Layout four baseline trials wrote (fedstats-image__JAWjmiT, YWgzK76, i7kMeDn, vP3cf3h):
+    # {"sites": {site: {"image_count", "pixel_intensity_histogram": [256 counts]}}, "global": {...}}.
+    check = _load("fedstats_intensity", TEMPLATES / "fedstats" / "tests" / "check.py")
+    check.SITES = ["site-1", "site-2"]
+    counts = {"site-1": [0] * 256, "site-2": [0] * 256}
+    counts["site-1"][10], counts["site-2"][200] = 8, 4
+    glob_counts = [a + b for a, b in zip(counts["site-1"], counts["site-2"])]
+    truth = {"count_readable": {"site-1": 2, "site-2": 1, "Global": 3}, "unreadable": {},
+             "pixels": {"site-1": 8, "site-2": 4, "Global": 12},
+             "intensity_counts": {**counts, "Global": glob_counts}}
+
+    def output(hist):
+        sites = {s: {"image_count": truth["count_readable"][s], "pixel_count": truth["pixels"][s],
+                     "pixel_intensity_histogram": hist[s]} for s in counts}
+        total = {"image_count": 3, "pixel_count": 12, "pixel_intensity_histogram": hist["Global"]}
+        return {"sites": sites, "global": total}
+
+    right = output({**counts, "Global": glob_counts})
+    assert check._looks_like_stats(right) or check.normalize_stats(right)
+    assert check.check_image(check.normalize_stats(right), truth)["correct"]
+    shifted = [0] * 256
+    shifted[11] = 8
+    wrong = output({**counts, "site-1": shifted, "Global": glob_counts})
+    assert not check.check_image(check.normalize_stats(wrong), truth)["correct"]
+    # Without edges only 256 counts (one per 8-bit intensity) are read as a histogram.
+    short = output({s: v[:255] for s, v in {**counts, "Global": glob_counts}.items()})
+    assert not check.check_image(check.normalize_stats(short), truth)["correct"]

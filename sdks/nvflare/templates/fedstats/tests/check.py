@@ -303,9 +303,9 @@ def find_stats_outputs() -> list[Path]:
 
 GLOBAL_ALIASES = {"global", "overall", "total", "all", "aggregate", "aggregated", "combined", "federated"}
 STAT_ALIASES = {
-    "count": {"count", "n", "num", "number"},
+    "count": {"count", "n", "num", "number", "image_count", "images"},
     "mean": {"mean", "avg", "average"},
-    "histogram": {"histogram", "hist", "histograms"},
+    "histogram": {"histogram", "hist", "histograms", "pixel_intensity_histogram", "intensity_histogram"},
     "failure_count": {"failure_count", "failures", "failed"},
     "min": {"min", "minimum"},
     "max": {"max", "maximum"},
@@ -331,6 +331,12 @@ def _is_value(node) -> bool:
     if isinstance(node, (int, float)) and not isinstance(node, bool):
         return True
     return isinstance(node, list) and bool(node) and all(isinstance(b, (list, tuple)) and len(b) == 3 for b in node)
+
+
+def _is_intensity_counts(node) -> bool:
+    """A histogram given as 256 counts, one per 8-bit pixel intensity."""
+    return isinstance(node, list) and len(node) == 256 and all(
+        isinstance(n, (int, float)) and not isinstance(n, bool) for n in node)
 
 
 def normalize_stats(data, features: set | None = None) -> dict:
@@ -380,6 +386,9 @@ def normalize_stats(data, features: set | None = None) -> dict:
     def walk(node, path):
         if _is_value(node):
             record(path, node)
+        elif path and _stat_key(path[-1]) == "histogram" and _is_intensity_counts(node):
+            # One count per 8-bit intensity 0..255, no edges: the bins are [v, v + 1).
+            record(path, [[value, value + 1, count] for value, count in enumerate(node)])
         elif isinstance(node, dict):
             for key, child in node.items():
                 walk(child, path + [str(key)])

@@ -859,3 +859,58 @@ def test_a_failed_patch_that_is_not_recognized_keeps_the_script_and_its_error():
     out = _expand_code_mode(step)
     assert [c["tool_call_id"] for c in out["tool_calls"]] == ["c"]
     assert out["observation"]["results"][0]["content"] == content
+
+
+def test_codex_code_mode_reads_each_mapped_list_shape(tmp_path: Path):
+    from skill_uplift.adapters.trajectory import _code_mode_commands
+
+    def commands(script):
+        return [arguments.get("cmd") for _, (_, arguments) in _code_mode_commands(script)]
+
+    # [label, command] pairs: the label is not a command (it once shifted every result by one).
+    assert commands('const calls=[["lightning","cat /s/a/SKILL.md"],["common","cat /s/b.md"]];'
+                    'await Promise.allSettled(calls.map(async([k,cmd])=>[k,await tools.exec_command({cmd})]));'
+                    ) == ["cat /s/a/SKILL.md", "cat /s/b.md"]
+    assert commands('const xs=[["a","ls"],["b","pwd"]];'
+                    'await Promise.allSettled(xs.map(([,cmd])=>tools.exec_command({cmd,workdir:"/w"})));'
+                    ) == ["ls", "pwd"]
+    assert commands('const xs=[["n",{cmd:"ls -la"}],["m",{cmd:"pwd"}]];'
+                    'await Promise.all(xs.map(async ([k,a])=>text([k,await tools.exec_command(a)])));'
+                    ) == ["ls -la", "pwd"]
+    # A template over the mapped value and a string constant.
+    assert commands('const root="/r/skills";await Promise.allSettled(["x/SKILL.md","y.md"].map('
+                    'f=>tools.exec_command({cmd:`cat ${root}/${f}`})));'
+                    ) == ["cat /r/skills/x/SKILL.md", "cat /r/skills/y.md"]
+    # Plain lists keep working.
+    assert commands('await Promise.all([{cmd:"ls"},{cmd:"pwd"}].map(x=>tools.exec_command(x)));') == ["ls", "pwd"]
+    assert commands('await Promise.all(["ls","pwd"].map(cmd=>tools.exec_command({cmd})));') == ["ls", "pwd"]
+
+
+def test_codex_code_mode_fills_string_constants_in_templates_only(tmp_path: Path):
+    from skill_uplift.adapters.trajectory import _code_mode_commands
+
+    script = ('const p="/s/hf.md";await Promise.allSettled([tools.exec_command({cmd:`sed -n \'60,225p\' ${p}`}),'
+              'tools.exec_command({cmd:"echo ${p}"})]);')
+    assert [a.get("cmd") for _, (_, a) in _code_mode_commands(script)] == [
+        "sed -n '60,225p' /s/hf.md", "echo ${p}"]  # a "..." string is not a template: the shell reads ${p}
+
+
+def test_codex_code_mode_plain_text_output_marks_commands_complete_only_when_uncut(tmp_path: Path):
+    script = ('const r=await Promise.allSettled([tools.exec_command({cmd:"cat /s/a.md"}),'
+              'tools.exec_command({cmd:"ls"})]);for(const x of r)text(x.value?.output ?? x);\n')
+
+    def step(content):
+        return {"step_id": 1, "timestamp": _ts(1), "source": "agent", "message": "",
+                "tool_calls": [{"tool_call_id": "c1", "function_name": "exec", "arguments": {"input": script}}],
+                "observation": {"results": [{"source_call_id": "c1", "content": content}]}}
+
+    def flags(content):
+        path = tmp_path / "trajectory.json"
+        path.write_text(json.dumps({"session_id": "s", "steps": [step(content)]}))
+        return [bool((c.get("arguments") or c.get("input") or {}).get("script_output_complete"))
+                for e in trajectory_events(path, {}) for c in (e.get("message") or {}).get("content") or []
+                if isinstance(c, dict) and c.get("type") == "tool_use"]
+
+    assert flags("Script completed\nWall time 0.1 seconds\nOutput:\n# A\ntext\nfile.txt\n") == [True, True]
+    cut = "Script completed\nOutput:\nWarning: truncated output (original token count: 12431)\n# A\n"
+    assert flags(cut) == [False, False]
