@@ -1058,3 +1058,14 @@ def test_intensity_counts_grade_the_same_in_any_nesting_order():
     stat_first = {"image_count": images, "pixel_intensity_histogram": counts}
     assert check.normalize_stats(site_first) == check.normalize_stats(stat_first)
     assert check.check_image(check.normalize_stats(stat_first), truth)["correct"]
+
+
+def test_intensity_counts_in_the_standard_layout_are_graded():
+    # The standard layout ({feature: {stat: {site/Global: value}}}) skips normalize_stats.
+    check = _load("fedstats_standard", TEMPLATES / "fedstats" / "tests" / "check.py")
+    counts = [0] * 256
+    counts[10] = 8
+    got = check._intensity_bins({"image": {"count": {"Global": 2}, "histogram": {"Global": counts}}})
+    assert got["image"]["histogram"]["Global"] == [[v, v + 1, c] for v, c in enumerate(counts)]
+    assert got["image"]["count"] == {"Global": 2}
+    assert check._intensity_bins({"image": {"count": {"Global": [1] * 256}}})["image"]["count"]["Global"] == [1] * 256
