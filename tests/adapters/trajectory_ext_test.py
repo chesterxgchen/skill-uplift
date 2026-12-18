@@ -930,3 +930,38 @@ def test_codex_code_mode_plain_text_output_is_shared_only_when_uncut(tmp_path: P
     assert [o for _, o in shown] == ["\n# A\ntext\nfile.txt\n", None]
     cut = "Script completed\nOutput:\nWarning: truncated output (original token count: 12431)\n# A\n"
     assert flags(cut) == [(None, None), (None, None)]
+
+
+def test_codex_code_mode_reads_commands_run_through_stored_helpers():
+    # gpt-6.3-astra (sweep 2026-12-17 Q5cb) stores helpers once and calls them in
+    # later scripts: store("cmd", `async (cmd, args={}) => ...`); await eval(load("cmd"))(`ls`).
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store: dict = {}
+
+    def calls(script):
+        return [(name, args) for name, args in _code_mode_calls(script, store)]
+
+    assert calls('store("lib","/usr/lib/nvflare")\nstore("cmd",`async (cmd, args={})=>{let r=await '
+                 'tools.exec_command({cmd,...args});text(r.output)}`)\nawait eval(load("cmd"))(`cd ${load(\'lib\')}; ls`)'
+                 ) == [("exec_command", {"cmd": "cd /usr/lib/nvflare; ls"})]
+    # A helper built on another: a template ${load("cmd")} and a concatenated prefix.
+    assert calls('store("fl",`async (cmd,args={})=>(${load("cmd")})(\'cd ${load("lib")}; \'+cmd,args)`)\n'
+                 'await eval(load(\'fl\'))(`ls recipe`)') == [("exec_command", {"cmd": "cd /usr/lib/nvflare; ls recipe"})]
+    # A helper that calls another through eval(load(...)) in its own body, a line break before (.
+    assert calls('store("skill",`async (p)=>eval(load("cmd"))("cat /s/"+p,{max_output_tokens:9})`)') == []
+    assert calls("await eval(load\n('skill'))('x/SKILL.md')") == [("exec_command", {"cmd": "cat /s/x/SKILL.md"})]
+    # A helper stored under "" and built by joining strings; write_stdin through a helper.
+    assert calls('store("","async (c)=>("+load("cmd")+")(c)");await eval(load(""))("pwd")') == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert calls('store("poll",`async (id,ms=1)=>text(await tools.write_stdin({session_id:id,chars:""}))`);'
+                 'await eval(load("poll"))(93029,8500)') == [("write_stdin", {"session_id": 93029})]
+    # A direct call beside a helper call keeps its place.
+    assert calls("text(await tools.write_stdin({session_id:5,chars:''}));await eval(load('cmd'))(`ls /d`)") == [
+        ("write_stdin", {"session_id": 5}), ("exec_command", {"cmd": "ls /d"})]
+    # A stored command output is unknown: the call counts, its text keeps the placeholder.
+    calls('const r=await tools.exec_command({cmd:"mktemp -d"});store("tmp",r.output.trim())')
+    assert "tmp" not in store
+    assert len(calls('await eval(load("cmd"))(`ls ${load("tmp")}`)')) == 1
+    # The helper's own definition (a string) is not a command.
+    assert calls('store("x",`async (c)=>tools.exec_command({cmd:c})`)') == []
