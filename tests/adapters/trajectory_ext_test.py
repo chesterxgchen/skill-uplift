@@ -930,3 +930,68 @@ def test_codex_code_mode_plain_text_output_is_shared_only_when_uncut(tmp_path: P
     assert [o for _, o in shown] == ["\n# A\ntext\nfile.txt\n", None]
     cut = "Script completed\nOutput:\nWarning: truncated output (original token count: 12431)\n# A\n"
     assert flags(cut) == [(None, None), (None, None)]
+
+
+def test_codex_code_mode_reads_commands_run_through_stored_helpers():
+    # gpt-6.3-astra (sweep 2026-12-17 Q5cb) stores helpers once and calls them in
+    # later scripts: store("cmd", `async (cmd, args={}) => ...`); await eval(load("cmd"))(`ls`).
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store: dict = {}
+
+    def calls(script):
+        return [(name, args) for name, args in _code_mode_calls(script, store)]
+
+    assert calls('store("lib","/usr/lib/nvflare")\nstore("cmd",`async (cmd, args={})=>{let r=await '
+                 'tools.exec_command({cmd,...args});text(r.output)}`)\nawait eval(load("cmd"))(`cd ${load(\'lib\')}; ls`)'
+                 ) == [("exec_command", {"cmd": "cd /usr/lib/nvflare; ls"})]
+    # A helper built on another: a template ${load("cmd")} and a concatenated prefix.
+    assert calls('store("fl",`async (cmd,args={})=>(${load("cmd")})(\'cd ${load("lib")}; \'+cmd,args)`)\n'
+                 'await eval(load(\'fl\'))(`ls recipe`)') == [("exec_command", {"cmd": "cd /usr/lib/nvflare; ls recipe"})]
+    # A helper that calls another through eval(load(...)) in its own body, a line break before (.
+    assert calls('store("skill",`async (p)=>eval(load("cmd"))("cat /s/"+p,{max_output_tokens:9})`)') == []
+    assert calls("await eval(load\n('skill'))('x/SKILL.md')") == [("exec_command", {"cmd": "cat /s/x/SKILL.md"})]
+    # A helper stored under "" and built by joining strings; write_stdin through a helper.
+    assert calls('store("","async (c)=>("+load("cmd")+")(c)");await eval(load(""))("pwd")') == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert calls('store("poll",`async (id,ms=1)=>text(await tools.write_stdin({session_id:id,chars:""}))`);'
+                 'await eval(load("poll"))(93029,8500)') == [("write_stdin", {"session_id": 93029})]
+    # A direct call beside a helper call keeps its place.
+    assert calls("text(await tools.write_stdin({session_id:5,chars:''}));await eval(load('cmd'))(`ls /d`)") == [
+        ("write_stdin", {"session_id": 5}), ("exec_command", {"cmd": "ls /d"})]
+    # A stored command output is unknown: the call counts, its text keeps the placeholder.
+    calls('const r=await tools.exec_command({cmd:"mktemp -d"});store("tmp",r.output.trim())')
+    assert "tmp" not in store
+    assert len(calls('await eval(load("cmd"))(`ls ${load("tmp")}`)')) == 1
+    # The helper's own definition (a string) is not a command.
+    assert calls('store("x",`async (c)=>tools.exec_command({cmd:c})`)') == []
+
+
+def test_codex_stored_helpers_with_choices_locals_flags_and_regexes():
+    # Shapes from sweep 2026-12-17 Q5cb: a path chosen with ?: and a flag, a local const
+    # with .slice, an unknown stored value, a regex holding quotes, a direct load().
+    from skill_uplift.adapters.trajectory import _code_mode_calls, _js_scan
+
+    store: dict = {}
+    _code_mode_calls('store("sh",`async (cmd,o={})=>{const r=await tools.exec_command({cmd,...o});text(r.output)}`)', store)
+    assert _code_mode_calls('store("ref",`async (n,hf=false)=>(${load("sh")})("cat /s/"+(hf?"hf":"shared")+"/"+n+".md")`);'
+                            'await eval(load("ref"))("a",true)', store) == [("exec_command", {"cmd": "cat /s/hf/a.md"})]
+    assert _code_mode_calls('await eval(load("ref"))("b")', store) == [("exec_command", {"cmd": "cat /s/shared/b.md"})]
+    assert _code_mode_calls("store('r',`async (ref)=>{const p=ref.startsWith('hf/')?'conv/'+ref.slice(3):'ref/'+ref;"
+                            "await tools.exec_command({cmd:'cat '+p})}`);await eval(load('r'))('hf/x.py')", store) == [
+        ("exec_command", {"cmd": "cat conv/x.py"})]
+    assert _code_mode_calls("await eval(load('r'))(`n.md`)", store) == [("exec_command", {"cmd": "cat ref/n.md"})]
+    # `${name.includes('/')?name:...}` in a template.
+    assert _code_mode_calls("store('t',`async (name)=>(${load('sh')})(`cat ${name.includes('/')?name:'r/'+name}`)`)", store) == []
+    _code_mode_calls('const x=await tools.exec_command({cmd:"mktemp -d"});store("root",x.output)', store)
+    assert _code_mode_calls('store("out",`async (c)=>(${load("sh")})("cd ${load("root")} && "+c)`);'
+                            'await eval(load("out"))(`ls`)', store) == [("exec_command", {"cmd": "cd <root> && ls"})]
+    # A helper that runs output through a stored regex function with quotes inside its regexes.
+    _code_mode_calls('store("redact", `v=>v.replace(/[^\\\\s\'"]+/g,"x")`)', store)
+    assert _code_mode_calls('store("safe",`async (cmd)=>{let r=await tools.exec_command({cmd});'
+                            'text((${load("redact")})(r.output))}`);await eval(load("safe"))("pwd")', store) == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert "".join(c for _, c in _js_scan('a.replace(/[\'"]/g,"q"); b = c / d / e')) == "a.replace(,); b = c / d / e"
+    _code_mode_calls('store("run","bash run.sh")', store)
+    assert _code_mode_calls("const t=await tools.exec_command({cmd:load('run')})", store) == [
+        ("exec_command", {"cmd": "bash run.sh"})]

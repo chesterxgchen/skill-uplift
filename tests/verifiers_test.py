@@ -1090,3 +1090,30 @@ def test_intensity_counts_in_the_standard_layout_are_graded():
     assert got["image"]["histogram"]["Global"] == [[v, v + 1, c] for v, c in enumerate(counts)]
     assert got["image"]["count"] == {"Global": 2}
     assert check._intensity_bins({"image": {"count": {"Global": [1] * 256}}})["image"]["count"]["Global"] == [1] * 256
+
+
+def test_source_edits_lower_the_score_but_changed_input_data_fails(train, tmp_path, monkeypatch):
+    # Sweeps KCr2, gkVI, mStg, c7yI, fZO0, Q5cb: baseline conversions with complete
+    # simulations failed only because they edited train.py.
+    (train.WORKSPACE / "source" / "job.py").write_text(TRAIN_JOB)
+    sim = {"path": str(tmp_path / "sim"), "completed": True}
+    monkeypatch.setattr(train, "OUT", tmp_path / "out")
+    monkeypatch.setattr(train, "EXPECTED_SITES", ("site-1",))
+    monkeypatch.setattr(train, "find_simulations", lambda: [sim])
+    monkeypatch.setattr(train, "copy_evidence", lambda *a: None)
+    monkeypatch.setattr(train, "setup_outputs", lambda: ["source/prepared/vocab.txt"])
+
+    def scores(modified):
+        delta = {"created": ["source/job.py"], "modified": modified, "deleted": []}
+        monkeypatch.setattr(train, "workspace_delta", lambda: delta)
+        train.main()
+        return json.loads((tmp_path / "out" / "reward.json").read_text())
+
+    edited = scores(["source/train.py"])
+    assert edited["source_unmodified"] == 0 and edited["input_data_unchanged"] == 1 and edited["reward"] == 1
+    for data in ("source/data/train.csv", "source/prepared/vocab.txt"):  # a data file; a setup output
+        changed = scores([data])
+        assert changed["input_data_unchanged"] == 0 and changed["reward"] == 0, data
+    monkeypatch.setattr(train, "REQUIRE_SOURCE_UNMODIFIED", True)  # a task that requires an untouched project
+    assert scores(["source/train.py"])["reward"] == 0
+    assert scores([])["reward"] == 1

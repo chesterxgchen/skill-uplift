@@ -383,7 +383,7 @@ def test_unreadable_trial_keeps_its_reason_when_the_stored_count_is_missing(tmp_
     (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": None}))
     (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps({
         "event_type": "assistant",
-        "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": "x"}}]}}) for _ in range(4)))
+        "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": 'await eval(load("cmd"))(`ls`)'}}]}}) for _ in range(4)))
     assert scoring._process(tmp_path)["unreadable"] == 1.0
 
 

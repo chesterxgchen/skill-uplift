@@ -97,7 +97,7 @@ flowchart LR
 | **Compare the arms** | Two separate job summaries. Pairing trials, computing deltas, and comparing time, tokens, and cost is up to you | `report` pairs the arms and shows success per check, time, tokens, cost, and errors side by side, labelled for the SDK |
 | **Explain why an arm did better** | Raw agent logs per trial | Evidence captured for SDK-aware analysis; a phase breakdown of every trial, with suggested fixes ([Why an arm differs](#why-an-arm-differs-a-phase-breakdown-of-every-trial)) |
 | **Decide whether a skill ships** | Not covered | Ship/keep rule over repeated attempts (roadmap) |
-| **Run with the login you already have** | Export credentials yourself. A Claude subscription login lives in the macOS Keychain as JSON; Codex needs an explicit model and, for ChatGPT workspace accounts, policy cache files Harbor does not upload | Credential discovery from the agents' normal sign-in; Codex default model from `config.toml`; a small Codex agent subclass that adds the cache files |
+| **Run with the login you already have** | Export credentials yourself. A Claude subscription login lives in the macOS Keychain as JSON; Codex needs an explicit model and, for ChatGPT workspace accounts, policy cache files Harbor does not upload | Credential discovery from the agents' normal sign-in; Codex default model from the harness defaults (`bin/lib/defaults.sh`), else `config.toml`; a small Codex agent subclass that adds the cache files |
 | **Reproduce or audit a run later** | Harbor records the agent and trial results, not which SDK build or skill set went in | Each run folder keeps the generated task, the task input, and the SDK lock file |
 
 In short: Harbor answers *"how did this agent do on this task?"*.
@@ -463,8 +463,11 @@ that contradicts its own contract:
 
 *Edits to the user's project* are not a gate and never change the outcome,
 the same in both arms so the comparison stays fair; they only cost the small
-"source unmodified" part of the overall score (below): the pass/fail check "source
-unmodified" stays in `reward.json`, and a trial that modified or deleted
+"source unmodified" part of the overall score (below). The check "source
+unmodified" stays in `reward.json` but no longer decides pass/fail, unless the
+task sets `require_source_unmodified = true` in `[checks]`. Changed input data
+always fails: `input_data_unchanged` (training tasks) and `stats_correct`
+(statistics tasks). A trial that modified or deleted
 project files is graded as usual, with the edited files named in the report
 and counted per arm in the summary. Model quality is measured with the
 project as the trial left it. (Since scoring version `graded-4`; trials

@@ -120,7 +120,10 @@ def collect(run_dir: Path) -> dict | None:
     rows = []
     for t in trials:
         s = scores[t.trial]
-        failed = [plugin.label(k) for k, v in sorted(t.valid_rewards.items()) if k != "reward" and not v]
+        # A check below 1 in a passing trial (a source edit the task does not forbid) did not fail it.
+        passed = (t.valid_rewards.get("reward") or 0) >= 1
+        failed = [plugin.label(k) for k, v in sorted(t.valid_rewards.items())
+                  if k != "reward" and not v and not passed]
         tokens = None if t.input_tokens is None and t.output_tokens is None else (t.input_tokens or 0) + (t.output_tokens or 0)
         why = []
         if t.exception:
@@ -133,6 +136,8 @@ def collect(run_dir: Path) -> dict | None:
             if edited and plugin.label("source_unmodified") in failed:
                 text += f" (edited {', '.join(edited[:4])})"
             why.append(text)
+        elif edited_files := ((s.graded or {}).get("source_edits") or {}).get("files"):
+            why.append(f"edited the user's files (lowers the overall score): {', '.join(edited_files[:4])}")
         if s.outcome_reason:
             why.append(s.outcome_reason)
         # Outcome parts that cost points (e.g. "privacy: exact min/max published"),

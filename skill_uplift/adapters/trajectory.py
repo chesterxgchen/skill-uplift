@@ -416,18 +416,34 @@ def _js_value(literal: str, values: dict[str, str]) -> str:
     value = _js_string_value(literal)
     if literal.startswith("`"):
         value = _JS_PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), value)
+        # A placeholder holding an expression (a choice, a concatenation) whose value is known.
+        value = re.sub(r"\$\{([^{}]*)\}", lambda m: _js_full("(" + m.group(1) + ")", values) or m.group(0)
+                       if not _JS_PLACEHOLDER.fullmatch(m.group(0)) else m.group(0), value)
     return value
 
 
+# A regular expression literal, /.../flags: its quotes are not strings.
+_JS_REGEX = re.compile(r"/(?![*/])(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+
+
 def _js_scan(text: str):
-    """(index, char) of the script text outside string literals."""
-    i = 0
+    """(index, char) of the script text outside string and regular expression literals."""
+    i, last = 0, ""
     while i < len(text):
-        if text[i] in "\"'`":
+        char = text[i]
+        if char in "\"'`":
             end = re.match(_JS_STRING, text[i:], re.DOTALL)
             i += end.end() if end else 1
+            last = "a"
             continue
-        yield i, text[i]
+        if char == "/" and (not last or last in "(,=:[!&|?{};+-*%<>~^"):
+            regex = _JS_REGEX.match(text, i)
+            if regex:
+                i, last = regex.end(), "a"
+                continue
+        yield i, char
+        if not char.isspace():
+            last = char
         i += 1
 
 
@@ -490,12 +506,20 @@ def _js_expr(text: str, values: dict[str, str]) -> tuple[str | None, int]:
         if expect_term:
             literal = re.match(_JS_STRING, rest, re.DOTALL)
             name = re.match(_JS_NAME, rest)
-            if literal:
+            group = _js_group(rest, values) if rest.startswith("(") else None
+            if group is not None:
+                out.append(group[0])
+                i += group[1]
+            elif literal:
                 out.append(_js_value(literal.group(0), values))
                 i += literal.end()
             elif name and name.group(0) in values:
-                out.append(values[name.group(0)])
-                i += name.end()
+                value, i = values[name.group(0)], i + name.end()
+                cut = re.match(r"\s*\.\s*slice\(\s*(-?\d+)\s*(?:,\s*(-?\d+)\s*)?\)", text[i:])
+                if cut:
+                    value = value[int(cut.group(1)):int(cut.group(2)) if cut.group(2) else None]
+                    i += cut.end()
+                out.append(value)
             else:
                 return None, i
             expect_term = False
@@ -504,6 +528,52 @@ def _js_expr(text: str, values: dict[str, str]) -> tuple[str | None, int]:
             expect_term = True
         else:
             return "".join(out), i - space
+
+
+_JS_TEST = re.compile(r"\s*(!?)\s*(.+?)\s*\.\s*(includes|startsWith|endsWith)\s*\(\s*(.+?)\s*\)\s*$", re.DOTALL)
+
+
+def _js_condition(text: str, values: dict[str, str]) -> bool | None:
+    """x.includes(s), x.startsWith(s) or x.endsWith(s), optionally negated, on known
+    strings; None for anything else."""
+    m = _JS_TEST.match(text)
+    if not m:
+        # A flag: true, false, or a name holding one, optionally negated.
+        flag = re.fullmatch(r"\s*(!?)\s*(" + _JS_NAME + r")\s*", text)
+        value = values.get(flag.group(2), flag.group(2)) if flag else None
+        return None if value not in ("true", "false") else (value == "true") != bool(flag.group(1))
+    subject, needle = _js_full(m.group(2), values), _js_full(m.group(4), values)
+    if subject is None or needle is None:
+        return None
+    test = {"includes": needle in subject, "startsWith": subject.startswith(needle),
+            "endsWith": subject.endswith(needle)}[m.group(3)]
+    return test != bool(m.group(1))
+
+
+def _js_group(text: str, values: dict[str, str]) -> tuple[str, int] | None:
+    """A parenthesised string expression at the start of text, (a + b) or a choice
+    (cond ? a : b) with a condition _js_condition reads: its value and length."""
+    close = _js_parens(text).get(0)
+    if close is None:
+        return None
+    inner, depth, question, colon = text[1:close], 0, None, None
+    for i, char in _js_scan(inner):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0 and char == "?" and question is None:
+            question = i
+        elif depth == 0 and char == ":" and question is not None and colon is None:
+            colon = i
+    if question is None:
+        value = _js_full(inner, values)
+    elif colon is None:
+        return None
+    else:
+        test = _js_condition(inner[:question], values)
+        value = None if test is None else _js_full(inner[question + 1:colon] if test else inner[colon + 1:], values)
+    return None if value is None else (value, close + 1)
 
 
 def _js_full(text: str, values: dict[str, str]) -> str | None:
@@ -620,9 +690,22 @@ def _js_string_literal(value: str) -> str:
     return json.dumps(value)
 
 
-def _code_mode_calls(script: str) -> list[tuple[str, dict]]:
+def _code_mode_calls(script: str, store: dict[str, str] | None = None) -> list[tuple[str, dict]]:
     """The exec_command, write_stdin and apply_patch calls in a Codex
-    code-mode script, in order."""
+    code-mode script, in order. store: the session's stored strings, which the
+    script's own store() calls update; a script that calls a stored helper is
+    read through it."""
+    inlined = None
+    if store is not None:
+        _remember_stores(script, store)
+        inlined = _inline_stored(script, store)
+        if inlined is None:
+            script = _with_loads(script, store)
+    if inlined is not None:
+        commands = _helper_calls(inlined, _js_constants(inlined))
+        patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(inlined)
+                   if m.start() in dict(_js_scan(inlined))]
+        return [call for _, call in sorted(commands + patches, key=lambda item: item[0])]
     commands = _code_mode_commands(script)
     patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(script)]
     return [call for _, call in sorted(commands + patches, key=lambda item: item[0])]
@@ -633,7 +716,9 @@ def _code_mode_commands(script: str) -> list[tuple[int, tuple[str, dict]]]:
     mapped list (cmds.map(x => tools.exec_command(...))) gives one call per item at
     the .map; calls outside every map keep their own place, so a batch that mixes
     mapped reads with direct calls keeps them all, in order."""
-    starts = list(_CODE_MODE_CALL.finditer(script))
+    # A call written inside a string (a stored helper's text) does not run.
+    in_code = dict(_js_scan(script))
+    starts = [m for m in _CODE_MODE_CALL.finditer(script) if m.start() in in_code]
     calls = []
     inside: list[_MapCall] = []
     for mapped in _map_calls(script):
@@ -658,6 +743,174 @@ def _code_mode_commands(script: str) -> list[tuple[int, tuple[str, dict]]]:
             arguments["session_id"] = int(session.group(1))
         calls.append((match.start(), (match.group(1), arguments)))
     return sorted(calls, key=lambda item: item[0])
+
+
+# Codex code mode keeps values between scripts: store(name, value) and load(name).
+# Newer models define small helpers once, store("cmd", `async (cmd, args={}) =>
+# {... tools.exec_command({cmd, ...args}) ...}`), and run each later command as
+# await eval(load("cmd"))(`ls`). The session's stored strings are kept here, and
+# each helper call is read by binding its arguments to the helper's parameters.
+_STORE = re.compile(r"""\bstore\s*\(\s*(["'])([\w$]*)\1\s*,\s*""")
+_LOAD_IN_TEMPLATE = re.compile(r"""\$\{\s*load\s*\(\s*(["'])([\w$]*)\1\s*\)\s*\}""")
+_EVAL_LOAD = re.compile(r"""\beval\s*\(\s*load\s*\(\s*(["'])([\w$]*)\1\s*\)\s*\)""")
+_LOAD = re.compile(r"""(?<![\w$.])load\s*\(\s*(["'])([\w$]*)\1\s*\)""")
+_ARROW = re.compile(r"\s*(?:async\s*)?(?:\(([^()]*)\)|(" + _JS_NAME + r"))\s*=>\s*")
+
+
+def _in_template(value: str) -> str:
+    """value as it may sit inside a template literal's text."""
+    return value.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+
+
+def _with_loads(text: str, store: dict[str, str]) -> str:
+    """text with load(name) of stored strings written in: inside a template as its
+    text, elsewhere as a string literal; unknown names are left as they are."""
+    # An unknown value (a command's output, say) shows as <name>: left as ${load("name")}
+    # its quotes would end the string it sits in once a helper is inlined.
+    text = _LOAD_IN_TEMPLATE.sub(
+        lambda m: _in_template(store[m.group(2)]) if m.group(2) in store else f"<{m.group(2)}>", text)
+    code = dict(_js_scan(text))
+    return _LOAD.sub(
+        lambda m: json.dumps(store[m.group(2)], ensure_ascii=False)
+        if m.group(2) in store and m.start() in code else m.group(0), text)
+
+
+def _remember_stores(script: str, store: dict[str, str]) -> None:
+    """Record the script's store(name, value) calls, in order, where the value is a
+    string: a literal, or literals and loaded strings joined with +. Any other value
+    (a command's output, say) is forgotten."""
+    code = dict(_js_scan(script))
+    parens = _js_parens(script)
+    for m in _STORE.finditer(script):
+        if m.start() not in code:
+            continue
+        open_at = script.index("(", m.start())
+        value = _js_full(_with_loads(script[m.end():parens.get(open_at, m.end())], store), _js_constants(script))
+        if value is None:
+            store.pop(m.group(2), None)
+        else:
+            store[m.group(2)] = value
+
+
+def _inline_stored(script: str, store: dict[str, str]) -> str | None:
+    """The script with eval(load(name)) replaced by the stored helper (and the
+    helpers those call, a few levels deep) and load(name) by its stored string;
+    None when the script calls no stored helper."""
+    if not any(m.group(2) in store for m in _EVAL_LOAD.finditer(script)):
+        return None
+    for _ in range(6):
+        inlined = _EVAL_LOAD.sub(lambda m: f"({store[m.group(2)]})" if m.group(2) in store else m.group(0), script)
+        if inlined == script:
+            break
+        script = inlined
+    return _with_loads(script, store)
+
+
+def _js_parens(text: str) -> dict[int, int]:
+    """Matching ( ) positions outside string literals: {open: close}."""
+    pairs, stack = {}, []
+    for i, char in _js_scan(text):
+        if char == "(":
+            stack.append(i)
+        elif char == ")" and stack:
+            pairs[stack.pop()] = i
+    return pairs
+
+
+def _js_args(text: str) -> list[str]:
+    """Top-level comma-separated items of an argument list or object body."""
+    items, depth, start = [], 0, 0
+    for i, char in _js_scan(text):
+        if char in "[{(":
+            depth += 1
+        elif char in "]})":
+            depth -= 1
+        elif char == "," and depth == 0:
+            items.append(text[start:i].strip())
+            start = i + 1
+    last = text[start:].strip()
+    return items + [last] if last else items
+
+
+def _js_arg_value(text: str, values: dict[str, str]) -> str | None:
+    text = text.strip()
+    if re.fullmatch(r"-?\d+|true|false", text):
+        return text
+    return _js_full(text, values)
+
+
+def _tool_arguments(body: str, values: dict[str, str]) -> dict:
+    """cmd and session_id from a tools call's object argument: {cmd: expr},
+    the shorthand {cmd}, session_id: number or name."""
+    body = body.strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        value = _js_arg_value(body, values)
+        return {"cmd": value} if value is not None else {}
+    arguments: dict = {}
+    for item in _js_args(body[1:-1]):
+        key = re.match(r"""["']?([\w$]+)["']?\s*(?::\s*(.*))?$""", item, re.DOTALL)
+        if not key or key.group(1) not in ("cmd", "session_id"):
+            continue
+        value = _js_arg_value(key.group(2) if key.group(2) is not None else key.group(1), values)
+        if value is None:
+            continue
+        if key.group(1) == "session_id":
+            if value.lstrip("-").isdigit():
+                arguments["session_id"] = int(value)
+        else:
+            arguments["cmd"] = value
+    return arguments
+
+
+def _helper_calls(code: str, values: dict[str, str], at: int | None = None,
+                  depth: int = 0) -> list[tuple[int, tuple[str, dict]]]:
+    """The exec_command and write_stdin calls a script makes, reading through
+    applied helpers ((params) => body)(args) with their arguments bound. at: the
+    script position every call inside a helper reports (its call site)."""
+    parens = _js_parens(code)
+    in_code = {i for i, _ in _js_scan(code)}
+    calls, i = [], 0
+    while i < len(code):
+        if i not in in_code:
+            i += 1
+            continue
+        tool = re.match(r"tools\s*\.\s*(exec_command|write_stdin)\s*\(", code[i:])
+        if tool and (i == 0 or not re.match(r"[\w$.]", code[i - 1])):
+            open_at = i + tool.end() - 1
+            close = parens.get(open_at, len(code))
+            calls.append((i if at is None else at, (tool.group(1), _tool_arguments(code[open_at + 1:close], values))))
+            i = close + 1
+            continue
+        if code[i] == "(" and i in parens and depth < 8:
+            close = parens[i]
+            arrow = _ARROW.match(code, i + 1)
+            call = re.match(r"\s*\(", code[close + 1:])
+            if arrow and call and close + call.end() in parens:
+                args_open = close + call.end()
+                args = [_js_arg_value(a, values) for a in _js_args(code[args_open + 1:parens[args_open]])]
+                bound = dict(values)
+                for index, param in enumerate(_js_args(arrow.group(1) or arrow.group(2) or "")):
+                    name, _, default = param.partition("=")
+                    name = name.strip()
+                    if not re.fullmatch(_JS_NAME, name):
+                        continue
+                    value = args[index] if index < len(args) else _js_arg_value(default, values) if default else None
+                    if value is None:
+                        bound.pop(name, None)
+                    else:
+                        bound[name] = value
+                body = code[arrow.end():close]
+                for local in re.finditer(r"\b(?:const|let|var)\s+(" + _JS_NAME + r")\s*=\s*([^;\n]+)", body):
+                    value = _js_full("(" + local.group(2) + ")", bound)
+                    if value is None:
+                        bound.pop(local.group(1), None)
+                    else:
+                        bound[local.group(1)] = value
+                calls += _helper_calls(body, bound, i if at is None else at, depth + 1)
+                i = parens[args_open] + 1
+                continue
+        i += 1
+    return calls
 
 
 def _code_mode_results(content: str) -> list[dict]:
@@ -692,7 +945,7 @@ def _code_mode_patch_error(content: str) -> str | None:
     return error if error.startswith("apply_patch") else None
 
 
-def _expand_code_mode(step: dict) -> dict:
+def _expand_code_mode(step: dict, store: dict[str, str] | None = None) -> dict:
     """Codex code mode runs commands from a script: an ``exec`` call whose
     input calls tools.exec_command and tools.write_stdin. Each of those becomes
     its own call, with its result and exit code, as if Codex had made it
@@ -705,7 +958,8 @@ def _expand_code_mode(step: dict) -> dict:
     for call in calls:
         call_id = str(call.get("tool_call_id") or "")
         script = _dict(call.get("arguments")).get("input")
-        inner = _code_mode_calls(script) if call.get("function_name") == "exec" and isinstance(script, str) else []
+        inner = _code_mode_calls(script, store) \
+            if call.get("function_name") == "exec" and isinstance(script, str) else []
         if not inner:
             new_calls.append(call)
             if call_id in results:
@@ -776,9 +1030,11 @@ def _expand_code_mode(step: dict) -> dict:
 def _run_steps(trajectory: dict) -> list[dict]:
     """The trajectory's steps from this run, without history copied from an
     earlier session (``is_copied_context``), with Codex code-mode scripts
-    expanded into their commands."""
+    expanded into their commands. Values a script stores (store/load) carry
+    over to the session's later scripts, in order."""
+    store: dict[str, str] = {}
     return [
-        _expand_code_mode(step)
+        _expand_code_mode(step, store)
         for step in _dicts(trajectory.get("steps"))
         if step.get("is_copied_context") is not True
     ]
