@@ -965,3 +965,33 @@ def test_codex_code_mode_reads_commands_run_through_stored_helpers():
     assert len(calls('await eval(load("cmd"))(`ls ${load("tmp")}`)')) == 1
     # The helper's own definition (a string) is not a command.
     assert calls('store("x",`async (c)=>tools.exec_command({cmd:c})`)') == []
+
+
+def test_codex_stored_helpers_with_choices_locals_flags_and_regexes():
+    # Shapes from sweep 2026-12-17 Q5cb: a path chosen with ?: and a flag, a local const
+    # with .slice, an unknown stored value, a regex holding quotes, a direct load().
+    from skill_uplift.adapters.trajectory import _code_mode_calls, _js_scan
+
+    store: dict = {}
+    _code_mode_calls('store("sh",`async (cmd,o={})=>{const r=await tools.exec_command({cmd,...o});text(r.output)}`)', store)
+    assert _code_mode_calls('store("ref",`async (n,hf=false)=>(${load("sh")})("cat /s/"+(hf?"hf":"shared")+"/"+n+".md")`);'
+                            'await eval(load("ref"))("a",true)', store) == [("exec_command", {"cmd": "cat /s/hf/a.md"})]
+    assert _code_mode_calls('await eval(load("ref"))("b")', store) == [("exec_command", {"cmd": "cat /s/shared/b.md"})]
+    assert _code_mode_calls("store('r',`async (ref)=>{const p=ref.startsWith('hf/')?'conv/'+ref.slice(3):'ref/'+ref;"
+                            "await tools.exec_command({cmd:'cat '+p})}`);await eval(load('r'))('hf/x.py')", store) == [
+        ("exec_command", {"cmd": "cat conv/x.py"})]
+    assert _code_mode_calls("await eval(load('r'))(`n.md`)", store) == [("exec_command", {"cmd": "cat ref/n.md"})]
+    # `${name.includes('/')?name:...}` in a template.
+    assert _code_mode_calls("store('t',`async (name)=>(${load('sh')})(`cat ${name.includes('/')?name:'r/'+name}`)`)", store) == []
+    _code_mode_calls('const x=await tools.exec_command({cmd:"mktemp -d"});store("root",x.output)', store)
+    assert _code_mode_calls('store("out",`async (c)=>(${load("sh")})("cd ${load("root")} && "+c)`);'
+                            'await eval(load("out"))(`ls`)', store) == [("exec_command", {"cmd": "cd <root> && ls"})]
+    # A helper that runs output through a stored regex function with quotes inside its regexes.
+    _code_mode_calls('store("redact", `v=>v.replace(/[^\\\\s\'"]+/g,"x")`)', store)
+    assert _code_mode_calls('store("safe",`async (cmd)=>{let r=await tools.exec_command({cmd});'
+                            'text((${load("redact")})(r.output))}`);await eval(load("safe"))("pwd")', store) == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert "".join(c for _, c in _js_scan('a.replace(/[\'"]/g,"q"); b = c / d / e')) == "a.replace(,); b = c / d / e"
+    _code_mode_calls('store("run","bash run.sh")', store)
+    assert _code_mode_calls("const t=await tools.exec_command({cmd:load('run')})", store) == [
+        ("exec_command", {"cmd": "bash run.sh"})]

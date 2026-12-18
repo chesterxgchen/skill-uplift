@@ -416,18 +416,34 @@ def _js_value(literal: str, values: dict[str, str]) -> str:
     value = _js_string_value(literal)
     if literal.startswith("`"):
         value = _JS_PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), value)
+        # A placeholder holding an expression (a choice, a concatenation) whose value is known.
+        value = re.sub(r"\$\{([^{}]*)\}", lambda m: _js_full("(" + m.group(1) + ")", values) or m.group(0)
+                       if not _JS_PLACEHOLDER.fullmatch(m.group(0)) else m.group(0), value)
     return value
 
 
+# A regular expression literal, /.../flags: its quotes are not strings.
+_JS_REGEX = re.compile(r"/(?![*/])(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+
+
 def _js_scan(text: str):
-    """(index, char) of the script text outside string literals."""
-    i = 0
+    """(index, char) of the script text outside string and regular expression literals."""
+    i, last = 0, ""
     while i < len(text):
-        if text[i] in "\"'`":
+        char = text[i]
+        if char in "\"'`":
             end = re.match(_JS_STRING, text[i:], re.DOTALL)
             i += end.end() if end else 1
+            last = "a"
             continue
-        yield i, text[i]
+        if char == "/" and (not last or last in "(,=:[!&|?{};+-*%<>~^"):
+            regex = _JS_REGEX.match(text, i)
+            if regex:
+                i, last = regex.end(), "a"
+                continue
+        yield i, char
+        if not char.isspace():
+            last = char
         i += 1
 
 
@@ -490,12 +506,20 @@ def _js_expr(text: str, values: dict[str, str]) -> tuple[str | None, int]:
         if expect_term:
             literal = re.match(_JS_STRING, rest, re.DOTALL)
             name = re.match(_JS_NAME, rest)
-            if literal:
+            group = _js_group(rest, values) if rest.startswith("(") else None
+            if group is not None:
+                out.append(group[0])
+                i += group[1]
+            elif literal:
                 out.append(_js_value(literal.group(0), values))
                 i += literal.end()
             elif name and name.group(0) in values:
-                out.append(values[name.group(0)])
-                i += name.end()
+                value, i = values[name.group(0)], i + name.end()
+                cut = re.match(r"\s*\.\s*slice\(\s*(-?\d+)\s*(?:,\s*(-?\d+)\s*)?\)", text[i:])
+                if cut:
+                    value = value[int(cut.group(1)):int(cut.group(2)) if cut.group(2) else None]
+                    i += cut.end()
+                out.append(value)
             else:
                 return None, i
             expect_term = False
@@ -504,6 +528,52 @@ def _js_expr(text: str, values: dict[str, str]) -> tuple[str | None, int]:
             expect_term = True
         else:
             return "".join(out), i - space
+
+
+_JS_TEST = re.compile(r"\s*(!?)\s*(.+?)\s*\.\s*(includes|startsWith|endsWith)\s*\(\s*(.+?)\s*\)\s*$", re.DOTALL)
+
+
+def _js_condition(text: str, values: dict[str, str]) -> bool | None:
+    """x.includes(s), x.startsWith(s) or x.endsWith(s), optionally negated, on known
+    strings; None for anything else."""
+    m = _JS_TEST.match(text)
+    if not m:
+        # A flag: true, false, or a name holding one, optionally negated.
+        flag = re.fullmatch(r"\s*(!?)\s*(" + _JS_NAME + r")\s*", text)
+        value = values.get(flag.group(2), flag.group(2)) if flag else None
+        return None if value not in ("true", "false") else (value == "true") != bool(flag.group(1))
+    subject, needle = _js_full(m.group(2), values), _js_full(m.group(4), values)
+    if subject is None or needle is None:
+        return None
+    test = {"includes": needle in subject, "startsWith": subject.startswith(needle),
+            "endsWith": subject.endswith(needle)}[m.group(3)]
+    return test != bool(m.group(1))
+
+
+def _js_group(text: str, values: dict[str, str]) -> tuple[str, int] | None:
+    """A parenthesised string expression at the start of text, (a + b) or a choice
+    (cond ? a : b) with a condition _js_condition reads: its value and length."""
+    close = _js_parens(text).get(0)
+    if close is None:
+        return None
+    inner, depth, question, colon = text[1:close], 0, None, None
+    for i, char in _js_scan(inner):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0 and char == "?" and question is None:
+            question = i
+        elif depth == 0 and char == ":" and question is not None and colon is None:
+            colon = i
+    if question is None:
+        value = _js_full(inner, values)
+    elif colon is None:
+        return None
+    else:
+        test = _js_condition(inner[:question], values)
+        value = None if test is None else _js_full(inner[question + 1:colon] if test else inner[colon + 1:], values)
+    return None if value is None else (value, close + 1)
 
 
 def _js_full(text: str, values: dict[str, str]) -> str | None:
@@ -629,6 +699,8 @@ def _code_mode_calls(script: str, store: dict[str, str] | None = None) -> list[t
     if store is not None:
         _remember_stores(script, store)
         inlined = _inline_stored(script, store)
+        if inlined is None:
+            script = _with_loads(script, store)
     if inlined is not None:
         commands = _helper_calls(inlined, _js_constants(inlined))
         patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(inlined)
@@ -693,8 +765,10 @@ def _in_template(value: str) -> str:
 def _with_loads(text: str, store: dict[str, str]) -> str:
     """text with load(name) of stored strings written in: inside a template as its
     text, elsewhere as a string literal; unknown names are left as they are."""
+    # An unknown value (a command's output, say) shows as <name>: left as ${load("name")}
+    # its quotes would end the string it sits in once a helper is inlined.
     text = _LOAD_IN_TEMPLATE.sub(
-        lambda m: _in_template(store[m.group(2)]) if m.group(2) in store else m.group(0), text)
+        lambda m: _in_template(store[m.group(2)]) if m.group(2) in store else f"<{m.group(2)}>", text)
     code = dict(_js_scan(text))
     return _LOAD.sub(
         lambda m: json.dumps(store[m.group(2)], ensure_ascii=False)
@@ -760,7 +834,7 @@ def _js_args(text: str) -> list[str]:
 
 def _js_arg_value(text: str, values: dict[str, str]) -> str | None:
     text = text.strip()
-    if re.fullmatch(r"-?\d+", text):
+    if re.fullmatch(r"-?\d+|true|false", text):
         return text
     return _js_full(text, values)
 
@@ -826,6 +900,12 @@ def _helper_calls(code: str, values: dict[str, str], at: int | None = None,
                     else:
                         bound[name] = value
                 body = code[arrow.end():close]
+                for local in re.finditer(r"\b(?:const|let|var)\s+(" + _JS_NAME + r")\s*=\s*([^;\n]+)", body):
+                    value = _js_full("(" + local.group(2) + ")", bound)
+                    if value is None:
+                        bound.pop(local.group(1), None)
+                    else:
+                        bound[local.group(1)] = value
                 calls += _helper_calls(body, bound, i if at is None else at, depth + 1)
                 i = parens[args_open] + 1
                 continue
