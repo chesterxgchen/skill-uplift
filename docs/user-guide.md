@@ -262,8 +262,10 @@ reason for every deduction (for example "privacy: no StatisticsPrivacyFilter on
 statistics results"). See
 [Graded scores](design.md#graded-scores-outcome-first-then-cost-and-code).
 
-- **Pass** means the verifier's reward is 1: every check passed, including
-  "source unmodified".
+- **Pass** means the verifier's reward is 1: every required check passed.
+  "Source unmodified" is reported and costs its part of the overall score, but
+  it decides pass/fail only when the task sets `require_source_unmodified = true`.
+  Changed input data always fails the trial.
 - **Averages of graded scores** cover the trials that were measured and say how
   many when some were not, e.g. `0.98 (2 of 3 measured)`; they are n/a only
   when no trial was measured. A trial without a valid verifier score (an agent

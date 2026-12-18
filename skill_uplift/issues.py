@@ -87,11 +87,16 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
                 if check == "reward" or value >= 1:
                     continue
                 label = plugin.label(check)
-                issue = get(("check", check), f"{label} check failed", "Skill", 0, "pass lost")
-                detail = ""
+                passed = rewards.get("reward", 0) >= 1
                 if check == "source_unmodified":
-                    issue["title"] = "Agent changed the user's existing files"
+                    # A source edit fails the trial only when the task requires an untouched
+                    # project; otherwise it costs its part of the overall score.
+                    issue = get(("check", check, passed), "Agent changed the user's existing files", "Skill",
+                                2 if passed else 0, "overall score lowered" if passed else "pass lost")
                     detail = "edited " + ", ".join(f.removeprefix("source/") for f in _edited_files(x.checks))
+                else:
+                    issue = get(("check", check), f"{label} check failed", "Skill", 0, "pass lost")
+                    detail = ""
                 _add(issue, task, x.trial, run, detail)
             reason = _na_reason(scores.get(x.trial)) if x.trial in scores else None
             if reason:

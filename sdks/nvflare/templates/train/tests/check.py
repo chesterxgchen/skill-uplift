@@ -3,6 +3,10 @@
 Scores the run and snapshots evidence for the skill-uplift report:
 
 - source_unmodified: every file present before the agent ran is unchanged.
+  Reported, and part of the overall score; it decides pass/fail only when the
+  task sets require_source_unmodified = true.
+- input_data_unchanged: the task's input data (files its setup created, and
+  data files in the starting project) is unchanged. Always decides pass/fail.
 - job_generated: the agent created an NVFLARE job: a Python file that builds a
   FedJob or recipe from nvflare, or a job folder (meta.json with server or
   client app configs below it). Any file name counts.
@@ -74,6 +78,12 @@ EXPECTED_KEY_METRIC = str(_CONFIG["key_metric"]) if "key_metric" in _CONFIG else
 # evaluation exists yet (the graded outcome is then n/a). The oracle's result on
 # the same holdout is the task's tests/reference.json.
 MODEL_QUALITY = _CONFIG.get("model_quality")
+# Edits to the user's other files cost part of the overall score; they fail the
+# trial only when the task requires an untouched project.
+REQUIRE_SOURCE_UNMODIFIED = bool(_CONFIG.get("require_source_unmodified", False))
+# Input data the agent must never change, beyond the files the task's setup created.
+DATA_SUFFIXES = {".csv", ".tsv", ".parquet", ".arrow", ".feather", ".npy", ".npz", ".jsonl", ".h5", ".hdf5",
+                 ".pkl", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".dcm", ".nii", ".gz", ".zip", ".tar"}
 WORKSPACE = Path("/workspace")
 BASELINE = Path("/opt/task/baseline_manifest.json")
 # Where Harbor uploads --skill skills, only in the with_skills arm: the task's
@@ -698,8 +708,17 @@ def copy_evidence(delta: dict, simulations: list[dict], setup: list[str]) -> Non
 
 
 
-# Edits to the user's project are a note in the graded record, not a score change
-# (docs/design.md, "Graded scores"); reward.json keeps source_unmodified pass/fail.
+# Edits to the user's project are a note in the graded record, not an outcome change
+# (docs/design.md, "Graded scores"); reward.json reports source_unmodified, which
+# decides pass/fail only under require_source_unmodified.
+
+
+def input_changes(delta: dict, setup: list[str]) -> list[str]:
+    """Input data the trial changed or removed: files the task's setup created, or
+    files of a data type (DATA_SUFFIXES) present before the agent ran."""
+    inputs = set(setup)
+    return [rel for rel in list(delta["modified"]) + list(delta["deleted"])
+            if rel in inputs or Path(rel).suffix.lower() in DATA_SUFFIXES]
 
 
 def source_edits(delta: dict) -> dict:
@@ -785,6 +804,7 @@ def main() -> None:
         "job_generated": int(bool(job_files)),
         "simulation_completed": int(any(sim["completed"] for sim in simulations)),
         "file_conventions": int(not (conventions["enforced"] and conventions["missing"])),
+        "input_data_unchanged": int(not input_changes(delta, setup)),
     }
     expected = {"sites": list(EXPECTED_SITES), "rounds": EXPECTED_ROUNDS}
     classes = aggregator_classes(delta) if CUSTOM_AGGREGATOR else []
@@ -831,7 +851,7 @@ def main() -> None:
             # how NVFLARE resolves the epochs a client trains with.
             epochs = (graded or {}).get("local_epochs") or {"per_site": {}, "matches": False}
             expected["local_epochs"] = EXPECTED_LOCAL_EPOCHS
-    scores["reward"] = int(all(scores.values()))
+    scores["reward"] = int(all(v for k, v in scores.items() if k != "source_unmodified" or REQUIRE_SOURCE_UNMODIFIED))
 
     # Graded parts (docs/design.md, "Graded scores"); reward.json keeps pass/fail.
     completed = [s for s in simulations if s["completed"]]

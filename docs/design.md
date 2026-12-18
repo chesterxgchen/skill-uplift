@@ -463,8 +463,11 @@ that contradicts its own contract:
 
 *Edits to the user's project* are not a gate and never change the outcome,
 the same in both arms so the comparison stays fair; they only cost the small
-"source unmodified" part of the overall score (below): the pass/fail check "source
-unmodified" stays in `reward.json`, and a trial that modified or deleted
+"source unmodified" part of the overall score (below). The check "source
+unmodified" stays in `reward.json` but no longer decides pass/fail, unless the
+task sets `require_source_unmodified = true` in `[checks]`. Changed input data
+always fails: `input_data_unchanged` (training tasks) and `stats_correct`
+(statistics tasks). A trial that modified or deleted
 project files is graded as usual, with the edited files named in the report
 and counted per arm in the summary. Model quality is measured with the
 project as the trial left it. (Since scoring version `graded-4`; trials

@@ -2,7 +2,8 @@
 
 Scores the run against ground truth computed from the task's own data:
 
-- source_unmodified: every file present before the agent ran (including the
+- source_unmodified (decides pass/fail only with require_source_unmodified = true):
+  every file present before the agent ran (including the
   generated data) is unchanged, so the ground truth below is the right one.
 - job_generated: the agent created an NVFLARE job definition: a Python file
   that imports nvflare and builds a FedJob or a recipe, or a job folder
@@ -53,6 +54,10 @@ from check_settings import stats_kind, tabular_fieldnames
 
 _CONFIG_PATH = Path("/tests/task_checks.json")
 CONFIG = json.loads(_CONFIG_PATH.read_text()) if _CONFIG_PATH.is_file() else {}
+# Edits to the user's other files cost part of the overall score; they fail the
+# trial only when the task requires an untouched project. Changed site data
+# always fails: it makes stats_correct 0.
+REQUIRE_SOURCE_UNMODIFIED = bool(CONFIG.get("require_source_unmodified", False))
 SOURCE = Path("/workspace/source")
 DATA_DIR = SOURCE / CONFIG.get("data_dir", "data")
 SITES = [f"site-{i}" for i in range(1, int(CONFIG.get("sites", 2)) + 1)]
@@ -893,7 +898,7 @@ def main() -> None:
         "stats_correct": int(bool(best and best["correct"]) and not data_changed),
         "file_conventions": int(not (with_skills and missing)),
     }
-    scores["reward"] = int(all(scores.values()))
+    scores["reward"] = int(all(v for k, v in scores.items() if k != "source_unmodified" or REQUIRE_SOURCE_UNMODIFIED))
 
     # Graded parts (docs/design.md, "Graded scores"): the host combines these into
     # outcome and overall scores. reward.json keeps the pass/fail checks above.

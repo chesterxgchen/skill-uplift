@@ -35,7 +35,7 @@ class ReportPlugin:
         return self.score_labels.get(score) or score.replace("_", " ").capitalize()
 
 
-GENERIC = ReportPlugin(sdk=None, score_labels={"reward": "Success (all checks)"})
+GENERIC = ReportPlugin(sdk=None, score_labels={"reward": "Success (all required checks)"})
 
 
 def load_plugin(sdk: str | None) -> ReportPlugin:
