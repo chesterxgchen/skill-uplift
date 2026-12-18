@@ -118,7 +118,7 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
                 # One entry per trial, with every cut, so trial counts stay distinct.
                 _add(get(("cut",), "Skill text was cut off when the agent read it", "Skill", 2,
                          "skill guidance not seen"), task, tr["trial"], run,
-                     "; ".join(f"{c['cut']} cut from " + (", ".join(c["files"]) or "a skill read") for c in cuts))
+                     "; ".join(_cut_text(c) for c in cuts))
         judged = {} if merged is not None else (why_judge.load(run_dir) or {})
         for s in judged.get("suggestions") or []:
             fix = FIX_IN.get(str(s.get("target")), str(s.get("target") or "?").capitalize())
@@ -127,6 +127,17 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
 
     found = [i for i in issues.values() if i["trials"]] + (merged or [])
     return sorted(found, key=lambda i: (i["rank"], -len({(x["run"], x["trial"]) for x in i["trials"]}), i["title"]))
+
+
+def _cut_text(cut: dict) -> str:
+    """One cut skill read: what was cut and, when the agent re-read some of its
+    files, which ones it never read again."""
+    files = cut.get("files") or []
+    text = f"{cut['cut']} cut from " + (", ".join(files) or "a skill read")
+    missing = cut.get("not_reread")
+    if missing is not None and files and len(missing) < len(files):
+        text += "; not read again: " + ", ".join(missing)
+    return text
 
 
 def _sdk(run_dir: Path) -> str | None:

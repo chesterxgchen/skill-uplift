@@ -154,3 +154,14 @@ def test_two_cut_reads_in_one_trial_count_one_trial(tmp_path, monkeypatch):
     (cut,) = [i for i in issues.collect(tasks) if i["title"] == "Skill text was cut off when the agent read it"]
     assert len(cut["trials"]) == 1
     assert cut["trials"][0]["detail"] == "10 tokens cut from a/SKILL.md; 20 tokens cut from b/x.md"
+
+
+def test_a_partly_reread_cut_names_the_files_never_read_again(tmp_path, monkeypatch):
+    # convert-huggingface__GF5q2kB: four SKILL.md files in one read, the converter's re-read later.
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 1})], opened={"t1": []})
+    cuts = [{"files": ["a/SKILL.md", "b/SKILL.md", "c/SKILL.md"], "cut": "7035 tokens", "recovered": False,
+             "not_reread": ["a/SKILL.md", "c/SKILL.md"]}]
+    monkeypatch.setattr("skill_uplift.why.trial_breakdown", lambda rec: {"skills_opened": [], "skill_text_cut": cuts})
+    (cut,) = [i for i in issues.collect(tasks) if i["title"] == "Skill text was cut off when the agent read it"]
+    assert cut["trials"][0]["detail"] == (
+        "7035 tokens cut from a/SKILL.md, b/SKILL.md, c/SKILL.md; not read again: a/SKILL.md, c/SKILL.md")
