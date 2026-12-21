@@ -429,7 +429,8 @@ check passes):
 
 | Score | Passes when |
 |---|---|
-| `source_unmodified` | Every file present before the agent ran is unchanged |
+| `source_unmodified` | Every file present before the agent ran is unchanged. Reported and part of the overall score; decides pass/fail only with `require_source_unmodified = true` |
+| `input_data_unchanged` | Training tasks: the task's input data (files its setup created, and data files in the starting project) is unchanged. Always decides pass/fail |
 | `job_generated` | The agent created an NVFLARE job: a file that builds a FedJob or recipe, or an exported job folder |
 | `file_conventions` | With skills: `client.py` and a `job.py` that builds the job exist (the skills' file names). Always 1 without skills |
 | `simulation_completed` | A simulation with server and site-1..N started the expected rounds and finished |

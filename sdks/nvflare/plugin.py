@@ -11,8 +11,9 @@ ALTERNATIVE_SKILLS = (
 )
 
 SCORE_LABELS = {
-    "reward": "Success (all checks)",
+    "reward": "Success (all required checks)",
     "source_unmodified": "Source unmodified",
+    "input_data_unchanged": "Input data unchanged",
     "job_generated": "Job generated",
     # templates/train
     "simulation_completed": "Simulation completed",
