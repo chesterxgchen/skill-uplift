@@ -634,7 +634,7 @@ def _spread_items(item: str, constants: dict[str, str]) -> list[str] | None:
     return None if any(v is None for v in out) else out
 
 
-def _mapped_by_shape(script: str, mapped) -> list[str] | None:
+def _mapped_by_shape(script: str, mapped, values: dict[str, str] | None = None) -> list[str] | None:
     """Commands of a mapped list, read from the callback's shape: its parameter
     (an item, or a destructured [label, cmd] pair) and what it passes as cmd
     (a name, the shorthand {cmd}, an expression such as `cat ${p}` or "cat " + p,
@@ -643,7 +643,7 @@ def _mapped_by_shape(script: str, mapped) -> list[str] | None:
     items = _mapped_list(script[:mapped.start()])
     if param is None or not items:
         return None
-    constants = _js_constants(script)
+    constants = {**_js_constants(script), **(values or {})}
     raw = param.group(1).strip()
     if raw.startswith("("):
         raw = raw[1:-1].strip()
@@ -695,16 +695,13 @@ def _code_mode_calls(script: str, store: dict[str, str] | None = None) -> list[t
     code-mode script, in order. store: the session's stored strings, which the
     script's own store() calls update; a script that calls a stored helper is
     read through it."""
-    inlined = None
+    inlined = False
     if store is not None:
-        _remember_stores(script, store)
-        inlined = _inline_stored(script, store)
-        if inlined is None:
-            script = _with_loads(script, store)
-    if inlined is not None:
-        commands = _helper_calls(inlined, _js_constants(inlined))
-        patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(inlined)
-                   if m.start() in dict(_js_scan(inlined))]
+        script, inlined = _resolve_stores(script, store)
+    if inlined:
+        commands = _helper_calls(script, _js_constants(script))
+        patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(script)
+                   if m.start() in dict(_js_scan(script))]
         return [call for _, call in sorted(commands + patches, key=lambda item: item[0])]
     commands = _code_mode_commands(script)
     patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(script)]
@@ -775,31 +772,55 @@ def _with_loads(text: str, store: dict[str, str]) -> str:
         if m.group(2) in store and m.start() in code else m.group(0), text)
 
 
-def _remember_stores(script: str, store: dict[str, str]) -> None:
-    """Record the script's store(name, value) calls, in order, where the value is a
-    string: a literal, or literals and loaded strings joined with +. Any other value
-    (a command's output, say) is forgotten."""
+def _resolve_stores(script: str, store: dict[str, str]) -> tuple[str, bool]:
+    """Resolve loads and helpers against the stores preceding each call site.
+
+    Keep the resolved pieces in one script so a mapped list can still refer to
+    a constant defined before a store. Keep store arguments in the script:
+    storing a command's output still executes that command.
+    """
     code = dict(_js_scan(script))
     parens = _js_parens(script)
+    parts, start, inlined = [], 0, False
+
+    def resolve(text: str) -> str:
+        nonlocal inlined
+        expanded = _inline_stored(text, store)
+        if expanded is not None:
+            inlined = True
+            return expanded
+        return _with_loads(text, store)
+
     for m in _STORE.finditer(script):
-        if m.start() not in code:
+        if m.start() not in code or m.start() < start:
             continue
         open_at = script.index("(", m.start())
-        value = _js_full(_with_loads(script[m.end():parens.get(open_at, m.end())], store), _js_constants(script))
+        close = parens.get(open_at)
+        if close is None:
+            continue
+        parts.append(resolve(script[start:m.start()]))
+        parts.append(resolve(script[m.start():close + 1]))
+        value = _js_full(_with_loads(script[m.end():close], store), _js_constants(script[:m.start()]))
         if value is None:
             store.pop(m.group(2), None)
         else:
             store[m.group(2)] = value
+        start = close + 1
+    parts.append(resolve(script[start:]))
+    return "".join(parts), inlined
 
 
 def _inline_stored(script: str, store: dict[str, str]) -> str | None:
     """The script with eval(load(name)) replaced by the stored helper (and the
     helpers those call, a few levels deep) and load(name) by its stored string;
     None when the script calls no stored helper."""
-    if not any(m.group(2) in store for m in _EVAL_LOAD.finditer(script)):
+    code = {i for i, _ in _js_scan(script)}
+    if not any(m.start() in code and m.group(2) in store for m in _EVAL_LOAD.finditer(script)):
         return None
     for _ in range(6):
-        inlined = _EVAL_LOAD.sub(lambda m: f"({store[m.group(2)]})" if m.group(2) in store else m.group(0), script)
+        code = {i for i, _ in _js_scan(script)}
+        inlined = _EVAL_LOAD.sub(
+            lambda m: f"({store[m.group(2)]})" if m.start() in code and m.group(2) in store else m.group(0), script)
         if inlined == script:
             break
         script = inlined
@@ -869,10 +890,20 @@ def _helper_calls(code: str, values: dict[str, str], at: int | None = None,
     script position every call inside a helper reports (its call site)."""
     parens = _js_parens(code)
     in_code = {i for i, _ in _js_scan(code)}
+    mapped_calls = {}
+    for mapped in _map_calls(code):
+        commands = _mapped_by_shape(code, mapped, values)
+        if commands is not None:
+            mapped_calls[mapped.start()] = (mapped.close, commands)
     calls, i = [], 0
     while i < len(code):
         if i not in in_code:
             i += 1
+            continue
+        if i in mapped_calls:
+            close, commands = mapped_calls[i]
+            calls += [(i if at is None else at, ("exec_command", {"cmd": cmd})) for cmd in commands]
+            i = close + 1
             continue
         tool = re.match(r"tools\s*\.\s*(exec_command|write_stdin)\s*\(", code[i:])
         if tool and (i == 0 or not re.match(r"[\w$.]", code[i - 1])):

@@ -166,3 +166,22 @@ def test_a_script_that_runs_no_command_is_not_an_unread_command():
     shown = _event("exec_command", {"cmd": "ls"})
     assert unreadable_calls("\n".join([clock, clock, shown])) == (0, 1)
     assert unreadable_calls(_event("exec", {"input": 'await eval(load("cmd"))(`ls`)'})) == (1, 1)
+
+
+def test_helper_definitions_and_quoted_command_names_are_not_unread_commands(tmp_path):
+    scripts = [
+        'store("cmd", `async (cmd)=>tools.exec_command({cmd})`)',
+        'store("poll", "async (id)=>tools.write_stdin({session_id:id})")',
+        'store("nested", `async (c)=>eval(load("cmd"))(c)`)',
+        'text("tools.exec_command({cmd: \'ls\'})")',
+        'text(/exec_command|write_stdin|eval\\(/)',
+    ]
+    events = [_event("exec", {"input": script}) for script in scripts]
+    events.append(_event("Bash", {"command": "pwd"}))
+    text = "\n".join(events)
+    assert measurable.unreadable_calls(text) == (0, 1)
+    (tmp_path / "agent_events.jsonl").write_text(text)
+    assert measurable.share(tmp_path) == 0.0
+    assert measurable.readable(measurable.share(tmp_path))
+    # An unresolved invocation must still count as unread.
+    assert measurable.unreadable_calls(_event("exec", {"input": 'await eval(load("missing"))("pwd")'})) == (1, 1)

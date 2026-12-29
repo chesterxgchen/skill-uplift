@@ -995,3 +995,70 @@ def test_codex_stored_helpers_with_choices_locals_flags_and_regexes():
     _code_mode_calls('store("run","bash run.sh")', store)
     assert _code_mode_calls("const t=await tools.exec_command({cmd:load('run')})", store) == [
         ("exec_command", {"cmd": "bash run.sh"})]
+
+
+def test_stored_helper_preserves_neighboring_mapped_commands_and_results(tmp_path):
+    from skill_uplift.measurable import unreadable_calls
+
+    setup = 'store("cmd", `async (cmd)=>text(await tools.exec_command({cmd}))`)'
+    batch = ('await eval(load("cmd"))("pwd");'
+             'const cmds=["cat /s/a/SKILL.md", "pytest"];'
+             'await Promise.allSettled(cmds.map(async cmd=>tools.exec_command({cmd})));'
+             'await eval(load("cmd"))("ls")')
+    printed = [{"exit_code": code, "output": output} for code, output in
+               [(0, "/workspace"), (0, "skill text"), (1, "test failed"), (0, "train.py")]]
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "setup", setup, []),
+        _code_mode_step(2, "batch", batch, printed),
+    ]}))
+    events = trajectory_events(path, {})
+    assert _spans(events) == [("pwd", 0, "completed"), ("cat /s/a/SKILL.md", 0, "completed"),
+                              ("pytest", 1, "failed"), ("ls", 0, "completed")]
+    assert unreadable_calls(_events_text(events)) == (0, 4)
+
+
+def test_store_updates_take_effect_at_their_call_sites():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {}
+    script = ('store("run","pwd");text(await tools.exec_command({cmd:load("run")}));'
+              'store("run","ls");text(await tools.exec_command({cmd:load("run")}));'
+              'store("run","pytest")')
+    assert _code_mode_calls(script, store) == [("exec_command", {"cmd": "pwd"}),
+                                               ("exec_command", {"cmd": "ls"})]
+    assert store == {"run": "pytest"}
+    assert _code_mode_calls('text(await tools.exec_command({cmd:load("run")}))', store) == [
+        ("exec_command", {"cmd": "pytest"})]
+
+
+def test_helper_redefinition_and_unknown_store_preserve_earlier_calls():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {"cmd": 'async (c)=>tools.exec_command({cmd:"first "+c})', "root": "/before"}
+    script = ('await eval(load("cmd"))(load("root"));'
+              'store("cmd",`async (c)=>tools.exec_command({cmd:"second "+c})`);'
+              'store("root","/after");await eval(load("cmd"))(load("root"));'
+              'store("root",result.output)')
+    assert _code_mode_calls(script, store) == [("exec_command", {"cmd": "first /before"}),
+                                               ("exec_command", {"cmd": "second /after"})]
+    assert "root" not in store
+
+
+def test_storing_a_command_result_keeps_the_command_and_forgets_the_old_value():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {"run": "pwd"}
+    assert _code_mode_calls('store("run",await tools.exec_command({cmd:load("run")}))', store) == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert "run" not in store
+
+
+def test_mapped_commands_inside_a_helper_use_its_bound_arguments():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {}
+    _code_mode_calls('store("read",`async (root)=>["a.md","b.md"].map(p=>'
+                     'tools.exec_command({cmd:"cat "+root+"/"+p}))`)', store)
+    assert _code_mode_calls('await eval(load("read"))("/skills")', store) == [
+        ("exec_command", {"cmd": "cat /skills/a.md"}), ("exec_command", {"cmd": "cat /skills/b.md"})]
