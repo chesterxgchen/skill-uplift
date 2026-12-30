@@ -158,9 +158,9 @@ For `uplift run`; `uplift sweep` passes them to every task.
 | Option | Default | Meaning |
 |---|---|---|
 | `--agent claude\|codex` | `claude` | Agent CLI to run (`nop` runs nothing and `oracle` runs the task's reference solution; both run only the baseline arm, to check the setup) |
-| `--model MODEL` | agent default | Model; Codex's default comes from `~/.codex/config.toml` |
+| `--model MODEL` | harness default | Model. The harness default is in `bin/lib/defaults.sh` (Codex: `gpt-6.2-sol`), so a model change in the agent's own settings never changes a sweep; an empty default falls back to the agent CLI's (Codex: `~/.codex/config.toml`) |
 | `--judge auto\|claude\|codex\|none` | `auto` | The judge. `auto`: the run's own agent and model, so no other provider is needed (Claude is not available everywhere). `claude` or `codex`: that judge for every agent, to compare agents on one scale (the summary flags runs judged differently). After the trials it does the blind code review (code quality, weight 0.06 of the overall score; never pass/fail, the outcome or the cost measures) and the suggested fixes for the Why. Claude runs without tools on the host; Codex in a container with no tools, and with the same credentials and endpoint as `--agent codex` (`codex login`, else `OPENAI_API_KEY`; `OPENAI_BASE_URL` and the provider settings of `config.toml`, not its MCP servers). `none`: deterministic metrics and rule-based fixes only. Skipped for `nop` and `oracle`; a failed judge never fails the run |
-| `--judge-model MODEL` | the run's model (`auto`); `claude-opus-5-5` (Claude); the CLI's default (Codex) | The judge's model |
+| `--judge-model MODEL` | the run's model (`auto`); `claude-opus-5-5` (Claude); the harness Codex default, else the CLI's (Codex) | The judge's model |
 | `--attempts N` | 3 (1 for `nop`, `oracle`) | Attempts per arm. One attempt is too noisy to compare arms |
 | `--env TYPE` | `docker` | Where trials run: `docker`, or a Harbor cloud provider such as `daytona` or `modal` |
 | `--concurrent N` | 2 | Trials run at the same time per arm |
@@ -262,8 +262,10 @@ reason for every deduction (for example "privacy: no StatisticsPrivacyFilter on
 statistics results"). See
 [Graded scores](design.md#graded-scores-outcome-first-then-cost-and-code).
 
-- **Pass** means the verifier's reward is 1: every check passed, including
-  "source unmodified".
+- **Pass** means the verifier's reward is 1: every required check passed.
+  "Source unmodified" is reported and costs its part of the overall score, but
+  it decides pass/fail only when the task sets `require_source_unmodified = true`.
+  Changed input data always fails the trial.
 - **Averages of graded scores** cover the trials that were measured and say how
   many when some were not, e.g. `0.98 (2 of 3 measured)`; they are n/a only
   when no trial was measured. A trial without a valid verifier score (an agent

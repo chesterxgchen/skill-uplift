@@ -930,3 +930,213 @@ def test_codex_code_mode_plain_text_output_is_shared_only_when_uncut(tmp_path: P
     assert [o for _, o in shown] == ["\n# A\ntext\nfile.txt\n", None]
     cut = "Script completed\nOutput:\nWarning: truncated output (original token count: 12431)\n# A\n"
     assert flags(cut) == [(None, None), (None, None)]
+
+
+def test_codex_code_mode_reads_commands_run_through_stored_helpers():
+    # gpt-6.3-astra (sweep 2026-12-17 Q5cb) stores helpers once and calls them in
+    # later scripts: store("cmd", `async (cmd, args={}) => ...`); await eval(load("cmd"))(`ls`).
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store: dict = {}
+
+    def calls(script):
+        return [(name, args) for name, args in _code_mode_calls(script, store)]
+
+    assert calls('store("lib","/usr/lib/nvflare")\nstore("cmd",`async (cmd, args={})=>{let r=await '
+                 'tools.exec_command({cmd,...args});text(r.output)}`)\nawait eval(load("cmd"))(`cd ${load(\'lib\')}; ls`)'
+                 ) == [("exec_command", {"cmd": "cd /usr/lib/nvflare; ls"})]
+    # A helper built on another: a template ${load("cmd")} and a concatenated prefix.
+    assert calls('store("fl",`async (cmd,args={})=>(${load("cmd")})(\'cd ${load("lib")}; \'+cmd,args)`)\n'
+                 'await eval(load(\'fl\'))(`ls recipe`)') == [("exec_command", {"cmd": "cd /usr/lib/nvflare; ls recipe"})]
+    # A helper that calls another through eval(load(...)) in its own body, a line break before (.
+    assert calls('store("skill",`async (p)=>eval(load("cmd"))("cat /s/"+p,{max_output_tokens:9})`)') == []
+    assert calls("await eval(load\n('skill'))('x/SKILL.md')") == [("exec_command", {"cmd": "cat /s/x/SKILL.md"})]
+    # A helper stored under "" and built by joining strings; write_stdin through a helper.
+    assert calls('store("","async (c)=>("+load("cmd")+")(c)");await eval(load(""))("pwd")') == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert calls('store("poll",`async (id,ms=1)=>text(await tools.write_stdin({session_id:id,chars:""}))`);'
+                 'await eval(load("poll"))(93029,8500)') == [("write_stdin", {"session_id": 93029})]
+    # A direct call beside a helper call keeps its place.
+    assert calls("text(await tools.write_stdin({session_id:5,chars:''}));await eval(load('cmd'))(`ls /d`)") == [
+        ("write_stdin", {"session_id": 5}), ("exec_command", {"cmd": "ls /d"})]
+    # A stored command output is unknown: the call counts, its text keeps the placeholder.
+    calls('const r=await tools.exec_command({cmd:"mktemp -d"});store("tmp",r.output.trim())')
+    assert "tmp" not in store
+    assert len(calls('await eval(load("cmd"))(`ls ${load("tmp")}`)')) == 1
+    # The helper's own definition (a string) is not a command.
+    assert calls('store("x",`async (c)=>tools.exec_command({cmd:c})`)') == []
+
+
+def test_codex_stored_helpers_with_choices_locals_flags_and_regexes():
+    # Shapes from sweep 2026-12-17 Q5cb: a path chosen with ?: and a flag, a local const
+    # with .slice, an unknown stored value, a regex holding quotes, a direct load().
+    from skill_uplift.adapters.trajectory import _code_mode_calls, _js_scan
+
+    store: dict = {}
+    _code_mode_calls('store("sh",`async (cmd,o={})=>{const r=await tools.exec_command({cmd,...o});text(r.output)}`)', store)
+    assert _code_mode_calls('store("ref",`async (n,hf=false)=>(${load("sh")})("cat /s/"+(hf?"hf":"shared")+"/"+n+".md")`);'
+                            'await eval(load("ref"))("a",true)', store) == [("exec_command", {"cmd": "cat /s/hf/a.md"})]
+    assert _code_mode_calls('await eval(load("ref"))("b")', store) == [("exec_command", {"cmd": "cat /s/shared/b.md"})]
+    assert _code_mode_calls("store('r',`async (ref)=>{const p=ref.startsWith('hf/')?'conv/'+ref.slice(3):'ref/'+ref;"
+                            "await tools.exec_command({cmd:'cat '+p})}`);await eval(load('r'))('hf/x.py')", store) == [
+        ("exec_command", {"cmd": "cat conv/x.py"})]
+    assert _code_mode_calls("await eval(load('r'))(`n.md`)", store) == [("exec_command", {"cmd": "cat ref/n.md"})]
+    # `${name.includes('/')?name:...}` in a template.
+    assert _code_mode_calls("store('t',`async (name)=>(${load('sh')})(`cat ${name.includes('/')?name:'r/'+name}`)`)", store) == []
+    _code_mode_calls('const x=await tools.exec_command({cmd:"mktemp -d"});store("root",x.output)', store)
+    assert _code_mode_calls('store("out",`async (c)=>(${load("sh")})("cd ${load("root")} && "+c)`);'
+                            'await eval(load("out"))(`ls`)', store) == [("exec_command", {"cmd": "cd <root> && ls"})]
+    # A helper that runs output through a stored regex function with quotes inside its regexes.
+    _code_mode_calls('store("redact", `v=>v.replace(/[^\\\\s\'"]+/g,"x")`)', store)
+    assert _code_mode_calls('store("safe",`async (cmd)=>{let r=await tools.exec_command({cmd});'
+                            'text((${load("redact")})(r.output))}`);await eval(load("safe"))("pwd")', store) == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert "".join(c for _, c in _js_scan('a.replace(/[\'"]/g,"q"); b = c / d / e')) == "a.replace(,); b = c / d / e"
+    _code_mode_calls('store("run","bash run.sh")', store)
+    assert _code_mode_calls("const t=await tools.exec_command({cmd:load('run')})", store) == [
+        ("exec_command", {"cmd": "bash run.sh"})]
+
+
+def test_stored_helper_preserves_neighboring_mapped_commands_and_results(tmp_path):
+    from skill_uplift.measurable import unreadable_calls
+
+    setup = 'store("cmd", `async (cmd)=>text(await tools.exec_command({cmd}))`)'
+    batch = ('await eval(load("cmd"))("pwd");'
+             'const cmds=["cat /s/a/SKILL.md", "pytest"];'
+             'await Promise.allSettled(cmds.map(async cmd=>tools.exec_command({cmd})));'
+             'await eval(load("cmd"))("ls")')
+    printed = [{"exit_code": code, "output": output} for code, output in
+               [(0, "/workspace"), (0, "skill text"), (1, "test failed"), (0, "train.py")]]
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "setup", setup, []),
+        _code_mode_step(2, "batch", batch, printed),
+    ]}))
+    events = trajectory_events(path, {})
+    assert _spans(events) == [("pwd", 0, "completed"), ("cat /s/a/SKILL.md", 0, "completed"),
+                              ("pytest", 1, "failed"), ("ls", 0, "completed")]
+    assert unreadable_calls(_events_text(events)) == (0, 4)
+
+
+def test_store_updates_take_effect_at_their_call_sites():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {}
+    script = ('store("run","pwd");text(await tools.exec_command({cmd:load("run")}));'
+              'store("run","ls");text(await tools.exec_command({cmd:load("run")}));'
+              'store("run","pytest")')
+    assert _code_mode_calls(script, store) == [("exec_command", {"cmd": "pwd"}),
+                                               ("exec_command", {"cmd": "ls"})]
+    assert store == {"run": "pytest"}
+    assert _code_mode_calls('text(await tools.exec_command({cmd:load("run")}))', store) == [
+        ("exec_command", {"cmd": "pytest"})]
+
+
+def test_helper_redefinition_and_unknown_store_preserve_earlier_calls():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {"cmd": 'async (c)=>tools.exec_command({cmd:"first "+c})', "root": "/before"}
+    script = ('await eval(load("cmd"))(load("root"));'
+              'store("cmd",`async (c)=>tools.exec_command({cmd:"second "+c})`);'
+              'store("root","/after");await eval(load("cmd"))(load("root"));'
+              'store("root",result.output)')
+    assert _code_mode_calls(script, store) == [("exec_command", {"cmd": "first /before"}),
+                                               ("exec_command", {"cmd": "second /after"})]
+    assert "root" not in store
+
+
+def test_storing_a_command_result_keeps_the_command_and_forgets_the_old_value():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {"run": "pwd"}
+    assert _code_mode_calls('store("run",await tools.exec_command({cmd:load("run")}))', store) == [
+        ("exec_command", {"cmd": "pwd"})]
+    assert "run" not in store
+
+
+def test_mapped_commands_inside_a_helper_use_its_bound_arguments():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {}
+    _code_mode_calls('store("read",`async (root)=>["a.md","b.md"].map(p=>'
+                     'tools.exec_command({cmd:"cat "+root+"/"+p}))`)', store)
+    assert _code_mode_calls('await eval(load("read"))("/skills")', store) == [
+        ("exec_command", {"cmd": "cat /skills/a.md"}), ("exec_command", {"cmd": "cat /skills/b.md"})]
+
+
+def test_helper_reassignment_keeps_results_but_marks_commands_unreadable(tmp_path):
+    from skill_uplift.measurable import unreadable_calls
+
+    script = ('store("run", `async (p)=>{let cmd="cat "+p;'
+              'text(await tools.exec_command({cmd})); cmd="pytest";'
+              'text(await tools.exec_command({cmd}));}`);'
+              'await eval(load("run"))("/skills/SKILL.md");'
+              'text(await tools.exec_command({cmd:"pwd"}))')
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "batch", script, [
+            {"exit_code": 0, "output": "skill text"},
+            {"exit_code": 1, "output": "test failed"},
+            {"exit_code": 0, "output": "/workspace"},
+        ]),
+    ]}))
+    events = trajectory_events(path, {})
+    assert unreadable_calls(_events_text(events)) == (2, 3)
+    assert _spans(events) == [("pwd", 0, "completed")]
+    # The failed test must not become a failed skill read; its result is kept.
+    assert "test failed" in _events_text(events)
+
+
+def test_helper_mutations_are_unreadable_including_derived_commands():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    for mutation in ('p="pytest"', 'p+=" --help"', 'p||="pytest"', 'p++', '++p'):
+        store = {"run": 'async (p)=>{' + mutation + '; const cmd="cat "+p;'
+                 'await tools.exec_command({cmd})}'}
+        assert _code_mode_calls('await eval(load("run"))("SKILL.md")', store) == [("exec_command", {})]
+    store = {"run": 'async (p)=>{const note="p=pytest"; const regex=/p=pytest/;'
+             'const cmd="cat "+p; await tools.exec_command({cmd})}'}
+    assert _code_mode_calls('await eval(load("run"))("SKILL.md")', store) == [
+        ("exec_command", {"cmd": "cat SKILL.md"})]
+
+
+def test_unresolved_helpers_keep_the_whole_script_unreadable(tmp_path):
+    from skill_uplift.measurable import unreadable_calls
+
+    # This helper is valid at runtime, but its construction is not statically read.
+    setup = ('store("known", `async (cmd)=>text(await tools.exec_command({cmd}))`);'
+             'store("dynamic", ["async (cmd)=>text(await tools.exec_command({cmd}))"].join(""));'
+             'store("nested", `async ()=>{text(await tools.exec_command({cmd:"pwd"}));'
+             'await eval(load("dynamic"))("pytest")}`)')
+    known = 'await eval(load("known"))("pwd");'
+    unknown = 'await eval(load("dynamic"))("pytest");'
+    for index, script in enumerate((known + unknown, unknown + known,
+                                    'text(await tools.exec_command({cmd:"pwd"}));' + unknown,
+                                    'await eval(load("nested"))()')):
+        path = tmp_path / f"trajectory-{index}.json"
+        path.write_text(json.dumps({"session_id": "s", "steps": [
+            _code_mode_step(1, "setup", setup, []),
+            _code_mode_step(2, "batch", script, [
+                {"exit_code": 0, "output": "first result"},
+                {"exit_code": 1, "output": "second result"},
+            ]),
+            # Falling back must retain the session's known helpers for later scripts.
+            _code_mode_step(3, "later", known, [{"exit_code": 0, "output": "/workspace"}]),
+        ]}))
+        events = trajectory_events(path, {})
+        text = _events_text(events)
+        assert unreadable_calls(text) == (1, 2)
+        assert _spans(events) == [("pwd", 0, "completed")]
+        blocks = [b for e in events for b in (e.get("message") or {}).get("content", [])
+                  if b.get("type") == "tool_use" and b.get("id") == "batch"]
+        assert len(blocks) == 1 and blocks[0]["input"] == {"input": script}
+        assert "first result" in text and "second result" in text
+
+
+def test_quoted_eval_does_not_prevent_helper_reconstruction():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {"known": 'async (cmd)=>tools.exec_command({cmd})'}
+    assert _code_mode_calls('const note="eval(load(unknown))"; const regex=/eval\\(/;'
+                            'await eval(load("known"))("pwd")', store) == [
+        ("exec_command", {"cmd": "pwd"})]

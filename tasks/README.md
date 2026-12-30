@@ -18,7 +18,7 @@ tasks/<sdk>/<task>/
 
 | Task | Skill under test | Template | Starting project (in `source/`) | Checks |
 |---|---|---|---|---|
-| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | source unmodified, an NVFLARE job created (any file name; with skills, `client.py` and `job.py`), FedAvg simulation with 3 sites and ≥ 3 rounds; local epochs per round reported (not scored) |
+| `nvflare/convert-pytorch` | `nvflare-convert-pytorch` | `train` | AMES mutagenicity classifier in PyTorch, with its data | an NVFLARE job created (any file name; with skills, `client.py` and `job.py`), FedAvg simulation with 3 sites and ≥ 3 rounds; local epochs per round reported (not scored) |
 | `nvflare/convert-pytorch-custom-aggregator` | `nvflare-convert-pytorch` | `train` | the same AMES project (`../convert-pytorch/source`) | same, plus a class the agent wrote deriving from an NVFLARE aggregator that the completed simulation's workflow uses |
 | `nvflare/convert-lightning` | `nvflare-convert-lightning` | `train` | AMES classifier in PyTorch Lightning, with its data | same as `convert-pytorch` |
 | `nvflare/convert-huggingface` | `nvflare-convert-huggingface` | `train` | SST-2 sentiment classifier with the Hugging Face Trainer, with prepared data (downloads a small public model; needs internet) | same as `convert-pytorch` |
@@ -75,6 +75,11 @@ timeout_sec = 3600.0
 ```
 
 `--check KEY=VALUE` on `uplift run` overrides a `[checks]` value for one run.
+
+Editing the user's existing files costs the "source unmodified" part of the
+overall score but does not fail the trial. For a task whose prompt requires
+the project to stay untouched, set `require_source_unmodified = true` under
+`[checks]`. Changing the task's input data always fails the trial.
 
 For tabular FedStats tasks, CSV files have a header by default. For headerless
 files, set `csv_format = "no_header"` and `columns = ["age", "visits"]` under

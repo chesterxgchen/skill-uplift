@@ -10,7 +10,8 @@
 # Options:
 #   --agent claude|codex   agent CLI (default: claude). Checks without an agent (baseline arm only):
 #                          nop = run nothing; oracle = run the task's solution/solve.sh
-#   --model MODEL          default: the agent CLI default (Codex: model in ~/.codex/config.toml)
+#   --model MODEL          default: the harness default in bin/lib/defaults.sh (Codex: gpt-6.2-sol);
+#                          when that is empty, the agent CLI default (Codex: model in ~/.codex/config.toml)
 #   --judge auto|claude|codex|none
 #                          the judge (default: auto = the run's own agent and model, so it needs
 #                          no other provider; claude or codex = that judge for every agent, to
@@ -22,7 +23,7 @@
 #                          rule-based fixes only. Skipped for nop and oracle (no agent-written code).
 #                          A failed judge never fails the run.
 #   --judge-model MODEL    the judge's model (default: the run's for auto; claude-opus-5-5 for claude;
-#                          the CLI's for codex)
+#                          the harness Codex default for codex, else the CLI's)
 #   --attempts N           attempts per arm (default: 3; 1 for nop and oracle, which have no
 #                          agent variance). One attempt is too noisy to compare arms.
 #   --env TYPE             Harbor environment: docker (default), daytona, modal, ...
@@ -51,6 +52,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/credentials.sh
 source "$ROOT/bin/lib/credentials.sh"
+# shellcheck source=lib/defaults.sh
+source "$ROOT/bin/lib/defaults.sh"
 
 # Print the header comment block (line 2 up to the first non-comment line).
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
@@ -118,15 +121,17 @@ case "$AGENT" in
     AGENT="claude"
     resolve_claude_credentials
     agent_args+=(-a claude-code)
+    MODEL="${MODEL:-$DEFAULT_CLAUDE_MODEL}"
     [[ -n "$MODEL" ]] && agent_args+=(-m "$MODEL") ;;
   codex)
     resolve_codex_credentials
     codex_home="${CODEX_HOME:-$HOME/.codex}"
     export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
     agent_args+=(-a skill_uplift.agents.codex:Codex)
+    MODEL="${MODEL:-$DEFAULT_CODEX_MODEL}"
     if [[ -f "$codex_home/config.toml" ]]; then
       agent_args+=(--ak "config=$codex_home/config.toml")
-      # Harbor requires a model name; use the CLI default from config.toml.
+      # Harbor requires a model name; with no harness default, use the CLI default from config.toml.
       if [[ -z "$MODEL" ]]; then
         MODEL="$(python3 -c 'import sys,tomllib;print(tomllib.load(open(sys.argv[1],"rb")).get("model",""))' "$codex_home/config.toml" 2>/dev/null || true)"
       fi
@@ -144,7 +149,8 @@ case "$AGENT" in
   *) echo "unknown agent: $AGENT (claude|codex|nop|oracle)" >&2; exit 2 ;;
 esac
 case "$JUDGE" in
-  auto|none|claude|codex) ;;
+  codex) JUDGE_MODEL="${JUDGE_MODEL:-$DEFAULT_CODEX_MODEL}" ;;
+  auto|none|claude) ;;
   *) echo "unknown judge: $JUDGE (auto|claude|codex|none)" >&2; exit 2 ;;
 esac
 

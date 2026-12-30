@@ -122,7 +122,7 @@ finishes. It must write `/logs/verifier/reward.json`:
 {"reward": 1, "output_present": 1, "result_correct": 1}
 ```
 
-- Use 0/1 values. `reward` is the overall pass, normally all checks passing.
+- Use 0/1 values. `reward` is the overall pass, normally all required checks passing.
 - Report `source_unmodified` if the verifier checks whether the agent left the
   starting project unchanged. The full report shows input edits and uses the
   verifier's verdict to decide whether those edits fail the trial.
@@ -153,7 +153,7 @@ computed from the task's data) are complete examples.
 
 ```python
 SCORE_LABELS = {
-    "reward": "Success (all checks)",
+    "reward": "Success (all required checks)",
     "output_present": "Output written",
     "result_correct": "Result matches ground truth",
 }

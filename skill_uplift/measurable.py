@@ -24,13 +24,18 @@ reported as not measured instead.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+
+from skill_uplift.adapters.trajectory import _js_scan
 
 # Above this share of command-running tool calls left unread, process numbers are not reported.
 UNREADABLE_SHARE = 0.10
 # Tool calls that run commands, and the input keys that hold the command.
 _COMMAND_TOOLS = {"bash", "exec", "exec_command", "shell", "local_shell"}
 _COMMAND_KEYS = ("command", "cmd")
+# What a Codex code-mode script calls when it runs a command (directly or through a stored helper).
+_RUNS_COMMANDS = re.compile(r"exec_command|write_stdin|apply_patch|\beval\s*\(")
 
 
 def unreadable_calls(events_text: str) -> tuple[int, int]:
@@ -51,9 +56,19 @@ def unreadable_calls(events_text: str) -> tuple[int, int]:
                 continue
             total += 1
             tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
+            script = str(tool_input.get("input") or "")
+            if script and not _runs_commands(script):
+                total -= 1  # a code-mode script that runs no command (e.g. only reads the clock)
+                continue
             if not any(str(tool_input.get(k) or "").strip() for k in _COMMAND_KEYS):
                 unread += 1
     return unread, total
+
+
+def _runs_commands(script: str) -> bool:
+    """Command calls in code; names inside stored helper strings do not run."""
+    code = {i for i, _ in _js_scan(script)}
+    return any(m.start() in code for m in _RUNS_COMMANDS.finditer(script))
 
 
 def share(record_dir: Path) -> float:

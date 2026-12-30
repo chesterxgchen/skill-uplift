@@ -78,7 +78,7 @@ def test_report_markdown_shows_no_phases_when_not_measured():
 
 def test_stored_activity_drops_command_counts_when_unreadable(tmp_path):
     activity = {"command_count": 2, "unique_command_count": 2, "commands": ["ls"]}
-    (tmp_path / "agent_events.jsonl").write_text("\n".join(_event("exec", {"input": "x"}) for _ in range(5)))
+    (tmp_path / "agent_events.jsonl").write_text("\n".join(_event("exec", {"input": 'await eval(load("cmd"))(`ls`)'}) for _ in range(5)))
     guarded = measurable.guard_activity(activity, tmp_path)
     assert guarded["command_count"] is None and guarded["unique_command_count"] is None
     assert guarded["commands_unreadable"] == 1.0 and activity["command_count"] == 2  # stored file unchanged
@@ -157,3 +157,31 @@ def test_missing_and_empty_traces_make_the_breakdown_unmeasured(tmp_path, monkey
             assert data["unmeasured_trials"] == ["with_skills1"]
         else:
             assert data["arms"]["with_skills"]["unreadable"] == 1.0
+
+
+def test_a_script_that_runs_no_command_is_not_an_unread_command():
+    from skill_uplift.measurable import unreadable_calls
+
+    clock = _event("exec", {"input": "text(await tools.clock__curr_time({}))"})
+    shown = _event("exec_command", {"cmd": "ls"})
+    assert unreadable_calls("\n".join([clock, clock, shown])) == (0, 1)
+    assert unreadable_calls(_event("exec", {"input": 'await eval(load("cmd"))(`ls`)'})) == (1, 1)
+
+
+def test_helper_definitions_and_quoted_command_names_are_not_unread_commands(tmp_path):
+    scripts = [
+        'store("cmd", `async (cmd)=>tools.exec_command({cmd})`)',
+        'store("poll", "async (id)=>tools.write_stdin({session_id:id})")',
+        'store("nested", `async (c)=>eval(load("cmd"))(c)`)',
+        'text("tools.exec_command({cmd: \'ls\'})")',
+        'text(/exec_command|write_stdin|eval\\(/)',
+    ]
+    events = [_event("exec", {"input": script}) for script in scripts]
+    events.append(_event("Bash", {"command": "pwd"}))
+    text = "\n".join(events)
+    assert measurable.unreadable_calls(text) == (0, 1)
+    (tmp_path / "agent_events.jsonl").write_text(text)
+    assert measurable.share(tmp_path) == 0.0
+    assert measurable.readable(measurable.share(tmp_path))
+    # An unresolved invocation must still count as unread.
+    assert measurable.unreadable_calls(_event("exec", {"input": 'await eval(load("missing"))("pwd")'})) == (1, 1)

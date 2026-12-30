@@ -493,7 +493,7 @@ def test_skill_reads_cut_by_the_agents_tool_are_recorded():
     run = {**cut, "phase": "run and validate", "base_phase": "run and validate"}
     assert _skill_text_cut([cut, whole, run]) == [{
         "files": ["nvflare-shared/references/conversion-common.md", "nvflare-shared/references/dependency-install.md"],
-        "cut": "689 tokens", "recovered": True}]
+        "cut": "689 tokens", "recovered": True, "not_reread": []}]
     # Not read again whole: the cut part never reached the agent.
     assert _skill_text_cut([cut, run])[0]["recovered"] is False
     assert _skill_text_cut([cut, cut])[0]["recovered"] is False
@@ -883,3 +883,16 @@ def test_a_shell_variable_is_not_a_skill_name():
 
     assert _SKILL_FILE.findall('for skill in a b; do sed -n 1,9p "/r/skills/$skill/SKILL.md"; done') == []
     assert _SKILL_FILE.findall("cat ${root}/x/SKILL.md /r/skills/nvflare-orient/SKILL.md") == ["x", "nvflare-orient"]
+
+
+def test_a_cut_read_of_several_files_lists_those_never_read_again():
+    from skill_uplift.why import _skill_text_cut
+
+    base = "/root/.agents/skills/"
+    cut = {"is_command": True, "phase": "read skills", "base_phase": "read skills", "failed": False,
+           "command": f"cat {base}a/SKILL.md {base}b/SKILL.md", "output": "x\n…500 tokens truncated…\ny\n"}
+    reread = {**cut, "command": f"cat {base}b/SKILL.md", "output": "whole b\n"}
+    (only_b,) = _skill_text_cut([cut, reread])
+    assert only_b["recovered"] is False and only_b["not_reread"] == ["a/SKILL.md"]
+    both = {**reread, "command": f"cat {base}a/SKILL.md"}
+    assert _skill_text_cut([cut, reread, both])[0] == {**only_b, "recovered": True, "not_reread": []}

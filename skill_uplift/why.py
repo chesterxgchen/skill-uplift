@@ -419,8 +419,11 @@ def _skill_text_cut(actions: list[dict], lines=None, texts=None) -> list[dict]:
                 span = _missing_lines(a, files[0], lines)
                 operand = (_words(a["command"]) or ["", ""])[-1]
                 recovered = span is not None and _covered(span, _range_reads(actions[i + 1:], operand, files[0], texts))
+            # Per file, which ones were never read again whole: a read of several files
+            # can be partly recovered (the one that mattered re-read, the rest not).
             out.append({"files": files, "cut": ", ".join(f"{n} {unit}" for n, unit in cuts),
-                        "recovered": recovered})
+                        "recovered": recovered,
+                        "not_reread": [] if recovered else [f for f in files if f not in later]})
     return out
 
 

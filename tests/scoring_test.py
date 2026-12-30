@@ -182,7 +182,9 @@ def test_host_spec_fixes_weights_and_parts_whatever_the_trial_writes():
 def _trial_with(graded, rewards=None):
     from dataclasses import replace
 
-    rewards = rewards if rewards is not None else {"reward": 1, "job_generated": 1, "simulation_completed": 1}
+    rewards = rewards if rewards is not None else {
+        "reward": 1, "job_generated": 1, "simulation_completed": 1, "input_data_unchanged": 1,
+    }
     return replace(_trial("baseline", _graded()), checks={"graded": graded}, rewards=rewards)
 
 
@@ -202,6 +204,19 @@ def test_gates_come_from_harbor_rewards_not_checks():
     failed = _trial_with(graded, {"reward": 0, "job_generated": 1, "simulation_completed": 0})
     s = scoring.outcome(failed, {"score": 1.0}, True, _train_spec())
     assert s.outcome == 0 and not s.gates_passed and "simulation_completed" in s.outcome_reason
+
+
+def test_host_training_spec_requires_recorded_input_integrity():
+    # The task spec must reject both a failed check and older results with no check,
+    # even if the trial's graded evidence omits the gate and claims perfect quality.
+    graded = {"gates": {"job_generated": 1, "simulation_completed": 1}, "parts": {}}
+    for integrity in (0, None):
+        rewards = {"reward": 0, "job_generated": 1, "simulation_completed": 1}
+        if integrity is not None:
+            rewards["input_data_unchanged"] = integrity
+        score = scoring.outcome(_trial_with(graded, rewards), {"score": 1.0}, True, _train_spec())
+        assert score.outcome == 0 and not score.gates_passed
+        assert "input_data_unchanged" in score.outcome_reason
 
 
 def test_overall_uses_the_clamped_layout(tmp_path):
@@ -383,7 +398,7 @@ def test_unreadable_trial_keeps_its_reason_when_the_stored_count_is_missing(tmp_
     (tmp_path / "run_summary.json").write_text(json.dumps({"command_count": None}))
     (tmp_path / "agent_events.jsonl").write_text("\n".join(json.dumps({
         "event_type": "assistant",
-        "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": "x"}}]}}) for _ in range(4)))
+        "message": {"content": [{"type": "tool_use", "name": "exec", "input": {"input": 'await eval(load("cmd"))(`ls`)'}}]}}) for _ in range(4)))
     assert scoring._process(tmp_path)["unreadable"] == 1.0
 
 

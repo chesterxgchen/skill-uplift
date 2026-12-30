@@ -11,8 +11,9 @@ ALTERNATIVE_SKILLS = (
 )
 
 SCORE_LABELS = {
-    "reward": "Success (all checks)",
+    "reward": "Success (all required checks)",
     "source_unmodified": "Source unmodified",
+    "input_data_unchanged": "Input data unchanged",
     "job_generated": "Job generated",
     # templates/train
     "simulation_completed": "Simulation completed",
@@ -84,7 +85,7 @@ def graded_spec(template: str, checks: dict) -> dict | None:
             "parts": {"correct_statistics": {"weight": 0.6}, "privacy": {"weight": 0.4}},
         }
     if template == "train":
-        gates = ["job_generated", "simulation_completed"]
+        gates = ["job_generated", "simulation_completed", "input_data_unchanged"]
         if checks.get("custom_aggregator"):
             gates.append("custom_aggregator")
         quality = checks.get("model_quality")
