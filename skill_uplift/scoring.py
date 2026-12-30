@@ -16,7 +16,7 @@ from pathlib import Path
 from skill_uplift.adapters.bench import _unlinked_path
 from skill_uplift.loaders.harbor import TrialEvidence, read_bytes_no_follow
 
-SCORING_VERSION = "graded-4"
+SCORING_VERSION = "graded-5"
 # Result first, then how directly it was reached; code review and layout are minor.
 OVERALL_WEIGHTS = {
     "outcome": 0.55,

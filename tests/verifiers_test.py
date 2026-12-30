@@ -1117,3 +1117,57 @@ def test_source_edits_lower_the_score_but_changed_input_data_fails(train, tmp_pa
     monkeypatch.setattr(train, "REQUIRE_SOURCE_UNMODIFIED", True)  # a task that requires an untouched project
     assert scores(["source/train.py"])["reward"] == 0
     assert scores([])["reward"] == 1
+
+
+@pytest.mark.parametrize("change", ["modified", "deleted"])
+def test_changed_training_data_cannot_score_or_set_efficiency_benchmarks(train, tmp_path, monkeypatch, change):
+    from skill_uplift import scoring
+    from skill_uplift.loaders.harbor import load_trial
+
+    source = train.WORKSPACE / "source"
+    data = source / "train.csv"
+    data.write_text("x,y\n1,0\n2,1\n")
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"source/train.csv": train.sha256(data)}))
+    (source / "job.py").write_text(TRAIN_JOB)
+    monkeypatch.setattr(train, "BASELINE", baseline)
+    monkeypatch.setattr(train, "SETUP_INPUTS", tmp_path / "setup")
+    monkeypatch.setattr(train, "MODEL_QUALITY", "none")
+    monkeypatch.setattr(train, "find_simulations", lambda: [{"path": str(tmp_path / "sim"), "completed": True}])
+    monkeypatch.setattr(train, "copy_evidence", lambda *a: None)
+
+    def verify(name, seconds, tokens):
+        trial_dir = tmp_path / name
+        monkeypatch.setattr(train, "OUT", trial_dir / "verifier")
+        train.main()
+        rewards = json.loads((train.OUT / "reward.json").read_text())
+        (trial_dir / "result.json").write_text(json.dumps({
+            "trial_name": name, "verifier_result": {"rewards": rewards},
+            "agent_execution": {"started_at": "2026-12-01T00:00:00", "finished_at": f"2026-12-01T00:00:{seconds:02d}"},
+            "agent_result": {"n_input_tokens": tokens, "n_output_tokens": 0},
+        }))
+        return load_trial("baseline", trial_dir)
+
+    valid = verify("valid", 20, 2000)
+    if change == "modified":
+        data.write_text("x,y\n1,0\n")
+    else:
+        data.unlink()
+    invalid = verify("invalid", 1, 100)
+    assert valid.succeeded and not invalid.succeeded
+
+    run_dir = tmp_path / "run"
+    task = run_dir / "task" / "train"
+    (task / "tests").mkdir(parents=True)
+    (task / "task.toml").write_text('[metadata]\ntemplate = "train"\n')
+    (task / "tests" / "task_checks.json").write_text('{"model_quality": "none"}')
+    (run_dir / "sdk.lock.json").write_text('{"sdk": "nvflare"}')
+    # Cover both the verifier's own gates and the host's authoritative task spec.
+    for report_dir in (None, run_dir):
+        good, bad = scoring.score_run([valid, invalid], report_dir)["trials"]
+        assert good.outcome == 1 and good.gates_passed
+        assert bad.outcome == 0 and not bad.gates_passed
+        assert "input_data_unchanged" in bad.outcome_reason
+        for metric in ("time", "tokens"):
+            assert bad.overall_parts[metric]["score"] == 0
+            assert good.overall_parts[metric]["score"] == 1

@@ -457,7 +457,7 @@ that contradicts its own contract:
 |---|---|---|
 | Federated statistics, tabular | Job generated; statistics found in any layout; count and mean correct per site | Correct statistics (0.6); privacy protection: the job uses NVFLARE's statistics workflow with its privacy filters, so exact per-site min and max are not published (0.4) |
 | Federated statistics, image | Job generated; statistics found in any layout; count and pixel-intensity histogram correct per site (failure count stays informational, as the task prompt does not require it) | Correct statistics (0.6); privacy protection (0.4) |
-| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
+| ML conversion (`convert-pytorch`, `convert-lightning`, `convert-huggingface`, ...) | Job generated; simulation completed; input data unchanged | Model quality (0.7); best-model selection as the task's `key_metric` expects (0.3) |
 | ML conversion with a custom aggregator | As ML conversion, plus the custom aggregator the task requires is deployed | As ML conversion |
 | ML conversion without evaluation (`convert-huggingface-train-only`) | As ML conversion | Training completed every round (1.0); model quality and best-model selection do not apply |
 
@@ -472,6 +472,13 @@ project files is graded as usual, with the edited files named in the report
 and counted per arm in the summary. Model quality is measured with the
 project as the trial left it. (Since scoring version `graded-4`; trials
 verified before `graded-3` that failed the former gate show "re-run needed".)
+
+Since `graded-5`, training input integrity is also an outcome gate, enforced
+by both the verifier and the host's task specification. A failed integrity
+check gives outcome 0 and excludes the trial from efficiency benchmarks.
+When rebuilding an older training run with the host specification, a missing
+`input_data_unchanged` verdict fails this gate too; rerun its trials with the
+current verifier to establish input integrity.
 
 *When a part does not apply* because the task does not require it (declared
 in the task, as for train-only's model quality), it is dropped and the

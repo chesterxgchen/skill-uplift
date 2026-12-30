@@ -85,7 +85,7 @@ def graded_spec(template: str, checks: dict) -> dict | None:
             "parts": {"correct_statistics": {"weight": 0.6}, "privacy": {"weight": 0.4}},
         }
     if template == "train":
-        gates = ["job_generated", "simulation_completed"]
+        gates = ["job_generated", "simulation_completed", "input_data_unchanged"]
         if checks.get("custom_aggregator"):
             gates.append("custom_aggregator")
         quality = checks.get("model_quality")

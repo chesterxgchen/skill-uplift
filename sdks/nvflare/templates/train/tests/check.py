@@ -856,7 +856,7 @@ def main() -> None:
     # Graded parts (docs/design.md, "Graded scores"); reward.json keeps pass/fail.
     completed = [s for s in simulations if s["completed"]]
     sim_path = (graded or {}).get("simulation") or (completed[0]["path"] if completed else None)
-    gates = {k: scores[k] for k in ("job_generated", "simulation_completed")}
+    gates = {k: scores[k] for k in ("job_generated", "simulation_completed", "input_data_unchanged")}
     if CUSTOM_AGGREGATOR:
         gates["custom_aggregator"] = scores["custom_aggregator"]
     if MODEL_QUALITY == "none":
