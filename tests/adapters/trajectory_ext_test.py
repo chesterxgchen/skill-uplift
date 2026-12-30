@@ -1062,3 +1062,39 @@ def test_mapped_commands_inside_a_helper_use_its_bound_arguments():
                      'tools.exec_command({cmd:"cat "+root+"/"+p}))`)', store)
     assert _code_mode_calls('await eval(load("read"))("/skills")', store) == [
         ("exec_command", {"cmd": "cat /skills/a.md"}), ("exec_command", {"cmd": "cat /skills/b.md"})]
+
+
+def test_helper_reassignment_keeps_results_but_marks_commands_unreadable(tmp_path):
+    from skill_uplift.measurable import unreadable_calls
+
+    script = ('store("run", `async (p)=>{let cmd="cat "+p;'
+              'text(await tools.exec_command({cmd})); cmd="pytest";'
+              'text(await tools.exec_command({cmd}));}`);'
+              'await eval(load("run"))("/skills/SKILL.md");'
+              'text(await tools.exec_command({cmd:"pwd"}))')
+    path = tmp_path / "trajectory.json"
+    path.write_text(json.dumps({"session_id": "s", "steps": [
+        _code_mode_step(1, "batch", script, [
+            {"exit_code": 0, "output": "skill text"},
+            {"exit_code": 1, "output": "test failed"},
+            {"exit_code": 0, "output": "/workspace"},
+        ]),
+    ]}))
+    events = trajectory_events(path, {})
+    assert unreadable_calls(_events_text(events)) == (2, 3)
+    assert _spans(events) == [("pwd", 0, "completed")]
+    # The failed test must not become a failed skill read; its result is kept.
+    assert "test failed" in _events_text(events)
+
+
+def test_helper_mutations_are_unreadable_including_derived_commands():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    for mutation in ('p="pytest"', 'p+=" --help"', 'p||="pytest"', 'p++', '++p'):
+        store = {"run": 'async (p)=>{' + mutation + '; const cmd="cat "+p;'
+                 'await tools.exec_command({cmd})}'}
+        assert _code_mode_calls('await eval(load("run"))("SKILL.md")', store) == [("exec_command", {})]
+    store = {"run": 'async (p)=>{const note="p=pytest"; const regex=/p=pytest/;'
+             'const cmd="cat "+p; await tools.exec_command({cmd})}'}
+    assert _code_mode_calls('await eval(load("run"))("SKILL.md")', store) == [
+        ("exec_command", {"cmd": "cat SKILL.md"})]

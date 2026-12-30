@@ -941,6 +941,20 @@ def _helper_calls(code: str, values: dict[str, str], at: int | None = None,
                 i = parens[args_open] + 1
                 continue
         i += 1
+    if depth:
+        # Local values above are resolved once, not by executing statements.
+        # A reassignment can invalidate both a binding and values derived from
+        # it. Keep the calls/results, but do not claim their arguments are read.
+        assignment = re.compile(r"(?<![\w$.])" + _JS_NAME +
+                                r"\s*(?:(?:\*\*|>>>?|<<|&&|\|\||\?\?|[+\-*/%&|^])?=(?![=>])|\+\+|--)")
+        prefix = re.compile(r"(?:\+\+|--)\s*" + _JS_NAME)
+        parameters = [(m.start(1), m.end(1)) for m in _ARROW.finditer(code) if m.group(1) is not None]
+        reassigned = any(m.start() in in_code
+                         and not re.search(r"\b(?:const|let|var)\s+$", code[:m.start()])
+                         and not any(start <= m.start() < end for start, end in parameters)
+                         for m in assignment.finditer(code))
+        if reassigned or any(m.start() in in_code for m in prefix.finditer(code)):
+            return [(pos, (name, {})) for pos, (name, _) in calls]
     return calls
 
 
