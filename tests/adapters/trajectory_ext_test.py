@@ -1098,3 +1098,45 @@ def test_helper_mutations_are_unreadable_including_derived_commands():
              'const cmd="cat "+p; await tools.exec_command({cmd})}'}
     assert _code_mode_calls('await eval(load("run"))("SKILL.md")', store) == [
         ("exec_command", {"cmd": "cat SKILL.md"})]
+
+
+def test_unresolved_helpers_keep_the_whole_script_unreadable(tmp_path):
+    from skill_uplift.measurable import unreadable_calls
+
+    # This helper is valid at runtime, but its construction is not statically read.
+    setup = ('store("known", `async (cmd)=>text(await tools.exec_command({cmd}))`);'
+             'store("dynamic", ["async (cmd)=>text(await tools.exec_command({cmd}))"].join(""));'
+             'store("nested", `async ()=>{text(await tools.exec_command({cmd:"pwd"}));'
+             'await eval(load("dynamic"))("pytest")}`)')
+    known = 'await eval(load("known"))("pwd");'
+    unknown = 'await eval(load("dynamic"))("pytest");'
+    for index, script in enumerate((known + unknown, unknown + known,
+                                    'text(await tools.exec_command({cmd:"pwd"}));' + unknown,
+                                    'await eval(load("nested"))()')):
+        path = tmp_path / f"trajectory-{index}.json"
+        path.write_text(json.dumps({"session_id": "s", "steps": [
+            _code_mode_step(1, "setup", setup, []),
+            _code_mode_step(2, "batch", script, [
+                {"exit_code": 0, "output": "first result"},
+                {"exit_code": 1, "output": "second result"},
+            ]),
+            # Falling back must retain the session's known helpers for later scripts.
+            _code_mode_step(3, "later", known, [{"exit_code": 0, "output": "/workspace"}]),
+        ]}))
+        events = trajectory_events(path, {})
+        text = _events_text(events)
+        assert unreadable_calls(text) == (1, 2)
+        assert _spans(events) == [("pwd", 0, "completed")]
+        blocks = [b for e in events for b in (e.get("message") or {}).get("content", [])
+                  if b.get("type") == "tool_use" and b.get("id") == "batch"]
+        assert len(blocks) == 1 and blocks[0]["input"] == {"input": script}
+        assert "first result" in text and "second result" in text
+
+
+def test_quoted_eval_does_not_prevent_helper_reconstruction():
+    from skill_uplift.adapters.trajectory import _code_mode_calls
+
+    store = {"known": 'async (cmd)=>tools.exec_command({cmd})'}
+    assert _code_mode_calls('const note="eval(load(unknown))"; const regex=/eval\\(/;'
+                            'await eval(load("known"))("pwd")', store) == [
+        ("exec_command", {"cmd": "pwd"})]

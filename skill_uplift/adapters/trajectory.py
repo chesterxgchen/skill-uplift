@@ -698,6 +698,12 @@ def _code_mode_calls(script: str, store: dict[str, str] | None = None) -> list[t
     inlined = False
     if store is not None:
         script, inlined = _resolve_stores(script, store)
+    # Partial expansion would drop unresolved calls and mark the remaining
+    # commands as fully read. Retain the original script (and its results) as
+    # unreadable whenever an eval invocation remains after resolving helpers.
+    code = dict(_js_scan(script))
+    if any(m.start() in code for m in re.finditer(r"\beval\s*\(", script)):
+        return []
     if inlined:
         commands = _helper_calls(script, _js_constants(script))
         patches = [(m.start(), ("apply_patch", {})) for m in _CODE_MODE_PATCH.finditer(script)
