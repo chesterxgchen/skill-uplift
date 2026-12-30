@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from skill_uplift import issues
 
 
@@ -165,3 +167,29 @@ def test_a_partly_reread_cut_names_the_files_never_read_again(tmp_path, monkeypa
     (cut,) = [i for i in issues.collect(tasks) if i["title"] == "Skill text was cut off when the agent read it"]
     assert cut["trials"][0]["detail"] == (
         "7035 tokens cut from a/SKILL.md, b/SKILL.md, c/SKILL.md; not read again: a/SKILL.md, c/SKILL.md")
+
+
+@pytest.mark.parametrize("settings,required", [({}, False), ({"require_source_unmodified": False}, False),
+                                              ({"require_source_unmodified": True}, True), (None, True)])
+def test_source_edit_impact_uses_task_policy_when_another_check_fails(tmp_path, monkeypatch, settings, required):
+    edited = {"workspace_delta": {"modified": ["source/train.py"]}}
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 0, "source_unmodified": 0,
+                                                      "simulation_completed": 0}, edited)])
+    if settings is not None:
+        config = tasks[0]["run_dir"] / "task" / "t" / "tests" / "task_checks.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps(settings))
+    found = issues.collect(tasks)
+    edit = next(i for i in found if i["title"] == "Agent changed the user's existing files")
+    assert edit["impact"] == ("pass lost" if required else "overall score lowered")
+    assert edit["rank"] == (0 if required else 2)
+    simulation = next(i for i in found if i["title"] == "Simulation completed check failed")
+    assert simulation["impact"] == "pass lost"
+
+
+def test_optional_source_edit_does_not_hide_an_unexplained_failure(tmp_path, monkeypatch):
+    tasks = _tasks(tmp_path, monkeypatch, [_trial("t1", {"reward": 0, "source_unmodified": 0})])
+    config = tasks[0]["run_dir"] / "task" / "t" / "tests" / "task_checks.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}")
+    assert any(i["title"] == "Trial failed without a named check" for i in issues.collect(tasks))

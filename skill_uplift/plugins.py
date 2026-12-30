@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from skill_uplift.sdk import SDKS_DIR
@@ -36,6 +37,22 @@ class ReportPlugin:
 
 
 GENERIC = ReportPlugin(sdk=None, score_labels={"reward": "Success (all required checks)"})
+
+
+def source_unmodified_policy(run_dir: Path) -> bool | None:
+    """Whether source edits fail this run, from its captured task settings.
+
+    None means settings are unavailable; reports retain their legacy behaviour.
+    """
+    from skill_uplift.loaders.harbor import read_json_in
+    from skill_uplift.model_eval import _task_dir
+
+    try:
+        task = _task_dir(run_dir)
+    except (OSError, SystemExit):
+        return None
+    checks = read_json_in(task, "tests/task_checks.json")
+    return bool(checks.get("require_source_unmodified", False)) if isinstance(checks, dict) else None
 
 
 def load_plugin(sdk: str | None) -> ReportPlugin:

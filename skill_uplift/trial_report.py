@@ -100,7 +100,7 @@ PHASE_CSS = (
 def collect(run_dir: Path) -> dict | None:
     """Per trial and per arm; None when the run has no trials."""
     from skill_uplift.loaders.harbor import load_run
-    from skill_uplift.plugins import load_plugin
+    from skill_uplift.plugins import load_plugin, source_unmodified_policy
     from skill_uplift.scoring import score_run
 
     trials = load_run(run_dir)
@@ -109,6 +109,7 @@ def collect(run_dir: Path) -> dict | None:
     lock_path = run_dir / "sdk.lock.json"
     lock = json.loads(lock_path.read_text()) if lock_path.is_file() else {}
     plugin = load_plugin(lock.get("sdk"))
+    source_policy = source_unmodified_policy(run_dir)
     graded = score_run(trials, run_dir)
     scores = {s.trial: s for s in graded["trials"]}
     records = _record_dirs(run_dir)
@@ -120,24 +121,25 @@ def collect(run_dir: Path) -> dict | None:
     rows = []
     for t in trials:
         s = scores[t.trial]
-        # A check below 1 in a passing trial (a source edit the task does not forbid) did not fail it.
         passed = (t.valid_rewards.get("reward") or 0) >= 1
+        source_required = source_policy if source_policy is not None else not passed
         failed = [plugin.label(k) for k, v in sorted(t.valid_rewards.items())
-                  if k != "reward" and not v and not passed]
+                  if k != "reward" and not v and not passed
+                  and (k != "source_unmodified" or source_required)]
         tokens = None if t.input_tokens is None and t.output_tokens is None else (t.input_tokens or 0) + (t.output_tokens or 0)
         why = []
         if t.exception:
             why.append(f"agent or infrastructure failure: {t.exception}")
         elif not t.reward_valid:
             why.append("the verifier wrote no valid score")
+        edited = ((s.graded or {}).get("source_edits") or {}).get("files") or []
         if failed:
-            edited = ((s.graded or {}).get("source_edits") or {}).get("files") or []
             text = "failed checks: " + ", ".join(failed)
             if edited and plugin.label("source_unmodified") in failed:
                 text += f" (edited {', '.join(edited[:4])})"
             why.append(text)
-        elif edited_files := ((s.graded or {}).get("source_edits") or {}).get("files"):
-            why.append(f"edited the user's files (lowers the overall score): {', '.join(edited_files[:4])}")
+        if edited and plugin.label("source_unmodified") not in failed:
+            why.append(f"edited the user's files (lowers the overall score): {', '.join(edited[:4])}")
         if s.outcome_reason:
             why.append(s.outcome_reason)
         # Outcome parts that cost points (e.g. "privacy: exact min/max published"),

@@ -53,7 +53,7 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
     merged = merged_issues(tasks, merge_file)
     from skill_uplift import why, why_judge
     from skill_uplift.loaders.harbor import load_run
-    from skill_uplift.plugins import load_plugin
+    from skill_uplift.plugins import load_plugin, source_unmodified_policy
     from skill_uplift.scoring import score_run
 
     issues: dict[tuple, dict] = {}
@@ -67,6 +67,7 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
         run_dir: Path = t["run_dir"]
         task, run = t["task"], t["run"]
         plugin = load_plugin(_sdk(run_dir))
+        source_policy = source_unmodified_policy(run_dir)
         trials = [x for x in load_run(run_dir) if x.arm == ARM]
         scores = {s.trial: s for s in score_run(load_run(run_dir), run_dir)["trials"]}
         for x in trials:
@@ -76,8 +77,11 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
                      task, x.trial, run, x.exception[:160])
                 continue
             rewards = x.valid_rewards
+            passed = rewards.get("reward", 0) >= 1
+            source_required = source_policy if source_policy is not None else not passed
             # The table's pass rule: a score of 1 or more passes.
-            named = [c for c, v in rewards.items() if c != "reward" and v < 1]
+            named = [c for c, v in rewards.items() if c != "reward" and v < 1
+                     and (c != "source_unmodified" or source_required)]
             if not rewards or (rewards.get("reward", 0) < 1 and not named):
                 # Failed (or unscored) with no named check to explain it: the verdict itself is the issue.
                 why_failed = "no valid verifier scores" if not rewards else "no named check failed"
@@ -87,12 +91,12 @@ def collect(tasks: list[dict], merge_file: Path | None = None) -> list[dict]:
                 if check == "reward" or value >= 1:
                     continue
                 label = plugin.label(check)
-                passed = rewards.get("reward", 0) >= 1
                 if check == "source_unmodified":
                     # A source edit fails the trial only when the task requires an untouched
                     # project; otherwise it costs its part of the overall score.
-                    issue = get(("check", check, passed), "Agent changed the user's existing files", "Skill",
-                                2 if passed else 0, "overall score lowered" if passed else "pass lost")
+                    pass_lost = source_required and not passed
+                    issue = get(("check", check, pass_lost), "Agent changed the user's existing files", "Skill",
+                                0 if pass_lost else 2, "pass lost" if pass_lost else "overall score lowered")
                     detail = "edited " + ", ".join(f.removeprefix("source/") for f in _edited_files(x.checks))
                 else:
                     issue = get(("check", check), f"{label} check failed", "Skill", 0, "pass lost")
