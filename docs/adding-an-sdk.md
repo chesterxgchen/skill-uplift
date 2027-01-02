@@ -55,6 +55,10 @@ wheels = ["~/dist/mysdk-1.2.0-py3-none-any.whl"]
 skills = "~/src/mysdk/skills"
 ```
 
+Keep `CLAUDE_CODE_OAUTH_TOKEN_FILE` outside the wheel and skill inputs.
+Preparation stops before cache lookup if any input points to the token,
+including through a linked directory, even when an API key takes priority.
+
 Check it with `uplift sdk prepare --sdk mysdk`, which prints the `lock.json`.
 
 ## 2. Template: how every task of this SDK runs

@@ -6,6 +6,8 @@ import os
 import re
 import stat
 import sys
+from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 TOKEN_FILE = "CLAUDE_CODE_OAUTH_TOKEN_FILE"
 TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -13,6 +15,22 @@ TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 
 class CredentialError(ValueError):
     """Fixed diagnostic that may be shown in a failed run."""
+
+
+def credential_files(paths: Iterable[Path]) -> Iterator[Path]:
+    """Find the configured token and its aliases even when an API key takes priority."""
+    configured = os.environ.get(TOKEN_FILE)
+    if not configured:
+        return
+    token = Path(configured).resolve()
+    for path in paths:
+        # Match the path across replacements and the file identity for case aliases and hard links.
+        try:
+            if path.resolve() == token or path.samefile(token):
+                yield path
+        except FileNotFoundError:
+            # A dangling project link or an unused, missing token has no file identity.
+            continue
 
 
 def read_token(path: str) -> str:

@@ -223,7 +223,7 @@ def test_token_file_keeps_explicit_credential_validation(token_file, credential,
 
 
 @pytest.fixture
-def prepared_sdk(tmp_path, monkeypatch):
+def sdk_profile(tmp_path, monkeypatch):
     sdks = tmp_path / "sdks"
     template = sdks / "custom" / "templates" / "t"
     template.mkdir(parents=True)
@@ -231,10 +231,104 @@ def prepared_sdk(tmp_path, monkeypatch):
     (template / "task.toml").write_text("")
     monkeypatch.setattr(sdk, "SDKS_DIR", sdks)
     monkeypatch.setattr(tasks, "SDKS_DIR", sdks)
+    monkeypatch.setattr(sdk, "CACHE_DIR", tmp_path / "cache")
+    return sdks / "custom" / "profile.toml"
+
+
+@pytest.fixture
+def prepared_sdk(tmp_path, sdk_profile):
     prepared = tmp_path / "prepared"
     (prepared / "skills").mkdir(parents=True)
     (prepared / "lock.json").write_text("{}")
     return prepared
+
+
+@pytest.fixture
+def prebuilt_sdk(tmp_path, sdk_profile):
+    wheel = tmp_path / "demo.whl"
+    wheel.write_bytes(b"wheel")
+    skill = tmp_path / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Public skill")
+    sdk_profile.write_text(
+        f'name = "custom"\n[source]\ntype = "wheels"\nwheels = ["{wheel}"]\nskills = "{skill.parent}"\n'
+    )
+    return wheel, skill
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("entry", ["token", "markdown", "linked_dir", "wheel"])
+def test_prebuilt_sdk_rejects_credentials_before_hashing_or_reusing_cache(
+    tmp_path, monkeypatch, token_file, prebuilt_sdk, entry, cached
+):
+    wheel, skill = prebuilt_sdk
+    if entry == "token":
+        token_file = token_file.replace(skill / "private")
+        monkeypatch.setenv(claude_auth.TOKEN_FILE, str(token_file))
+    elif entry == "markdown":
+        (skill / "notes.md").symlink_to(token_file)
+    elif entry == "linked_dir":
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        (docs / "notes.md").symlink_to(token_file)
+        (skill / "references").symlink_to(docs, target_is_directory=True)
+    else:
+        wheel.unlink()
+        wheel.hardlink_to(token_file)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-api-key")
+
+    if cached:
+        # Simulate an existing entry created before the token file was configured.
+        with monkeypatch.context() as before:
+            before.delenv(claude_auth.TOKEN_FILE)
+            sdk.prepare("custom")
+
+    read_bytes = Path.read_bytes
+
+    def checked_read(path):
+        assert not path.samefile(token_file), "credential read for cache key"
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", checked_read)
+    run = tmp_path / "run"
+    task = tasks.TaskInput("t", "custom", "Example", template="t")
+    with pytest.raises(SystemExit, match=claude_auth.TOKEN_FILE) as exc:
+        tasks.materialize(task, None, run)
+    assert "first-value" not in str(exc.value)
+    assert not run.exists()
+    if not cached:
+        assert not sdk.CACHE_DIR.exists()
+
+
+def test_prebuilt_sdk_reuses_clean_skills_with_token_configured(tmp_path, token_file, prebuilt_sdk):
+    from skill_uplift import why_judge
+
+    prepared = sdk.prepare("custom")
+    run = tmp_path / "run"
+    task = tasks.TaskInput("t", "custom", "Example", template="t")
+    tasks.materialize(task, None, run)
+    assert sdk.current_dir("custom").samefile(prepared)
+    text = why_judge._skills_text(run, {})
+    assert "# Public skill" in text and "first-value" not in text
+
+
+def test_prebuilt_sdk_drops_cached_link_contents_after_link_removal(
+    tmp_path, monkeypatch, token_file, prebuilt_sdk
+):
+    _, skill = prebuilt_sdk
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    token_file = token_file.replace(docs / "notes.md")
+    link = skill / "references"
+    link.symlink_to(docs, target_is_directory=True)
+    monkeypatch.delenv(claude_auth.TOKEN_FILE)
+    old = sdk.prepare("custom")
+    assert (old / "skills" / "demo" / "references" / "notes.md").is_file()
+
+    link.unlink()
+    monkeypatch.setenv(claude_auth.TOKEN_FILE, str(token_file))
+    clean = sdk.prepare("custom")
+    assert not (clean / "skills" / "demo" / "references").exists()
 
 
 @pytest.mark.parametrize("explicit_key", [False, True])

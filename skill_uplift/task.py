@@ -24,7 +24,6 @@ prompt.md) or an ad hoc pair: an SDK, a prompt file, and a job folder.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -32,7 +31,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from skill_uplift.claude_auth import TOKEN_FILE
+from skill_uplift.claude_auth import credential_files
 from skill_uplift.sdk import CACHE_DIR, ROOT, SDKS_DIR, load_profile, prepare
 
 # Harbor's environment.skills_dir default.
@@ -62,27 +61,13 @@ SECRET_PATTERNS = (
 _source_ignore_secrets = shutil.ignore_patterns(*SECRET_PATTERNS)
 
 
-def _credential_files(directory: str, names: list[str]) -> set[str]:
-    """Keep the host token and its aliases out of copies even when an API key wins."""
-    configured = os.environ.get(TOKEN_FILE)
-    if not configured:
-        return set()
-    token = Path(configured).resolve()
-    matches = set()
-    for name in names:
-        path = Path(directory) / name
-        # Match the path across replacements and the file identity for case aliases and hard links.
-        try:
-            if path.resolve() == token or path.samefile(token):
-                matches.add(name)
-        except FileNotFoundError:
-            # A dangling project link or an unused, missing token has no file identity.
-            continue
-    return matches
+def _credential_names(directory: str, names: list[str]) -> set[str]:
+    paths = (Path(directory) / name for name in names)
+    return {path.name for path in credential_files(paths)}
 
 
 def _ignore_task_files(directory: str, names: list[str]) -> set[str]:
-    return COPY_IGNORE(directory, names) | _credential_files(directory, names)
+    return COPY_IGNORE(directory, names) | _credential_names(directory, names)
 
 
 def _copy_project(
@@ -108,7 +93,7 @@ def _copy_project(
         return any(resolved == target or resolved in target.parents for target in avoid)
 
     def ignore(directory: str, names: list[str]) -> set[str]:
-        secrets = _source_ignore_secrets(directory, names) | _credential_files(directory, names)
+        secrets = _source_ignore_secrets(directory, names) | _credential_names(directory, names)
         for name in sorted(secrets):
             skipped.append(str((Path(directory) / name).relative_to(src)))
         dropped = set(task_excludes(directory, names)) - set(secrets) if task_excludes else set()
