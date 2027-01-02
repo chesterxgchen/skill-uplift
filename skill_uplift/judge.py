@@ -39,6 +39,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from skill_uplift.claude_auth import CredentialError, apply_token_file
+
 JUDGES = ("claude", "codex")
 CHOICES = ("auto", *JUDGES)
 DEFAULT_JUDGE = "auto"
@@ -156,10 +158,15 @@ def _cleanup_on_sigterm():
 
 def _ask_claude(prompt: str, model: str | None, timeout: int, empty: Path) -> str:
     try:
+        env = os.environ.copy()
+        token = apply_token_file(env)
         done = subprocess.run(claude_command(model), input=prompt, capture_output=True, text=True,
-                              timeout=timeout, cwd=empty)
-    except (OSError, subprocess.TimeoutExpired) as error:
+                              timeout=timeout, cwd=empty, env=env)
+    except (CredentialError, OSError, subprocess.TimeoutExpired) as error:
         raise JudgeError(f"claude: {error}") from error
+    if token:
+        done.stdout = done.stdout.replace(token, "[REDACTED]")
+        done.stderr = done.stderr.replace(token, "[REDACTED]")
     if done.returncode != 0:
         raise JudgeError(f"claude exited {done.returncode}: {(done.stderr.strip() or done.stdout.strip())[-2000:]}")
     return done.stdout

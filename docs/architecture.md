@@ -394,7 +394,15 @@ latest release. With `--ref`, `--sdk-repo`, `SDK_REPO` or prebuilt wheels,
 web search and fetch are off in both arms (`--ak disable_web_search=true`), so
 an agent cannot look up released copies of the skills under test.
 
-`bin/lib/credentials.sh` fills these from the agents' normal sign-in:
+When `CLAUDE_CODE_OAUTH_TOKEN_FILE` is set, explicit `ANTHROPIC_API_KEY`
+and `ANTHROPIC_AUTH_TOKEN` take priority, in that order. Otherwise,
+the runner selects `skill_uplift.agents.claude:ClaudeCode`, a subclass of
+Harbor's Claude Code agent that reads the token on the host for each
+trial. Judge requests and investigation steps also read the current
+token at launch. The file stays on the host. An unreadable or invalid
+file stops that launch.
+
+With the file option unset, `bin/lib/credentials.sh` uses normal sign-in.
 
 ```mermaid
 flowchart TB

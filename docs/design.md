@@ -251,7 +251,7 @@ skill-uplift measures by execution).
 uplift sweep prepare -> skill-gates --skills (once per skills build) -> tasks
 uplift run   materialize -> skill-gates (in a sweep: from the preflight) -> trials -> report
 skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
-             pinned image: base by digest, SkillEvaluator 1.4.0 and SkillSpector
+             pinned image: base by digest, SkillEvaluator 1.5.0 and SkillSpector
              2.13.7 by commit, Semgrep by version, every Python dependency by a
              constraints file; Gitleaks provisioned at build time
              one container per skill, 4 at a time, as the host user
@@ -605,10 +605,12 @@ published").
 
 ### Credentials from the agents' own sign-in
 
-`bin/lib/credentials.sh` looks in the same places, in the same order, as
-agent-skills-bench, so a machine that runs one runs the other. Harbor reads
-credentials from the host environment, so secrets never appear on a command
-line.
+By default, `bin/lib/credentials.sh` uses the agent-skills-bench login
+sources. For a rotating Claude OAuth token, the host can set
+`CLAUDE_CODE_OAUTH_TOKEN_FILE`. The host adapter reads the current token
+for each Harbor trial and passes it through the child environment. Claude judges
+and investigators also read the file before each launch. The token file
+stays on the host.
 
 ### Reports reuse agent-skills-bench's analysis through a common structure
 

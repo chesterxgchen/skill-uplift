@@ -54,6 +54,7 @@ def test_changed_cli_version_rebuilds(monkeypatch):
 
 
 def test_missing_credentials_stop_before_any_work(monkeypatch, tmp_path):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN_FILE", raising=False)
     for name in diagnostics.CREDENTIAL_ENV["claude"]:
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(SystemExit, match="uplift diagnose"):

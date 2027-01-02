@@ -12,7 +12,7 @@ The evidence was written by the agent under test, so the investigator only runs
 in a container (skill-uplift-investigator:<agent>) with the evidence mounted
 read-only and the vendor key passed as an environment variable; it never runs on
 the host. The image is built here on first use, with the same agent CLI version
-as the host. Both steps reuse the copied agent-skills-bench code unchanged and
+as the host. Both steps reuse the agent-skills-bench analysis and
 regenerate the full report when they add a result.
 """
 
@@ -24,6 +24,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from skill_uplift.claude_auth import TOKEN_FILE
 from skill_uplift.sdk import ROOT
 
 INVESTIGATOR_DOCKERFILE_DIR = ROOT / "docker" / "investigator"
@@ -327,7 +328,8 @@ def diagnose(run_dir: Path, agent: str = "claude") -> Path:
     failure listed, and the reports say so."""
     if agent not in CREDENTIAL_ENV:
         raise SystemExit(f"Investigator agent must be one of {sorted(CREDENTIAL_ENV)}, got {agent!r}")
-    if not any(os.environ.get(name) for name in CREDENTIAL_ENV[agent]):
+    has_file = agent == "claude" and os.environ.get(TOKEN_FILE)
+    if not has_file and not any(os.environ.get(name) for name in CREDENTIAL_ENV[agent]):
         names = " / ".join(CREDENTIAL_ENV[agent])
         raise SystemExit(
             f"The {agent} investigator needs {names} in the environment (the container gets no host files). "

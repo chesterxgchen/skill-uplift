@@ -191,12 +191,25 @@ Keychain, `~/.claude.json`, or `~/.claude/.credentials.json`), or
 `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`. On macOS the Keychain is read
 with the system `security` tool.
 
+For a rotating Claude OAuth token, set `CLAUDE_CODE_OAUTH_TOKEN_FILE` to
+the absolute path of a private file outside this checkout. The file must
+belong to you and contain one token on a single line. Use mode `0600`.
+Replace the file at the same path when you rotate the token.
+
+Skill-uplift reads the file before each Harbor trial, Claude judge request
+and Claude diagnostic invocation. A replacement takes effect on the next
+launch, including later trials in the same run. Your credential manager
+handles renewal. An explicitly set `ANTHROPIC_API_KEY`
+or `ANTHROPIC_AUTH_TOKEN` takes priority. Otherwise, a missing or invalid
+file stops the affected launch, even if the shell still has an older
+`CLAUDE_CODE_OAUTH_TOKEN`.
+
 **Installed for you** (pinned; nothing to do):
 
 | Dependency | Version | Where |
 |---|---|---|
 | PyYAML | >= 6.0 | the tool's one Python dependency, installed by `uv run` (`pyproject.toml`); tests add pytest (`uv run --group dev python -m pytest tests`) |
-| [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | 1.4.0 (commit-pinned) | skill gates image `docker/skill-gates/`, built on first use (a few minutes), with SkillSpector 2.13.7, Semgrep 1.172.0 and Gitleaks, every Python package pinned by a constraints file |
+| [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | 1.5.0 (commit-pinned) | skill gates image `docker/skill-gates/`, built on first use (a few minutes), with SkillSpector 2.13.7, Semgrep 1.172.0 and Gitleaks, every Python package pinned by a constraints file |
 | Agent CLIs in the trials | per Harbor agent | installed inside each trial container by Harbor |
 | Investigator image | Node 22.16.0 + the agent CLI | `docker/investigator/`, for the Codex judge and diagnostics, built on first use |
 | The SDK under test | the run's ref or release | built or downloaded once per revision into `.cache/sdk/` |

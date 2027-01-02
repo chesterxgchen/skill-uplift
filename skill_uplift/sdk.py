@@ -30,8 +30,11 @@ import tempfile
 import threading
 import tomllib
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from skill_uplift.claude_auth import TOKEN_FILE, credential_files
 
 ROOT = Path(__file__).resolve().parent.parent
 SDKS_DIR = ROOT / "sdks"
@@ -198,6 +201,19 @@ def _prepare_release(profile: Profile) -> Path:
     return _publish_dir(work, out)
 
 
+def _prebuilt_skill_files(directory: Path, parents: frozenset[Path] = frozenset()) -> Iterator[Path]:
+    """Follow directory links just as copytree does, so the checks and cache key cover their files."""
+    resolved = directory.resolve()
+    if resolved in parents:
+        raise SystemExit("Prebuilt SDK skills contain a directory link cycle")
+    parents = parents | {resolved}
+    for path in directory.iterdir():
+        if path.is_dir():
+            yield from _prebuilt_skill_files(path, parents)
+        elif path.is_file():
+            yield path
+
+
 def _prepare_from_wheels(profile: Profile) -> Path:
     wheel_paths = sorted(
         Path(p) for pattern in profile.source["wheels"] for p in glob.glob(os.path.expanduser(pattern))
@@ -205,8 +221,13 @@ def _prepare_from_wheels(profile: Profile) -> Path:
     skills = Path(os.path.expanduser(profile.source["skills"]))
     if not wheel_paths or not skills.is_dir():
         raise SystemExit("source.type = 'wheels' needs existing source.wheels files and a source.skills folder")
-    digest = hashlib.sha256()
-    for path in wheel_paths + sorted(p for p in skills.rglob("*") if p.is_file()):
+    inputs = wheel_paths + sorted(_prebuilt_skill_files(skills))
+    # Check the originals before hashing or using a cached copy that has lost their identity.
+    if any(credential_files(inputs)):
+        raise SystemExit(f"Prebuilt SDK inputs include {TOKEN_FILE}. Remove the file or its links from the SDK inputs.")
+    # Older keys omitted linked directories and could still return their files after removal.
+    digest = hashlib.sha256(b"wheels-v2\0")
+    for path in inputs:
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     out = CACHE_DIR / profile.name / digest.hexdigest()[:16]

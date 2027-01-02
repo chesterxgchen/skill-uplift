@@ -31,6 +31,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from skill_uplift.claude_auth import credential_files
 from skill_uplift.sdk import CACHE_DIR, ROOT, SDKS_DIR, load_profile, prepare
 
 # Harbor's environment.skills_dir default.
@@ -60,12 +61,22 @@ SECRET_PATTERNS = (
 _source_ignore_secrets = shutil.ignore_patterns(*SECRET_PATTERNS)
 
 
+def _credential_names(directory: str, names: list[str]) -> set[str]:
+    paths = (Path(directory) / name for name in names)
+    return {path.name for path in credential_files(paths)}
+
+
+def _ignore_task_files(directory: str, names: list[str]) -> set[str]:
+    return COPY_IGNORE(directory, names) | _credential_names(directory, names)
+
+
 def _copy_project(
     src: Path, dst: Path, exclude: tuple[str, ...] = (), avoid: tuple[Path, ...] = ()
 ) -> tuple[list[str], list[str]]:
     """Copy a starting project; keep symlinks as links.
 
-    Skips files that commonly hold secrets, the task's own `exclude` patterns,
+    Skips files that commonly hold secrets, the configured Claude token file,
+    the task's own `exclude` patterns,
     and anything that is or contains one of the `avoid` paths (the run folder being written and the tool's own state, for
     a `pair` job folder that contains it, e.g. the repository root). Returns
     (skipped secret paths, excluded paths).
@@ -82,7 +93,7 @@ def _copy_project(
         return any(resolved == target or resolved in target.parents for target in avoid)
 
     def ignore(directory: str, names: list[str]) -> set[str]:
-        secrets = _source_ignore_secrets(directory, names)
+        secrets = _source_ignore_secrets(directory, names) | _credential_names(directory, names)
         for name in sorted(secrets):
             skipped.append(str((Path(directory) / name).relative_to(src)))
         dropped = set(task_excludes(directory, names)) - set(secrets) if task_excludes else set()
@@ -268,7 +279,7 @@ def _select_skills(prepared_sdk: Path, exclude: tuple[str, ...], dst: Path) -> l
     for skill in sorted(p for p in (prepared_sdk / "skills").iterdir() if (p / "SKILL.md").is_file()):
         if skill.name in exclude:
             continue
-        shutil.copytree(skill, dst / skill.name, ignore=COPY_IGNORE)
+        shutil.copytree(skill, dst / skill.name, ignore=_ignore_task_files)
         selected.append(skill.name)
     return selected
 
@@ -339,7 +350,7 @@ def materialize(
     out = run_dir / "task" / task.name
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(template, out, ignore=COPY_IGNORE)
+    shutil.copytree(template, out, ignore=_ignore_task_files)
 
     config = tomllib.loads((template / "task.toml").read_text())
     config = _deep_merge(config, task.harbor)
@@ -385,9 +396,9 @@ def materialize(
     checks_path = out / "tests" / "task_checks.json"
     checks_path.write_text(json.dumps(checks, indent=2) + "\n")
     if task.tests_dir:
-        shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=COPY_IGNORE)
+        shutil.copytree(task.tests_dir, out / "tests" / "task", ignore=_ignore_task_files)
     if task.solution_dir:
-        shutil.copytree(task.solution_dir, out / "solution", ignore=COPY_IGNORE)
+        shutil.copytree(task.solution_dir, out / "solution", ignore=_ignore_task_files)
 
     skills_dir = run_dir / "skills"
     selected = _select_skills(prepared_sdk, profile.skills_exclude, skills_dir)
