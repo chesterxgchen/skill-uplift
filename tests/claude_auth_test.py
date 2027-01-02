@@ -1,5 +1,6 @@
 """Host-side OAuth file support, using only synthetic credentials and fake agents."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from skill_uplift import claude_auth, judge
+from skill_uplift import claude_auth, judge, sdk, task as tasks
 from skill_uplift.analysis.harness import rca
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,12 +222,8 @@ def test_token_file_keeps_explicit_credential_validation(token_file, credential,
         assert result.stdout == expected
 
 
-@pytest.mark.parametrize("explicit_key", [False, True])
-def test_materialize_excludes_private_token_from_external_project(
-    token_file, tmp_path, monkeypatch, explicit_key
-):
-    from skill_uplift import sdk, task as tasks
-
+@pytest.fixture
+def prepared_sdk(tmp_path, monkeypatch):
     sdks = tmp_path / "sdks"
     template = sdks / "custom" / "templates" / "t"
     template.mkdir(parents=True)
@@ -237,6 +234,13 @@ def test_materialize_excludes_private_token_from_external_project(
     prepared = tmp_path / "prepared"
     (prepared / "skills").mkdir(parents=True)
     (prepared / "lock.json").write_text("{}")
+    return prepared
+
+
+@pytest.mark.parametrize("explicit_key", [False, True])
+def test_materialize_excludes_private_token_from_external_project(
+    token_file, tmp_path, monkeypatch, explicit_key, prepared_sdk
+):
     project = tmp_path / "external-project"
     (project / "private").mkdir(parents=True)
     secret = project / "private" / "oauth"
@@ -252,10 +256,63 @@ def test_materialize_excludes_private_token_from_external_project(
         replacement.write_text(value)
         replacement.chmod(0o600)
         replacement.replace(secret)
-        generated, _ = tasks.materialize(task, prepared, tmp_path / ("run-" + value))
+        generated, _ = tasks.materialize(task, prepared_sdk, tmp_path / ("run-" + value))
         copied = generated / "environment" / "source"
         assert (copied / "app.py").is_file()
         assert not (copied / "private" / "oauth").exists()
         assert all(
             value.encode() not in p.read_bytes() for p in generated.rglob("*") if p.is_file()
         )
+
+
+@pytest.mark.parametrize("alias", ["case", "hardlink"])
+def test_materialize_excludes_token_aliases_from_project(
+    token_file, tmp_path, monkeypatch, prepared_sdk, alias
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    secret = project / "OAuth"
+    if alias == "case":
+        token_file.replace(secret)
+        configured = project / "oauth"
+        if not configured.exists():
+            pytest.skip("requires a case-insensitive filesystem")
+        monkeypatch.setenv(claude_auth.TOKEN_FILE, str(configured))
+    else:
+        secret.hardlink_to(token_file)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-api-key")
+    (project / "example").mkdir()
+    (project / "example" / "OAuth").write_text("public example")
+    task = tasks.TaskInput("t", "custom", "Example", template="t", source_path=project)
+    run = tmp_path / "run"
+    generated, _ = tasks.materialize(task, prepared_sdk, run)
+    copied = generated / "environment" / "source"
+    assert not (copied / "OAuth").exists()
+    assert (copied / "example" / "OAuth").read_text() == "public example"
+    assert json.loads((run / "task_input.json").read_text())["source_files_not_copied"] == ["OAuth"]
+
+
+@pytest.mark.parametrize("folder", ["tests", "solution"])
+def test_materialize_excludes_token_from_task_files(
+    token_file, tmp_path, monkeypatch, prepared_sdk, folder
+):
+    tests = tmp_path / "tests"
+    solution = tmp_path / "solution"
+    tests.mkdir()
+    solution.mkdir()
+    (tests / "check.py").write_text("assert True")
+    (solution / "solve.sh").write_text("exit 0")
+    secret = tmp_path / folder / "private" / "oauth"
+    secret.parent.mkdir()
+    token_file.replace(secret)
+    monkeypatch.setenv(claude_auth.TOKEN_FILE, str(secret))
+    other = solution if folder == "tests" else tests
+    (other / "alias").symlink_to(secret)
+    task = tasks.TaskInput(
+        "t", "custom", "Example", template="t", tests_dir=tests, solution_dir=solution
+    )
+    generated, _ = tasks.materialize(task, prepared_sdk, tmp_path / "run")
+    assert (generated / "tests" / "task" / "check.py").is_file()
+    assert (generated / "solution" / "solve.sh").is_file()
+    assert not list(generated.rglob("oauth"))
+    assert not list(generated.rglob("alias"))
