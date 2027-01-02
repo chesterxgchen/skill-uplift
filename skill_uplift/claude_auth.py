@@ -25,13 +25,20 @@ def read_token(path: str) -> str:
     try:
         with open(path, "rb", opener=opener) as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+                or info.st_nlink != 1
+            ):
                 raise CredentialError(
-                    f"{TOKEN_FILE} must be a private regular file owned by the current user"
+                    f"{TOKEN_FILE} must be a private regular file with one link owned by the current user"
                 )
             token = stream.read(32770).removesuffix(b"\n")
     except OSError:
-        raise CredentialError(f"Cannot open {TOKEN_FILE}. Check the file and its permissions.") from None
+        raise CredentialError(
+            f"Cannot open {TOKEN_FILE}. Check the file and its permissions."
+        ) from None
     if len(token) > 32768 or not re.fullmatch(rb"[A-Za-z0-9._~+/-]+=*", token):
         raise CredentialError(f"{TOKEN_FILE} must contain one OAuth token")
     return token.decode("ascii")

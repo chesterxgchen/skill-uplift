@@ -37,37 +37,36 @@ print(value)' "$1" "$2" 2>/dev/null || true
 resolve_claude_credentials() {
   if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN_FILE:-}" ]]; then
     unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_OAUTH_SOURCE
-    python3 -I "$ROOT/skill_uplift/claude_auth.py" || return 1
-    return 0
-  fi
-  local claude_home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  else
+    local claude_home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
-  if [[ -z "${ANTHROPIC_API_KEY:-}" ]] && command -v security &>/dev/null; then
-    local keychain_key
-    keychain_key="$(security find-generic-password -s "Claude Code" -w 2>/dev/null || true)"
-    [[ -n "$keychain_key" ]] && export ANTHROPIC_API_KEY="$keychain_key"
-  fi
-
-  if [[ -z "${ANTHROPIC_API_KEY:-}" && -f "$HOME/.claude.json" ]]; then
-    local api_key
-    api_key="$(_json_field "$(cat "$HOME/.claude.json")" 'data.get("primaryApiKey")')"
-    [[ "$api_key" == sk-ant-* ]] && export ANTHROPIC_API_KEY="$api_key"
-  fi
-
-  if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]] && command -v security &>/dev/null; then
-    local blob token
-    blob="$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null || true)"
-    if [[ -n "$blob" ]]; then
-      token="$(_json_field "$blob" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
-      [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token" && CLAUDE_OAUTH_SOURCE="keychain"
+    if [[ -z "${ANTHROPIC_API_KEY:-}" ]] && command -v security &>/dev/null; then
+      local keychain_key
+      keychain_key="$(security find-generic-password -s "Claude Code" -w 2>/dev/null || true)"
+      [[ -n "$keychain_key" ]] && export ANTHROPIC_API_KEY="$keychain_key"
     fi
-  fi
 
-  if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -f "$claude_home/.credentials.json" ]]; then
-    local token
-    token="$(_json_field "$(cat "$claude_home/.credentials.json")" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
-    [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token" && CLAUDE_OAUTH_SOURCE="file"
-  fi
+    if [[ -z "${ANTHROPIC_API_KEY:-}" && -f "$HOME/.claude.json" ]]; then
+      local api_key
+      api_key="$(_json_field "$(cat "$HOME/.claude.json")" 'data.get("primaryApiKey")')"
+      [[ "$api_key" == sk-ant-* ]] && export ANTHROPIC_API_KEY="$api_key"
+    fi
+
+    if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]] && command -v security &>/dev/null; then
+      local blob token
+      blob="$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null || true)"
+      if [[ -n "$blob" ]]; then
+        token="$(_json_field "$blob" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
+        [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token" && CLAUDE_OAUTH_SOURCE="keychain"
+      fi
+    fi
+
+    if [[ -z "${ANTHROPIC_API_KEY:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" && -f "$claude_home/.credentials.json" ]]; then
+      local token
+      token="$(_json_field "$(cat "$claude_home/.credentials.json")" '(data.get("claudeAiOauth") or {}).get("accessToken")')"
+      [[ -n "$token" ]] && export CLAUDE_CODE_OAUTH_TOKEN="$token" && CLAUDE_OAUTH_SOURCE="file"
+    fi
+  fi  # automatic discovery is disabled when a token file is configured
 
   # A single API key is a complete credential; drop OAuth/auth-token values so a
   # stale one cannot override it ("401 Invalid bearer token").
@@ -91,6 +90,11 @@ resolve_claude_credentials() {
       export "$var=$clean"
     fi
   done
+
+  if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN_FILE:-}" ]]; then
+    python3 -I "$ROOT/skill_uplift/claude_auth.py" || return 1
+    return 0
+  fi
 
   if [[ -z "${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_AUTH_TOKEN:-}" ]]; then
     echo "error: no Claude credentials found. Sign in once with: claude login" >&2

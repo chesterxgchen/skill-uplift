@@ -81,7 +81,9 @@ esac
     assert "without-skills" not in failed.stdout
 
 
-@pytest.mark.parametrize("problem", ["missing", "empty", "multiple", "link", "public", "relative", "fifo"])
+@pytest.mark.parametrize(
+    "problem", ["missing", "empty", "multiple", "link", "public", "relative", "fifo", "hardlink"]
+)
 def test_bad_file_stops_before_launch(token_file, monkeypatch, problem):
     if problem == "missing":
         token_file.unlink()
@@ -96,6 +98,8 @@ def test_bad_file_stops_before_launch(token_file, monkeypatch, problem):
     elif problem == "fifo":
         token_file.unlink()
         os.mkfifo(token_file)
+    elif problem == "hardlink":
+        os.link(token_file, token_file.with_suffix(".hardlink"))
     elif problem == "link":
         link = token_file.with_suffix(".link")
         link.symlink_to(token_file)
@@ -157,7 +161,9 @@ def test_default_and_explicit_credential_precedence():
         assert env == {name: "preferred"}
 
 
-def test_harbor_reloads_for_each_trial_and_preserves_agent_identity(token_file, monkeypatch, tmp_path):
+def test_harbor_reloads_for_each_trial_and_preserves_agent_identity(
+    token_file, monkeypatch, tmp_path
+):
     pytest.importorskip("harbor")
     from harbor.agents.factory import AgentFactory
     from harbor.models.trial.config import AgentConfig
@@ -182,3 +188,74 @@ def test_harbor_reloads_for_each_trial_and_preserves_agent_identity(token_file, 
     token_file.unlink()
     with pytest.raises(claude_auth.CredentialError):
         agent._resolve_auth_env()
+
+
+@pytest.mark.parametrize("credential", ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+@pytest.mark.parametrize(
+    "value, expected", [(" \t\n", None), ("sk-ant-\nsynthetic ", "sk-ant-synthetic")]
+)
+def test_token_file_keeps_explicit_credential_validation(token_file, credential, value, expected):
+    env = {
+        "PATH": os.environ["PATH"],
+        "ROOT": str(ROOT),
+        claude_auth.TOKEN_FILE: str(token_file),
+        credential: value,
+    }
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$ROOT/bin/lib/credentials.sh"; '
+            'resolve_claude_credentials || exit $?; printf "%s" "${' + credential + '}"',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if expected is None:
+        assert result.returncode == 2
+        assert "contains only whitespace" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == expected
+
+
+@pytest.mark.parametrize("explicit_key", [False, True])
+def test_materialize_excludes_private_token_from_external_project(
+    token_file, tmp_path, monkeypatch, explicit_key
+):
+    from skill_uplift import sdk, task as tasks
+
+    sdks = tmp_path / "sdks"
+    template = sdks / "custom" / "templates" / "t"
+    template.mkdir(parents=True)
+    (sdks / "custom" / "profile.toml").write_text('name = "custom"\n')
+    (template / "task.toml").write_text("")
+    monkeypatch.setattr(sdk, "SDKS_DIR", sdks)
+    monkeypatch.setattr(tasks, "SDKS_DIR", sdks)
+    prepared = tmp_path / "prepared"
+    (prepared / "skills").mkdir(parents=True)
+    (prepared / "lock.json").write_text("{}")
+    project = tmp_path / "external-project"
+    (project / "private").mkdir(parents=True)
+    secret = project / "private" / "oauth"
+    token_file.replace(secret)
+    monkeypatch.setenv(claude_auth.TOKEN_FILE, str(secret))
+    if explicit_key:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-api-key")
+    (project / ".gitignore").write_text("private/oauth\n")
+    (project / "app.py").write_text("print('hello')\n")
+    task = tasks.TaskInput("t", "custom", "Example", template="t", source_path=project)
+    for value in ("first-value", "rotated-value"):
+        replacement = secret.with_suffix(".new")
+        replacement.write_text(value)
+        replacement.chmod(0o600)
+        replacement.replace(secret)
+        generated, _ = tasks.materialize(task, prepared, tmp_path / ("run-" + value))
+        copied = generated / "environment" / "source"
+        assert (copied / "app.py").is_file()
+        assert not (copied / "private" / "oauth").exists()
+        assert all(
+            value.encode() not in p.read_bytes() for p in generated.rglob("*") if p.is_file()
+        )

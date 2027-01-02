@@ -24,6 +24,7 @@ prompt.md) or an ad hoc pair: an SDK, a prompt file, and a job folder.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -65,7 +66,8 @@ def _copy_project(
 ) -> tuple[list[str], list[str]]:
     """Copy a starting project; keep symlinks as links.
 
-    Skips files that commonly hold secrets, the task's own `exclude` patterns,
+    Skips files that commonly hold secrets, the configured Claude token file,
+    the task's own `exclude` patterns,
     and anything that is or contains one of the `avoid` paths (the run folder being written and the tool's own state, for
     a `pair` job folder that contains it, e.g. the repository root). Returns
     (skipped secret paths, excluded paths).
@@ -74,6 +76,8 @@ def _copy_project(
     excluded: list[str] = []
     task_excludes = shutil.ignore_patterns(*exclude) if exclude else None
     avoid = tuple(path.resolve() for path in avoid)
+    token_path = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN_FILE")
+    token_path = Path(token_path).resolve() if token_path else None
 
     def holds_output(path: Path) -> bool:
         if not avoid:
@@ -83,6 +87,9 @@ def _copy_project(
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         secrets = _source_ignore_secrets(directory, names)
+        # Exclude it even when an explicit API key takes credential priority.
+        if token_path is not None:
+            secrets |= {name for name in names if (Path(directory) / name).resolve() == token_path}
         for name in sorted(secrets):
             skipped.append(str((Path(directory) / name).relative_to(src)))
         dropped = set(task_excludes(directory, names)) - set(secrets) if task_excludes else set()
