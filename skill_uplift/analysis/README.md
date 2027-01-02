@@ -23,6 +23,10 @@ The code reads agent-skills-bench's result-root format (`run_plan.json` and a
 
 ## Changes from the source
 
+- `harness/rca.py` reads the optional host-managed Claude OAuth file for
+  each investigator launch and redacts that launch's token from captured
+  output before a later rotation can change the value used for redaction.
+
 - Package path: `benchmark/harness` → `skill_uplift/analysis/harness`;
   `benchmark/config/evaluation` → `skill_uplift/analysis/config/evaluation`.
   Module strings `benchmark.harness…` were rewritten to

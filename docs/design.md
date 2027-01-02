@@ -605,10 +605,12 @@ published").
 
 ### Credentials from the agents' own sign-in
 
-`bin/lib/credentials.sh` looks in the same places, in the same order, as
-agent-skills-bench, so a machine that runs one runs the other. Harbor reads
-credentials from the host environment, so secrets never appear on a command
-line.
+By default, `bin/lib/credentials.sh` uses the agent-skills-bench login
+sources. For a rotating Claude OAuth token, the host can set
+`CLAUDE_CODE_OAUTH_TOKEN_FILE`. The host adapter reads the current token
+for each Harbor trial and passes it through the child environment. Claude judges
+and investigators also read the file before each launch. The token file
+stays on the host.
 
 ### Reports reuse agent-skills-bench's analysis through a common structure
 

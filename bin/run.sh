@@ -43,7 +43,7 @@
 #
 # Nothing under sdks/ or the task folder is written. Each run gets its own folder
 # jobs/<stamp>-<task>-<agent>-<id>/ holding the generated Harbor task and both arms.
-# Credentials are discovered exactly as agent-skills-bench does (bin/lib/credentials.sh).
+# See bin/lib/credentials.sh for credential discovery.
 # Agent-driven diagnostics (root-cause analysis, code-quality evaluation) are
 # opt-in: SKILL_UPLIFT_DIAGNOSTICS=1 starts bin/diagnose.sh in the background
 # after a Claude or Codex run; or run bin/diagnose.sh RUN_DIR yourself.
@@ -120,7 +120,12 @@ case "$AGENT" in
   claude|claude-code)
     AGENT="claude"
     resolve_claude_credentials
-    agent_args+=(-a claude-code)
+    if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN_FILE:-}" && -z "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ]]; then
+      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+      agent_args+=(-a skill_uplift.agents.claude:ClaudeCode)
+    else
+      agent_args+=(-a claude-code)
+    fi
     MODEL="${MODEL:-$DEFAULT_CLAUDE_MODEL}"
     [[ -n "$MODEL" ]] && agent_args+=(-m "$MODEL") ;;
   codex)

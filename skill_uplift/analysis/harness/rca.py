@@ -266,10 +266,19 @@ def _checked_agent_run(
 ) -> str:
     # start_new_session isolates the CLI and its helper processes in their own
     # process group (agent CLIs spawn helpers), so they are cleaned up together.
+    env = _investigator_env(env_prefixes)
+    token = None
+    if env_prefixes == _CLAUDE_ENV_PREFIXES:
+        from skill_uplift.claude_auth import CredentialError, apply_token_file
+
+        try:
+            token = apply_token_file(env)
+        except CredentialError as exc:
+            raise AgentInvocationError(str(exc)) from exc
     process = subprocess.Popen(
         args,
         cwd=cwd,
-        env=_investigator_env(env_prefixes),
+        env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -350,6 +359,9 @@ def _checked_agent_run(
             f"Investigator agent `{args[0]}` exceeded the automatic-diagnostics bound "
             f"of {timeout_seconds:.0f}s and was killed"
         )
+    if token:
+        # A later investigation can use another token. Redact this one now.
+        captured = {key: value.replace(token, "[REDACTED]") for key, value in captured.items()}
     if process.returncode != 0:
         stderr = (captured.get("stderr") or "").strip()
         detail = stderr or (captured.get("stdout") or "").strip()[-2000:]
