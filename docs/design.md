@@ -251,7 +251,7 @@ skill-uplift measures by execution).
 uplift sweep prepare -> skill-gates --skills (once per skills build) -> tasks
 uplift run   materialize -> skill-gates (in a sweep: from the preflight) -> trials -> report
 skill-gates  RUN/skills/ (the skills the with-skills arm injects), read-only
-             pinned image: base by digest, SkillEvaluator 1.4.0 and SkillSpector
+             pinned image: base by digest, SkillEvaluator 1.5.0 and SkillSpector
              2.13.7 by commit, Semgrep by version, every Python dependency by a
              constraints file; Gitleaks provisioned at build time
              one container per skill, 4 at a time, as the host user

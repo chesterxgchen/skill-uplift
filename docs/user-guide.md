@@ -338,7 +338,7 @@ scored.
 
 Every run checks the skills it injects with
 [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) Tier-1 (static
-checks, no LLM, no API key), pinned at 1.4.0 in a container, before the trials.
+checks, no LLM, no API key), pinned at 1.5.0 in a container, before the trials.
 Each skill gets two verdicts:
 
 - **security**: security scan, secrets, code risk, PII, Unicode smuggling,

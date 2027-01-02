@@ -7,8 +7,8 @@
 # the pins, build, and refreeze the constraints from the new image.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# SkillEvaluator v1.4.0 and the SkillSpector it pins, v2.13.7 (utils/scanner_install.py).
-ARG SKILLEVALUATOR_SHA=38ff45ea3e78c87f7f55db996a69ad239ee9cc88
+# SkillEvaluator v1.5.0 and the SkillSpector it pins, v2.13.7 (utils/scanner_install.py).
+ARG SKILLEVALUATOR_SHA=29deb79c358789b415f474922db81139fb5b1f3e
 ARG SEMGREP_VERSION=1.172.0
 ARG SKILLSPECTOR_SHA=c323ad4c43e3c8f2de051572cc25b2711d11e648
 

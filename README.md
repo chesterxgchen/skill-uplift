@@ -209,7 +209,7 @@ file stops the affected launch, even if the shell still has an older
 | Dependency | Version | Where |
 |---|---|---|
 | PyYAML | >= 6.0 | the tool's one Python dependency, installed by `uv run` (`pyproject.toml`); tests add pytest (`uv run --group dev python -m pytest tests`) |
-| [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | 1.4.0 (commit-pinned) | skill gates image `docker/skill-gates/`, built on first use (a few minutes), with SkillSpector 2.13.7, Semgrep 1.172.0 and Gitleaks, every Python package pinned by a constraints file |
+| [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | 1.5.0 (commit-pinned) | skill gates image `docker/skill-gates/`, built on first use (a few minutes), with SkillSpector 2.13.7, Semgrep 1.172.0 and Gitleaks, every Python package pinned by a constraints file |
 | Agent CLIs in the trials | per Harbor agent | installed inside each trial container by Harbor |
 | Investigator image | Node 22.16.0 + the agent CLI | `docker/investigator/`, for the Codex judge and diagnostics, built on first use |
 | The SDK under test | the run's ref or release | built or downloaded once per revision into `.cache/sdk/` |

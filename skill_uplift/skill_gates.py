@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE_DIR = ROOT / "docker" / "skill-gates"
 CACHE_DIR = ROOT / ".cache" / "skill-gates"
 RESULT_FILE = "skill_gates.json"
-SKILLEVALUATOR_VERSION = "1.4.0"
+SKILLEVALUATOR_VERSION = "1.5.0"
 PARALLEL = 4
 TIMEOUT_SECONDS = 600  # one skill's scan
 BUILD_TIMEOUT_SECONDS = 1200  # the image build
@@ -40,7 +40,7 @@ TOP_FINDINGS = 5
 # Result format of skill_gates.json; part of the cache key.
 SCHEMA = 6  # 5: unresolved_references; 6: scanner_notes
 # SkillEvaluator Tier-1 checks by area. Anything not listed counts as quality.
-# These are SkillEvaluator 1.4.0's validator display names, matched exactly: on
+# These are SkillEvaluator 1.5.0's validator display names, matched exactly: on
 # an upgrade, compare them with a real report's results[].validator, or a
 # renamed security check silently counts as quality.
 SECURITY_CHECKS = (
